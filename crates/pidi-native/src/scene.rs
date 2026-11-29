@@ -2508,6 +2508,30 @@ fn draw_synth_vib(scene: &mut Scene, model: &NativeModel) {
 }
 
 /// Full-row horizontal slider: fill grows left→right (or bipolar from centre).
+/// Horizontal fill with a label drawn above the track (EFFECTS insert + edit sheets).
+fn draw_horizontal_labeled_slider(
+    scene: &mut Scene,
+    track: Rect,
+    label: &str,
+    value: f32,
+    fill_color: u32,
+) {
+    scene.fill_rect(track, 0x20202c);
+    scene.text_scaled(track.x, track.y - 16, label, 0xc0c0d0, 2);
+    let v_pad = if track.h < 12 { 1 } else { 4 };
+    let fill_h = (track.h - v_pad * 2).max(2);
+    let fill_w = (track.w as f32 * value.clamp(0.0, 1.0)) as i32;
+    scene.fill_rect(
+        Rect {
+            x: track.x,
+            y: track.y + v_pad,
+            w: fill_w.max(2),
+            h: fill_h,
+        },
+        fill_color,
+    );
+}
+
 fn draw_row_slider(
     scene: &mut Scene,
     row: Rect,
