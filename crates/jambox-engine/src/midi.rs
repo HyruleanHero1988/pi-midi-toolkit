@@ -441,12 +441,15 @@ impl MidiMap {
                 if src_channel == DRUM_CHANNEL {
                     self.remember_drum_note(note);
                 }
-                // Pads→FX steals profile pad notes (pad channel or GM ch10).
+                // Pads→FX steals profile pad notes on the *wire* channel
+                // (GM ch10). MAP fan-out may rewrite `channel` for synth
+                // allocation; steal must follow `src_channel` or a remap
+                // leaves the kit firing under a green PAD FX button.
                 // Keybed pitches that reuse those numbers on another channel
                 // (classic MPK: pads ch10, keys ch1) still sound on FX.
                 if self.mode.load(Ordering::Relaxed) == MODE_PUNCH
                     && self.pads_to_fx()
-                    && profile.is_fx_pad_hit(channel, note)
+                    && profile.is_fx_pad_hit(src_channel, note)
                 {
                     return None;
                 }
@@ -468,7 +471,7 @@ impl MidiMap {
                 }
                 if self.mode.load(Ordering::Relaxed) == MODE_PUNCH
                     && self.pads_to_fx()
-                    && profile.is_fx_pad_hit(channel, note)
+                    && profile.is_fx_pad_hit(src_channel, note)
                 {
                     return None;
                 }
@@ -523,6 +526,8 @@ impl MidiMap {
                 && self.pads_to_fx()
                 && profile.is_fx_pad_hit(channel, note)
             {
+                // Poly AT carries the pad's own channel; channel AT passes the
+                // remembered drum pad (already wire ch10).
                 return None;
             }
             if channel != DRUM_CHANNEL {
@@ -1906,6 +1911,7 @@ mod tests {
                 controller: 56,
                 value: 127,
             },
+            0,
         ) {
             Some(Command::SetFx {
                 target: FxTarget::Bus,
@@ -1970,6 +1976,7 @@ mod tests {
                 controller: 23,
                 value: 64,
             },
+            0,
         ) {
             Some(Command::SetClipGain { slot, value }) => {
                 assert_eq!(slot, SEQ_CLIP_SLOT);
@@ -1992,6 +1999,7 @@ mod tests {
                     controller: 48,
                     value: 1,
                 },
+                0,
             )
             .unwrap();
         match first {
@@ -2009,6 +2017,7 @@ mod tests {
                     controller: 48,
                     value: 127,
                 },
+                0,
             )
             .unwrap();
         match back {
@@ -2412,6 +2421,59 @@ mod tests {
                 "pads_to_fx={pads_off}"
             );
         }
+    }
+
+    #[test]
+    fn punch_pads_to_fx_round_trip_restores_steal() {
+        let map = MidiMap::default();
+        map.set_punch();
+        let mpk = ControllerProfile::mpk_mini();
+        let hit = MidiEvent::NoteOn {
+            channel: DRUM_CHANNEL,
+            note: 40,
+            velocity: 100,
+        };
+        assert!(
+            map.interpret_with(&mpk, hit, DRUM_CHANNEL).is_none(),
+            "default PAD FX must steal ch10"
+        );
+        map.set_pads_to_fx(false);
+        assert_eq!(
+            map.interpret_with(&mpk, hit, DRUM_CHANNEL),
+            Some(Command::NoteOn {
+                channel: DRUM_CHANNEL,
+                note: 40,
+                velocity: 100
+            }),
+            "DRUMS mode must play the kit"
+        );
+        map.set_pads_to_fx(true);
+        assert!(
+            map.interpret_with(&mpk, hit, DRUM_CHANNEL).is_none(),
+            "toggling PAD FX back on must steal again"
+        );
+    }
+
+    #[test]
+    fn punch_pads_steal_follows_wire_channel_not_map_fanout() {
+        let map = MidiMap::default();
+        map.set_punch();
+        map.set_pads_to_fx(true);
+        let mpk = ControllerProfile::mpk_mini();
+        // MAP remapped the event onto ch1, but the wire source was ch10.
+        assert!(
+            map.interpret_with(
+                &mpk,
+                MidiEvent::NoteOn {
+                    channel: 0,
+                    note: 40,
+                    velocity: 100,
+                },
+                DRUM_CHANNEL,
+            )
+            .is_none(),
+            "steal must key off src_channel (wire ch10), not mapped channel"
+        );
     }
 
     #[test]
