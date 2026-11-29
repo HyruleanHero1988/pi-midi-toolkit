@@ -3513,6 +3513,14 @@ fn draw_seq(scene: &mut Scene, model: &NativeModel) {
         scene.text_centered(layout.seq_grid_mode, label, 0xffffff, 2);
     }
 
+    for (i, source) in crate::seq::SeqRecordSource::ALL.iter().enumerate() {
+        let cell = layout.seq_rec_source_seg(i);
+        let on = model.seq.record_source == *source;
+        let bg = if on { source.color() } else { 0x3c3836 };
+        scene.fill_rect(cell, bg);
+        scene.text_centered(cell, source.label(), 0xffffff, 2);
+    }
+
     if !grid_screen {
         if model.seq_to_pad_armed {
             scene.text_scaled(520, HUD_H + 42, "tap a PAD slot", 0xfabd2f, 1);
@@ -3526,11 +3534,7 @@ fn draw_seq(scene: &mut Scene, model: &NativeModel) {
     scene.text(
         12,
         HUD_H + layout.content.h - 18,
-        if grid_offer {
-            "REC locks loop · overdub · tap GRID for backbone drums"
-        } else {
-            "REC locks loop · overdub · BEEP marks 1 · >PAD assigns"
-        },
+        "REC locks loop · overdub · DRUMS|VOICE|BOTH filters capture",
         0x83a598,
     );
 }

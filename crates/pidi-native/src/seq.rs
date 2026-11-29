@@ -6,9 +6,61 @@
 
 use jambox_core::{drum_model_for_note, DrumModel, DRUM_CHANNEL, DRUM_MODEL_COUNT};
 use jambox_protocol::WireClipEvent;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 use crate::phrases::{seconds_to_ticks, PPQ};
+
+/// What SEQ REC / overdub capture writes into the take.
+/// Playback of already-recorded layers is unaffected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum SeqRecordSource {
+    Drums,
+    Voice,
+    #[default]
+    Both,
+}
+
+impl SeqRecordSource {
+    pub const ALL: [Self; 3] = [Self::Drums, Self::Voice, Self::Both];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Drums => "DRUMS",
+            Self::Voice => "VOICE",
+            Self::Both => "BOTH",
+        }
+    }
+
+    pub fn status_line(self) -> &'static str {
+        match self {
+            Self::Drums => "REC captures drums only",
+            Self::Voice => "REC captures voice only",
+            Self::Both => "REC captures drums + voice",
+        }
+    }
+
+    pub fn color(self) -> u32 {
+        match self {
+            Self::Drums => 0xd79921,
+            Self::Voice => 0x458588,
+            Self::Both => 0x689d6a,
+        }
+    }
+
+    pub fn allows_channel(self, channel: u8) -> bool {
+        match self {
+            Self::Both => true,
+            Self::Drums => channel == DRUM_CHANNEL,
+            Self::Voice => channel != DRUM_CHANNEL,
+        }
+    }
+
+    pub fn allows_gesture(self) -> bool {
+        matches!(self, Self::Both | Self::Voice)
+    }
+}
 
 /// Sixteenth steps across one backbone loop (one bar at the recorded length).
 pub const BACKBONE_GRID_STEPS: usize = 16;
@@ -546,6 +598,8 @@ pub struct SeqModel {
     pub extend_mode: bool,
     /// Engine sine click at each loop start (playback only; not in clips).
     pub cue_beep: bool,
+    /// Filter for the live REC / overdub capture path (not playback).
+    pub record_source: SeqRecordSource,
     /// Brightness captured on the backbone take. Later overdubs don't rewrite it.
     pub baked_tone: Option<f32>,
     /// FM vs wavetable for melody notes in the loop clip (captured on REC commit).
@@ -576,6 +630,7 @@ impl SeqModel {
             layer_line: "no layers".into(),
             extend_mode: false,
             cue_beep: false,
+            record_source: SeqRecordSource::Both,
             baked_tone: None,
             baked_fm: None,
             staged_voice_fm: None,
@@ -715,10 +770,14 @@ impl SeqModel {
         if self.take_started.is_none() {
             return;
         }
+        let channel = channel & 0x0f;
+        if !self.record_source.allows_channel(channel) {
+            return;
+        }
         self.take.push(RecEvent {
             t: t.max(0.0),
             on,
-            channel: channel & 0x0f,
+            channel,
             note: note & 0x7f,
             velocity: if on { velocity.max(1).min(127) } else { 0 },
         });
@@ -730,6 +789,9 @@ impl SeqModel {
             return;
         };
         if !self.is_recording() {
+            return;
+        }
+        if !self.record_source.allows_gesture() {
             return;
         }
         let t = started.elapsed().as_secs_f64();
@@ -1986,5 +2048,51 @@ mod tests {
     fn cue_beep_off_by_default() {
         let seq = SeqModel::new();
         assert!(!seq.cue_beep);
+    }
+
+    #[test]
+    fn record_source_defaults_to_both() {
+        let seq = SeqModel::new();
+        assert_eq!(seq.record_source, SeqRecordSource::Both);
+    }
+
+    #[test]
+    fn voice_only_skips_drum_hits_during_overdub() {
+        let mut seq = seeded_backbone();
+        seq.record_source = SeqRecordSource::Voice;
+        assert!(matches!(seq.toggle_record(), SeqAction::Upload { immediate: true, .. }));
+        seq.push_note_at(true, DRUM, 38, 100, 0.25);
+        seq.push_note_at(false, DRUM, 38, 0, 0.27);
+        seq.push_note_at(true, 0, 60, 100, 0.5);
+        seq.push_note_at(false, 0, 60, 0, 0.7);
+        assert_eq!(seq.recorded_on_notes(), vec![60]);
+        let (events, _, _) = expect_upload(seq.toggle_record());
+        assert!(
+            events.iter().any(|e| e.on && e.note == 60 && e.channel != DRUM),
+            "melody should land in the take"
+        );
+        assert!(
+            !events.iter().any(|e| e.on && e.note == 38),
+            "drum hits must not enter the take when SRC=VOICE"
+        );
+        // Playback of the prior backbone kick is still in the clip.
+        assert!(
+            events.iter().any(|e| e.on && e.note == 36 && e.channel == DRUM),
+            "already-recorded drums must still play"
+        );
+    }
+
+    #[test]
+    fn drums_only_skips_melody_and_gestures() {
+        let mut seq = seeded_backbone();
+        seq.record_source = SeqRecordSource::Drums;
+        assert!(matches!(seq.toggle_record(), SeqAction::Upload { immediate: true, .. }));
+        seq.push_note_at(true, 0, 72, 110, 0.2);
+        seq.push_note_at(false, 0, 72, 0, 0.4);
+        seq.push_gesture(GesturePhase::Down, 1, 0.3, 0.5, 0);
+        seq.push_note_at(true, DRUM, 37, 100, 0.5);
+        seq.push_note_at(false, DRUM, 37, 0, 0.52);
+        assert_eq!(seq.recorded_on_notes(), vec![37]);
+        assert_eq!(seq.recorded_gesture_count(), 0);
     }
 }

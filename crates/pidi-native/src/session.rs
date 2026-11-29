@@ -369,6 +369,9 @@ pub struct SessionState {
     /// SEQ loop-start clave click (playback only).
     #[serde(default)]
     pub seq_cue_beep: bool,
+    /// SEQ REC capture filter: drums / voice / both. Missing → both.
+    #[serde(default)]
+    pub seq_record_source: crate::seq::SeqRecordSource,
     /// USB MIDI input name substring. Empty = first hardware port.
     #[serde(default)]
     pub midi_in: String,
@@ -710,6 +713,7 @@ impl Default for SessionState {
             kaoss_viz_style: default_kaoss_viz_style(),
             kaoss_mono_color: 0,
             seq_cue_beep: false,
+            seq_record_source: crate::seq::SeqRecordSource::Both,
             midi_in: String::new(),
             midi_out: String::new(),
             audio_out: String::new(),
@@ -903,6 +907,19 @@ mod tests {
         let json = serde_json::to_string(&s).unwrap();
         let back: SessionState = serde_json::from_str(&json).unwrap();
         assert!(back.seq_cue_beep);
+    }
+
+    #[test]
+    fn session_roundtrip_includes_seq_record_source() {
+        let mut s = SessionState::default();
+        s.seq_record_source = crate::seq::SeqRecordSource::Voice;
+        let json = serde_json::to_string(&s).unwrap();
+        let back: SessionState = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.seq_record_source, crate::seq::SeqRecordSource::Voice);
+        assert_eq!(
+            SessionState::default().seq_record_source,
+            crate::seq::SeqRecordSource::Both
+        );
     }
 
     #[test]
