@@ -1356,7 +1356,7 @@ impl JamboxEngine {
                     .unwrap_or(false)
                 {
                     self.fm
-                        .note_on_recorded(channel, note, velocity, tone);
+                        .note_on_recorded(channel, note, velocity, tone, mix);
                 } else {
                     // Wavetable clips ignore live fm_enable so a FOLLOW take is stable.
                     let group = self.bank.nearer_index();
@@ -2667,6 +2667,63 @@ mod tests {
             &mut midi,
         );
         assert_eq!(peak(&out), 0.0, "clip gain 0 must silence that clip");
+    }
+
+    #[test]
+    fn live_level_does_not_duck_fm_clip_keys() {
+        let mut e = engine();
+        let clip = Clip::new(
+            vec![ClipEvent {
+                tick: 0,
+                kind: ClipEventKind::NoteOn {
+                    channel: 0,
+                    note: 69,
+                    velocity: 120,
+                },
+            }],
+            PPQ * 4,
+        );
+        e.apply_clip_update(
+            0,
+            Some(Box::new(clip)),
+            Some(LaunchMode::Loop),
+            Some(1.0),
+            Some(ClipVoice {
+                fm: true,
+                ..ClipVoice::default()
+            }),
+        );
+        let mut out = vec![0.0f32; 512];
+        let mut midi = MidiOutSink::new();
+        e.render(
+            &mut out,
+            &[
+                ScheduledCommand::now(Command::SetSynth {
+                    param: SynthParam::Level,
+                    value: 0.0,
+                }),
+                ScheduledCommand::now(Command::ClipNoteOn {
+                    slot: 0,
+                    channel: 0,
+                    note: 69,
+                    velocity: 120,
+                }),
+            ],
+            &mut midi,
+        );
+        assert!(
+            peak(&out) > 0.01,
+            "sequenced FM keys must still speak when LIVE is down"
+        );
+        e.render(
+            &mut out,
+            &[ScheduledCommand::now(Command::SetClipGain {
+                slot: 0,
+                value: 0.0,
+            })],
+            &mut midi,
+        );
+        assert_eq!(peak(&out), 0.0, "clip gain 0 must silence FM clip keys");
     }
 
     #[test]

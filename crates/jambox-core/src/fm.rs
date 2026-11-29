@@ -11,6 +11,7 @@
 //! [`FmSynth::new`].
 
 use crate::clip::MAX_CLIPS;
+use crate::mix::MixSource;
 use crate::voice::{midi_to_hz, midi_to_hz_f, tone_svf_sample, VoiceContext};
 
 const SINE_SIZE: usize = 2048;
@@ -361,6 +362,8 @@ struct FmVoice {
     channel: u8,
     note: u8,
     recorded: bool,
+    /// LIVE vs clip/SEQ MIX family (KEY pad fader, SEQ KEY, etc.).
+    mix: MixSource,
     tone: f32,
     tone_lp: f32,
     tone_bp: f32,
@@ -388,6 +391,7 @@ impl FmVoice {
             channel: 0,
             note: 0,
             recorded: false,
+            mix: MixSource::Live,
             tone: 1.0,
             tone_lp: 0.0,
             tone_bp: 0.0,
@@ -568,14 +572,29 @@ impl FmSynth {
     }
 
     pub fn note_on(&mut self, channel: u8, note: u8, velocity: u8) {
-        self.start_note(channel, note, velocity, false, 1.0);
+        self.start_note(channel, note, velocity, false, 1.0, MixSource::Live);
     }
 
-    pub fn note_on_recorded(&mut self, channel: u8, note: u8, velocity: u8, tone: f32) {
-        self.start_note(channel, note, velocity, true, tone);
+    pub fn note_on_recorded(
+        &mut self,
+        channel: u8,
+        note: u8,
+        velocity: u8,
+        tone: f32,
+        mix: MixSource,
+    ) {
+        self.start_note(channel, note, velocity, true, tone, mix);
     }
 
-    fn start_note(&mut self, channel: u8, note: u8, velocity: u8, recorded: bool, tone: f32) {
+    fn start_note(
+        &mut self,
+        channel: u8,
+        note: u8,
+        velocity: u8,
+        recorded: bool,
+        tone: f32,
+        mix: MixSource,
+    ) {
         if velocity == 0 {
             self.release_note(channel, note, recorded);
             return;
@@ -591,6 +610,7 @@ impl FmSynth {
             if let Some(slot) = self.find_live_mono_voice(channel) {
                 let v = &mut self.voices[slot];
                 v.note = note;
+                v.mix = MixSource::Live;
                 v.target = target;
                 v.vel_mod = vel_mod;
                 v.tone = tone.clamp(0.0, 1.0);
@@ -607,6 +627,7 @@ impl FmSynth {
 
         if let Some(slot) = self.find_playing(channel, note, recorded) {
             let v = &mut self.voices[slot];
+            v.mix = mix;
             v.tone = tone.clamp(0.0, 1.0);
             v.tone_lp = 0.0;
             v.tone_bp = 0.0;
@@ -631,6 +652,7 @@ impl FmSynth {
             channel,
             note,
             recorded,
+            mix,
             tone: tone.clamp(0.0, 1.0),
             tone_lp: 0.0,
             tone_bp: 0.0,
@@ -689,7 +711,7 @@ impl FmSynth {
                     return;
                 }
                 // No sounding voice — start the remaining held note fresh.
-                self.start_note(channel, prev, vel, false, 1.0);
+                self.start_note(channel, prev, vel, false, 1.0, MixSource::Live);
                 return;
             }
             // Fall through: release whatever is sounding for this channel.
@@ -971,7 +993,7 @@ impl FmSynth {
                 let out = mix
                     * VOICE_AMP
                     * crate::mix::note_presence(v.note)
-                    * if v.recorded { 1.0 } else { ctx.live_gain };
+                    * v.mix.gain(ctx.live_gain, &ctx.clip_gains);
                 if stereo {
                     *sample += out * gl;
                     live_r[idx] += out * gr;
