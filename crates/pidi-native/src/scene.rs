@@ -549,6 +549,10 @@ pub fn build(model: &NativeModel) -> Scene {
             UiMode::Settings => draw_settings(&mut scene, model),
             UiMode::Fx if model.fx_settings_open => draw_fx_settings(&mut scene, model),
             UiMode::Fx => draw_fx(&mut scene, model),
+            UiMode::Effects if model.effects_edit.is_some() => {
+                draw_effects_edit(&mut scene, model)
+            }
+            UiMode::Effects => draw_effects(&mut scene, model),
             UiMode::Mix => draw_mix(&mut scene, model),
             UiMode::Env => draw_env(&mut scene, model),
             UiMode::Log => draw_log(&mut scene, model),
@@ -1056,6 +1060,19 @@ fn chrome_status(model: &NativeModel) -> String {
         UiMode::Fx => {
             if model.status_line.is_empty() {
                 "FX".into()
+            } else {
+                model.status_line.chars().take(24).collect()
+            }
+        }
+        UiMode::Effects => {
+            if let Some(effect) = model.effects_edit {
+                let name = NativeModel::FX_INSERT_LABELS
+                    .get(effect)
+                    .copied()
+                    .unwrap_or("FX");
+                format!("{name} EDIT")
+            } else if model.status_line.is_empty() {
+                "EFFECTS".into()
             } else {
                 model.status_line.chars().take(24).collect()
             }
@@ -4592,43 +4609,6 @@ fn draw_settings(scene: &mut Scene, model: &NativeModel) {
 
 fn draw_fx(scene: &mut Scene, model: &NativeModel) {
     let layout = model.layout;
-    scene.fill_rect(
-        layout.settings_fx_target,
-        match model.fx_target {
-            crate::model::FxEditTarget::Bus => 0x458588,
-            crate::model::FxEditTarget::Voice => 0xb16286,
-            crate::model::FxEditTarget::DrumGroup => 0xd79921,
-        },
-    );
-    scene.text_centered(
-        layout.settings_fx_target,
-        match model.fx_target {
-            crate::model::FxEditTarget::Bus => "BUS",
-            crate::model::FxEditTarget::Voice => "VOICE",
-            crate::model::FxEditTarget::DrumGroup => "DRUMS",
-        },
-        0xffffff,
-        2,
-    );
-    let scope_on = model.fx_target == crate::model::FxEditTarget::Voice;
-    scene.fill_rect(
-        layout.settings_fx_voice_scope,
-        if scope_on {
-            model.fx_voice_scope.color()
-        } else {
-            0x3c3836
-        },
-    );
-    scene.text_centered(
-        layout.settings_fx_voice_scope,
-        if scope_on {
-            model.fx_voice_scope.label()
-        } else {
-            "VOX"
-        },
-        0xffffff,
-        2,
-    );
     let clear = layout.punch_clear();
     let lock = layout.punch_lock();
     let source = layout.punch_source();
@@ -4686,29 +4666,6 @@ fn draw_fx(scene: &mut Scene, model: &NativeModel) {
     scene.text_centered(set, "SET", 0xffffff, 2);
     scene.fill_rect(clear, if punch_live { 0xcc241d } else { 0x3c3836 });
     scene.text_centered(clear, "CLEAR", 0xffffff, 2);
-    const LABELS: [&str; Layout::FX_SLIDER_COUNT] =
-        ["DRIVE", "DELAY", "REVERB", "FLANGE", "CHORUS", "PHASER"];
-    let inserts = match model.fx_target {
-        crate::model::FxEditTarget::Bus => &model.fx_bus,
-        crate::model::FxEditTarget::Voice => model.voice_fx_sliders(),
-        crate::model::FxEditTarget::DrumGroup => &model.fx_drum,
-    };
-    let insert_color = match model.fx_target {
-        crate::model::FxEditTarget::Bus => 0x458588,
-        crate::model::FxEditTarget::Voice => 0xb16286,
-        crate::model::FxEditTarget::DrumGroup => 0xd79921,
-    };
-    for index in 0..Layout::FX_SLIDER_COUNT {
-        let row = layout.settings_fx_slider(index);
-        draw_row_slider(
-            scene,
-            row,
-            LABELS[index],
-            inserts[index],
-            insert_color,
-            None,
-        );
-    }
     const PUNCH_COLOR: [u32; Layout::PUNCH_PAD_COUNT] = [
         0xfb4934, 0xfe8019, 0xd79921, 0xb8bb26, 0x8ec07c, 0x458588, 0xb16286, 0xcc241d,
     ];
@@ -4769,6 +4726,138 @@ fn draw_fx(scene: &mut Scene, model: &NativeModel) {
             if armed { 0xfbf1c7 } else { 0xa89984 },
         );
     }
+}
+
+fn draw_effects(scene: &mut Scene, model: &NativeModel) {
+    let layout = model.layout;
+    scene.fill_rect(
+        layout.settings_fx_target,
+        match model.fx_target {
+            crate::model::FxEditTarget::Bus => 0x458588,
+            crate::model::FxEditTarget::Voice => 0xb16286,
+            crate::model::FxEditTarget::DrumGroup => 0xd79921,
+        },
+    );
+    scene.text_centered(
+        layout.settings_fx_target,
+        match model.fx_target {
+            crate::model::FxEditTarget::Bus => "BUS",
+            crate::model::FxEditTarget::Voice => "VOICE",
+            crate::model::FxEditTarget::DrumGroup => "DRUMS",
+        },
+        0xffffff,
+        2,
+    );
+    let scope_on = model.fx_target == crate::model::FxEditTarget::Voice;
+    scene.fill_rect(
+        layout.settings_fx_voice_scope,
+        if scope_on {
+            model.fx_voice_scope.color()
+        } else {
+            0x3c3836
+        },
+    );
+    scene.text_centered(
+        layout.settings_fx_voice_scope,
+        if scope_on {
+            model.fx_voice_scope.label()
+        } else {
+            "VOX"
+        },
+        0xffffff,
+        2,
+    );
+    const MIX_LABELS: [&str; 3] = ["KEYS", "DRUMS", "MIC"];
+    let inserts = match model.fx_target {
+        crate::model::FxEditTarget::Bus => &model.fx_bus,
+        crate::model::FxEditTarget::Voice => model.voice_fx_sliders(),
+        crate::model::FxEditTarget::DrumGroup => &model.fx_drum,
+    };
+    let insert_color = match model.fx_target {
+        crate::model::FxEditTarget::Bus => 0x458588,
+        crate::model::FxEditTarget::Voice => 0xb16286,
+        crate::model::FxEditTarget::DrumGroup => 0xd79921,
+    };
+    scene.fill_rect(layout.settings_fx_mix_divider(), 0x504945);
+    for index in 0..Layout::FX_INSERT_COUNT {
+        let track = layout.settings_fx_slider(index);
+        draw_horizontal_labeled_slider(
+            scene,
+            track,
+            NativeModel::FX_INSERT_LABELS[index],
+            inserts[index],
+            insert_color,
+        );
+        let edit = layout.effects_edit_btn(index);
+        let open = model.effects_edit == Some(index);
+        scene.fill_rect(edit, if open { 0x458588 } else { 0x3c3836 });
+        scene.text_centered(edit, "EDIT", 0xffffff, 2);
+    }
+    for mix_i in 0..3 {
+        let index = Layout::FX_INSERT_COUNT + mix_i;
+        let track = layout.settings_fx_slider(index);
+        let value = if index == Layout::FX_KEYS_LEVEL {
+            model.synth_params[2]
+        } else if index == Layout::FX_DRUMS_LEVEL {
+            model.drum_level
+        } else {
+            model.input_level
+        };
+        let fill_color = if index == Layout::FX_KEYS_LEVEL {
+            0x689d6a
+        } else if index == Layout::FX_DRUMS_LEVEL {
+            0xd79921
+        } else {
+            0x458588
+        };
+        scene.fill_rect(track, 0x20202c);
+        scene.text(track.x + 2, track.y - 16, MIX_LABELS[mix_i], 0xc0c0d0);
+        let fill_h = (track.h as f32 * value) as i32;
+        scene.fill_rect(
+            Rect {
+                x: track.x + 3,
+                y: track.y + track.h - fill_h,
+                w: track.w - 6,
+                h: fill_h,
+            },
+            fill_color,
+        );
+    }
+}
+
+fn draw_effects_edit(scene: &mut Scene, model: &NativeModel) {
+    let layout = model.layout;
+    let effect = model.effects_edit.unwrap_or(0);
+    let title = NativeModel::FX_INSERT_LABELS
+        .get(effect)
+        .copied()
+        .unwrap_or("FX");
+    scene.fill_rect(layout.content, 0x111111);
+    scene.text_scaled(panel_x(layout), HUD_H + 16, title, 0xfbf1c7, 2);
+    scene.text(
+        panel_x(layout) + 160,
+        HUD_H + 20,
+        &format!("{} · fine tune", model.fx_target.label()),
+        0xa89984,
+    );
+    let params = NativeModel::effect_detail_params(effect);
+    let color = match model.fx_target {
+        crate::model::FxEditTarget::Bus => 0x458588,
+        crate::model::FxEditTarget::Voice => 0xb16286,
+        crate::model::FxEditTarget::DrumGroup => 0xd79921,
+    };
+    for (i, (name, label)) in params.iter().enumerate() {
+        let track = layout.effects_detail_slider(i);
+        let value = model.effect_detail_value(name);
+        draw_horizontal_labeled_slider(scene, track, label, value, color);
+    }
+    let close = layout.effects_edit_close();
+    scene.fill_rect(close, 0x458588);
+    scene.text_centered(close, "DONE", 0xffffff, 2);
+}
+
+fn panel_x(layout: Layout) -> i32 {
+    layout.content.x + 24
 }
 
 fn draw_fx_settings(scene: &mut Scene, model: &NativeModel) {
