@@ -1,7 +1,7 @@
 ﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-  Cross-build Pi armv7 and/or aarch64 bins with a Bookworm-safe glibc floor.
+  Cross-build Pi aarch64 (default) and/or armv7 bins with a Bookworm-safe glibc floor.
 
 .DESCRIPTION
   Pi Bookworm has glibc 2.36. Building inside the default Debian/Ubuntu-24.04
@@ -13,15 +13,15 @@
 
   Usage:
     .\deploy\build-pi-bins.ps1
-    .\deploy\build-pi-bins.ps1 -Arch both
     .\deploy\build-pi-bins.ps1 -Arch aarch64
     .\deploy\build-pi-bins.ps1 -Arch armv7 -Packages "jambox-engine,pidi-native"
+    .\deploy\build-pi-bins.ps1 -Arch both
     .\deploy\build-pi-bins.ps1 -InstallDistro   # install Ubuntu-22.04 if missing
 #>
 param(
     [string]$Packages = "midi-engine,jambox-engine,pidi-native",
     [ValidateSet("armv7", "aarch64", "both")]
-    [string]$Arch = "both",
+    [string]$Arch = "aarch64",
     [switch]$InstallDistro,
     [switch]$PreferDocker
 )
@@ -232,4 +232,4 @@ foreach ($a in ($arches -split ",")) {
     Show-Staged $a.Trim()
 }
 Write-Host ""
-Write-Host "Next: deploy with your usual script (default armv7), or commit dist/armv7 and/or dist/aarch64 for SET->UPDATE." -ForegroundColor Green
+Write-Host "Next: deploy with your usual script (default aarch64), or commit dist/aarch64 for SET->UPDATE." -ForegroundColor Green

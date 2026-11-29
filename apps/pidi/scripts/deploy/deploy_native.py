@@ -5,9 +5,9 @@ Uses ``apps/pidi/.pi-credentials`` (gitignored). Overlays source onto the Pi
 while preserving user data, then installs staged engines and restarts
 ``jambox-engine`` + ``pidi-native``.
 
-Defaults to ``dist/armv7`` (current lab Pi). For a 64-bit Pi 4B::
+Defaults to ``dist/aarch64`` (Pi 4B lab). For a legacy 32-bit Pi::
 
-    python apps/pidi/scripts/deploy/deploy_native.py --arch aarch64
+    python apps/pidi/scripts/deploy/deploy_native.py --arch armv7
 
 Run from anywhere::
 
@@ -388,9 +388,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--arch",
-        default=os.environ.get("PI_DIST_ARCH", "armv7"),
+        default=os.environ.get("PI_DIST_ARCH", "aarch64"),
         choices=["armv7", "aarch64", "arm64"],
-        help="Staged dist arch to upload (default: armv7 / PI_DIST_ARCH)",
+        help="Staged dist arch to upload (default: aarch64 / PI_DIST_ARCH)",
     )
     parser.add_argument(
         "--skip-bins",

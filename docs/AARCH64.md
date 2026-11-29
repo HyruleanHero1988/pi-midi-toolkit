@@ -1,15 +1,14 @@
-# Pi 4B 64-bit bring-up (dual-arch)
+# Pi 4B 64-bit (lab default)
 
-PiDI is moving from the **Pi 2 / 32-bit armv7** lab card to a **Pi 4 Model B /
-64-bit Raspberry Pi OS (Bookworm)** as the official hardware target.
+PiDI’s official hardware target is the **Pi 4 Model B / 64-bit Raspberry Pi OS
+(Bookworm)**. Lab SSH deploy, local cross-builds, and CI all default to
+**`dist/aarch64`**.
 
-Until the Pi 4 SD card is the live lab device:
-
-- Lab SSH deploy defaults to **`dist/armv7`**
-- CI and local builds publish **both** `dist/armv7` and `dist/aarch64`
-- On-device SET→UPDATE installs the stage dir that matches the running binary
-  (`aarch64` → `dist/aarch64`, otherwise `dist/armv7`). Override with
-  `PIDI_DIST_ARCH`.
+Legacy **Pi 2 / armv7** bins under `dist/armv7` remain in the tree for
+opt-in rebuilds (`-Arch armv7` / `ARCHES=armv7`), but CI no longer builds or
+publishes them. On-device SET→UPDATE still picks the stage dir that matches
+the running binary (`aarch64` → `dist/aarch64`, otherwise `dist/armv7`), or
+override with `PIDI_DIST_ARCH`.
 
 ## Flash a fresh 64-bit image
 
@@ -40,11 +39,12 @@ Bookworm-safe glibc floor: Ubuntu 22.04 WSL or Docker (same as CI).
 
 ```powershell
 .\deploy\build-pi-bins.ps1 -Arch aarch64
-# or both: .\deploy\build-pi-bins.ps1 -Arch both
+# legacy: .\deploy\build-pi-bins.ps1 -Arch armv7
 ```
 
 ```bash
-ARCHES=aarch64 ./deploy/build-pi-bins.sh
+./deploy/build-pi-bins.sh                 # aarch64 (default)
+ARCHES=armv7 ./deploy/build-pi-bins.sh    # legacy Pi 2
 ```
 
 Stages `dist/aarch64/{midi-engine,jambox-engine,pidi-native}` + `VERSION`.
@@ -52,13 +52,14 @@ Stages `dist/aarch64/{midi-engine,jambox-engine,pidi-native}` + `VERSION`.
 ## Deploy to the Pi 4
 
 ```powershell
-python deploy_master.py --arch aarch64
+python deploy_master.py
 # or
-python apps/pidi/scripts/deploy/deploy_native.py --arch aarch64
+python apps/pidi/scripts/deploy/deploy_native.py
 ```
 
 ```bash
-PI_DIST_ARCH=aarch64 USE_STAGED=1 WITH_JAMBOX=1 ./deploy/deploy.sh <user>@<pi-ip>
+USE_STAGED=1 WITH_JAMBOX=1 ./deploy/deploy.sh <user>@<pi-ip>
+# PI_DIST_ARCH defaults to aarch64; set PI_DIST_ARCH=armv7 for a legacy Pi
 ```
 
 After first deploy, mask LightDM so KMSDRM can own the panel (see
@@ -91,5 +92,5 @@ These are **not** part of the dual-arch / HiFiBerry bring-up:
 
 | Short   | Rust target                     | Stage dir       | Multiarch |
 |---------|---------------------------------|-----------------|-----------|
-| armv7   | `armv7-unknown-linux-gnueabihf` | `dist/armv7`    | armhf     |
 | aarch64 | `aarch64-unknown-linux-gnu`     | `dist/aarch64`  | arm64     |
+| armv7   | `armv7-unknown-linux-gnueabihf` | `dist/armv7`    | armhf     |

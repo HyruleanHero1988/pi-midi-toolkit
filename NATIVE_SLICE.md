@@ -110,16 +110,16 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 `FORCE_NEW_GLIBC=1` (bins will not run on the Pi).
 
 CI (`.github/workflows/build-pi-bins.yml` on ubuntu-22.04) cross-builds and,
-on `master`, commits `dist/armv7` so SET→UPDATE can install the ELFs.
+on `master`, commits `dist/aarch64` so SET→UPDATE can install the ELFs.
 
-Cross-build needs `gcc-arm-linux-gnueabihf`, rustc **1.83+**, and the armhf SDL
-+ GLES development packages (`libsdl2-dev:armhf`, `libgles2-mesa-dev:armhf`,
-`libegl1-mesa-dev:armhf`, `libgbm-dev:armhf`, `libdrm-dev:armhf`). The build
+Cross-build needs `gcc-aarch64-linux-gnu`, rustc **1.83+**, and the arm64 SDL
++ GLES development packages (`libsdl2-dev:arm64`, `libgles2-mesa-dev:arm64`,
+`libegl1-mesa-dev:arm64`, `libgbm-dev:arm64`, `libdrm-dev:arm64`). The build
 script installs those when `sudo` is passwordless.
 
 ```bash
 PACKAGES=midi-engine,jambox-engine,pidi-native ./deploy/build-pi-bins.sh
-git add dist/armv7
+git add dist/aarch64
 ```
 
 The Pi runtime needs `libsdl2-2.0-0`, `libgles2`, `libgbm1`, and `libdrm2`.

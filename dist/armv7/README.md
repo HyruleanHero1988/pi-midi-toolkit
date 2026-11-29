@@ -1,12 +1,13 @@
-# Pi armv7 engines (committed)
+# Pi armv7 engines (legacy)
 
-These binaries are the **Raspberry Pi 2 / 32-bit lab** 
+These binaries are the **Raspberry Pi 2 / 32-bit**
 (`armv7-unknown-linux-gnueabihf`) builds of `midi-engine`, `jambox-engine`,
 and `pidi-native`.
 
-Official new hardware is the **Pi 4B 64-bit** path under
+Official hardware and CI publish the **Pi 4B 64-bit** path under
 [`dist/aarch64`](../aarch64/) — see [docs/AARCH64.md](../../docs/AARCH64.md).
-Lab SSH deploy still defaults here until that card is the live device.
+CI no longer rebuilds armv7; keep these ELFs only if you still run a 32-bit
+card, and rebuild by hand when needed.
 
 The Pi never `cargo build`s. **SET → UPDATE** copies this directory into
 `~/pi-midi-toolkit/bin/` when the running kiosk is not aarch64 (or when
@@ -14,22 +15,14 @@ The Pi never `cargo build`s. **SET → UPDATE** copies this directory into
 overlay so a half-applied update cannot clobber a running engine with a
 host-arch file.
 
-## How these files get onto `master`
-
-A green GitHub Actions run on `master` (crates / lockfile / build scripts)
-cross-builds **both** armv7 and aarch64 and **commits the ELFs back** to
-`master`. SET→UPDATE then has matching binaries for that tree. Artifact
-uploads on the workflow run are a backup download, not the OTA path.
-
-If `github-actions[bot]` cannot push (branch protection), either allow that
-bot to update `master` or rebuild by hand as below.
-
 ## Manual rebuild
 
 On a Linux PC, WSL, or a Cursor cloud-agent VM:
 
 ```bash
-./deploy/build-pi-bins.sh
+ARCHES=armv7 ./deploy/build-pi-bins.sh
+# Windows:
+#   .\deploy\build-pi-bins.ps1 -Arch armv7
 git add dist/armv7
 git commit -m "Rebuild Pi armv7 engines"
 ```

@@ -20,14 +20,14 @@ CREDS_PATH = ROOT / "apps" / "pidi" / ".pi-credentials"
 REMOTE_REPO = "/home/ray/pi-midi-toolkit"
 DATA = "/home/ray/.local/share/pidi"
 
-# Lab Pi stays on armv7 until the Pi 4B 64-bit card is the live device.
-# Override: python deploy_master.py --arch aarch64  or  PI_DIST_ARCH=aarch64
+# Lab Pi is the Pi 4B 64-bit card. Override for a legacy 32-bit Pi:
+#   python deploy_master.py --arch armv7  or  PI_DIST_ARCH=armv7
 VALID_DIST_ARCHES = ("armv7", "aarch64")
 
 
 def resolve_dist_arch(argv: list[str] | None = None) -> str:
     args = list(sys.argv[1:] if argv is None else argv)
-    arch = os.environ.get("PI_DIST_ARCH", "armv7").strip().lower()
+    arch = os.environ.get("PI_DIST_ARCH", "aarch64").strip().lower()
     if "--arch" in args:
         i = args.index("--arch")
         if i + 1 >= len(args):
