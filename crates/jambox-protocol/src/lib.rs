@@ -24,6 +24,7 @@ pub const NATIVE_FEATURES: &[&str] = &[
     "channel_map",
     "arp",
     "stereo",
+    "ui_actions",
 ];
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -359,6 +360,11 @@ pub enum Request {
         #[serde(default)]
         sub_hz: f32,
     },
+    /// Fan-out UI automation (lab harness). Engine relays to every connected
+    /// client; pidi-native handles `seq_rec` / `seq_clear` / `seq_dump` / …
+    Ui {
+        action: String,
+    },
 }
 
 const fn default_velocity() -> u8 {
@@ -487,6 +493,8 @@ pub enum Response {
     MidiPorts(MidiPortsReply),
     AudioDevices(AudioDevicesReply),
     Scope(ScopeReply),
+    /// Relayed UI automation action (see [`Request::Ui`]).
+    Ui { action: String },
 }
 
 /// Live ALSA/cpal devices for the Settings OUT / IN pickers.

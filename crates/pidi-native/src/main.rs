@@ -195,6 +195,9 @@ fn main() {
         for notice in client.midi_inbox.drain(..) {
             model.on_midi_notice(&notice, &mut client.outbox);
         }
+        for action in client.ui_inbox.drain(..) {
+            model.on_ui_action(&action, &mut client.outbox);
+        }
         model.note_engine_link(client.connected, &mut client.outbox);
         model.status = client.last_status;
         copy_scope(&client.last_scope.min, &mut model.scope_min);

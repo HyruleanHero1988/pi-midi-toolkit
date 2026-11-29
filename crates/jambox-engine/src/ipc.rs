@@ -68,6 +68,19 @@ impl ClientHub {
         let mut guard = self.txs.lock().unwrap_or_else(|p| p.into_inner());
         guard.retain(|(id, tx)| origin == Some(*id) || tx.send(line.clone()).is_ok());
     }
+
+    /// Fan out a UI automation action to every connected client (including the
+    /// sender). Lab harnesses use this to arm SEQ without mock touch.
+    pub fn broadcast_ui(&self, action: &str) {
+        let line = match serde_json::to_string(&Response::Ui {
+            action: action.to_string(),
+        }) {
+            Ok(s) => s,
+            Err(_) => return,
+        };
+        let mut guard = self.txs.lock().unwrap_or_else(|p| p.into_inner());
+        guard.retain(|(_id, tx)| tx.send(line.clone()).is_ok());
+    }
 }
 
 /// Where the UI connects.
@@ -479,6 +492,10 @@ pub fn handle_line(
                     let _ = send_or_drop(control, cache, Command::StopRepeat { owner });
                 }
             }
+            Response::Ok
+        }
+        Ok(Decoded::Ui { action }) => {
+            hub.broadcast_ui(&action);
             Response::Ok
         }
     }

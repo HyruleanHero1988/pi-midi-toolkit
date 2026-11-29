@@ -509,6 +509,8 @@ pub struct NativeClient {
     pub last_midi_ports: MidiPortsReply,
     pub last_audio_devices: AudioDevicesReply,
     pub midi_inbox: Vec<MidiNotice>,
+    /// Lab automation actions relayed via `{"cmd":"ui","action":…}`.
+    pub ui_inbox: Vec<String>,
     pub connected: bool,
     address: String,
     tcp: bool,
@@ -527,6 +529,7 @@ impl NativeClient {
             last_midi_ports: MidiPortsReply::default(),
             last_audio_devices: AudioDevicesReply::default(),
             midi_inbox: Vec::new(),
+            ui_inbox: Vec::new(),
             connected: false,
             address,
             tcp,
@@ -625,6 +628,7 @@ impl NativeClient {
                             Response::Midi(notice) => self.midi_inbox.push(notice),
                             Response::MidiPorts(ports) => self.last_midi_ports = ports,
                             Response::AudioDevices(devs) => self.last_audio_devices = devs,
+                            Response::Ui { action } => self.ui_inbox.push(action),
                             _ => {}
                         }
                     }
