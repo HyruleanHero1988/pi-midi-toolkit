@@ -284,6 +284,10 @@ pub enum Request {
         #[serde(default)]
         sub_hz: f32,
     },
+    /// Fan-out UI automation (lab harness). Relayed to every connected client.
+    Ui {
+        action: String,
+    },
 }
 
 const fn default_velocity() -> u8 {
@@ -410,6 +414,8 @@ pub enum Response {
     MidiPorts(jambox_protocol::MidiPortsReply),
     AudioDevices(jambox_protocol::AudioDevicesReply),
     Scope(jambox_protocol::ScopeReply),
+    /// Relayed UI automation action (see [`Request::Ui`]).
+    Ui { action: String },
 }
 
 /// UI-facing MIDI echo. DSP already applied the mapped command.
@@ -641,6 +647,10 @@ pub enum Decoded {
     DrumRepeat {
         slots: [u8; 16],
         latch: bool,
+    },
+    /// Relay a UI automation action to every connected client.
+    Ui {
+        action: String,
     },
 }
 
@@ -1039,6 +1049,7 @@ pub fn decode(request: Request) -> Result<Decoded, String> {
             aftertouch,
         },
         Request::DrumRepeat { slots, latch } => Decoded::DrumRepeat { slots, latch },
+        Request::Ui { action } => Decoded::Ui { action },
         Request::SeqCueBeep { enabled } => Decoded::Command(Command::SetSeqCueBeep { enabled }),
         Request::SetArp {
             enabled,

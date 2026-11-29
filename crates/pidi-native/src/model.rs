@@ -3856,6 +3856,89 @@ impl NativeModel {
         }
     }
 
+    /// Lab automation: `{"cmd":"ui","action":…}` relayed by the engine.
+    /// Arms / clears / dumps SEQ without mock touch so MIDI inject can score
+    /// record fidelity against an expected pattern.
+    pub fn on_ui_action(&mut self, action: &str, outbox: &mut Outbox) {
+        let action = action.trim().to_ascii_lowercase();
+        if let Some(raw) = action.strip_prefix("seq_bpm:") {
+            if let Ok(bpm) = raw.parse::<f32>() {
+                let bpm = bpm.clamp(40.0, 240.0);
+                self.seq.bpm = bpm;
+                self.bpm = bpm;
+                outbox.tempo(bpm);
+                self.status_line = format!("SEQ BPM {bpm:.0}");
+                self.mark_dirty();
+            } else {
+                self.push_log(format!("ui action bad bpm: {action}"));
+            }
+            return;
+        }
+        match action.as_str() {
+            "seq_rec" => {
+                let next = self.seq.toggle_record();
+                self.apply_seq_action(next, outbox);
+                self.status_line = self.seq.status.clone();
+                self.mark_dirty();
+            }
+            "seq_clear" => {
+                let next = self.seq.clear();
+                self.apply_seq_action(next, outbox);
+                self.status_line = self.seq.status.clone();
+                self.mark_dirty();
+            }
+            "seq_keep" => {
+                let next = self.seq.keep();
+                self.apply_seq_action(next, outbox);
+                self.status_line = self.seq.status.clone();
+                self.mark_dirty();
+            }
+            "seq_drop" => {
+                let next = self.seq.drop();
+                self.apply_seq_action(next, outbox);
+                self.status_line = self.seq.status.clone();
+                self.mark_dirty();
+            }
+            "seq_dump" => {
+                self.dump_seq_take();
+            }
+            other => {
+                self.push_log(format!("ui action ignored: {other}"));
+            }
+        }
+    }
+
+    fn dump_seq_take(&mut self) {
+        let path = crate::paths::data_root().join("takes").join("seq_dump.json");
+        let state = format!("{:?}", self.seq.state);
+        let recording = self.seq.is_recording();
+        let bpm = self.seq.bpm;
+        let (events, length_ticks, total_len) = match self.seq.snapshot() {
+            Some((events, length_ticks, total_len)) => (events, length_ticks, total_len),
+            None => (Vec::new(), 0, 0.0),
+        };
+        let payload = serde_json::json!({
+            "state": state,
+            "recording": recording,
+            "bpm": bpm,
+            "length_ticks": length_ticks,
+            "total_len": total_len,
+            "layer_count": self.seq.layer_count(),
+            "events": events,
+        });
+        match std::fs::write(&path, serde_json::to_vec_pretty(&payload).unwrap_or_default()) {
+            Ok(()) => {
+                self.status_line = format!("SEQ dump → {}", path.display());
+                self.push_log(format!("seq dump {} events → {}", events.len(), path.display()));
+            }
+            Err(err) => {
+                self.status_line = format!("SEQ dump failed: {err}");
+                self.push_log(format!("seq dump failed: {err}"));
+            }
+        }
+        self.mark_dirty();
+    }
+
     pub fn on_midi_notice(&mut self, notice: &MidiNotice, outbox: &mut Outbox) {
         let kind = notice.kind.to_ascii_lowercase();
         let note = notice.note.unwrap_or(0);

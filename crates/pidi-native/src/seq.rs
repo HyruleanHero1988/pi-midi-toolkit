@@ -457,11 +457,15 @@ impl Sequence {
     }
 }
 
-/// One finger-held note-repeat flood becomes a single onset per burst; intentional
-/// slow rolls stay separate because their gaps exceed a 1/8-note threshold.
+/// Sub-16th machine-gun floods (held note-repeat chatter inside one grid cell)
+/// collapse to a single onset. Musical 8ths / 16ths stay separate — the
+/// same-step HashMap in [`Sequence::normalize_backbone_drums`] still merges
+/// hits that quantize onto one 16th. An older 1/8×1.05 threshold ate every
+/// closed-hat 8th on a live MIDI inject fidelity run (score 56%).
 fn collapse_drum_repeat_bursts(events: &mut Vec<RecEvent>, bpm: f32) {
-    // Hits closer than one eighth note (plus tiny jitter) belong to one repeat burst.
-    let burst_gap = (60.0 / bpm as f64 / 2.0) * 1.05;
+    // Closer than a 32nd (16th/2) + jitter → same burst. Exact 16ths (~0.125s
+    // at 120 BPM) and wider gaps survive.
+    let burst_gap = (60.0 / bpm as f64 / 8.0) * 1.05;
     let mut per_note: HashMap<(u8, u8), Vec<(f64, u8)>> = HashMap::new();
     for ev in events.iter() {
         if ev.on && ev.channel == DRUM_CHANNEL {
@@ -1544,7 +1548,8 @@ mod tests {
     }
 
     #[test]
-    fn collapse_strips_tight_repeat_burst() {
+    fn collapse_strips_sub_sixteenth_chatter() {
+        // Three hits inside one 16th cell (~0.125s at 120) must collapse.
         let mut ev = vec![
             RecEvent {
                 t: 0.0,
@@ -1554,14 +1559,14 @@ mod tests {
                 velocity: 100,
             },
             RecEvent {
-                t: 0.24,
+                t: 0.04,
                 on: true,
                 channel: DRUM,
                 note: 36,
                 velocity: 100,
             },
             RecEvent {
-                t: 0.49,
+                t: 0.08,
                 on: true,
                 channel: DRUM,
                 note: 36,
@@ -1574,19 +1579,58 @@ mod tests {
     }
 
     #[test]
-    fn backbone_quantize_collapses_repeated_drums_on_one_sixteenth() {
+    fn collapse_keeps_eighth_hats() {
+        let mut ev: Vec<RecEvent> = (0..8)
+            .map(|i| RecEvent {
+                t: i as f64 * 0.25,
+                on: true,
+                channel: DRUM,
+                note: 42,
+                velocity: 90,
+            })
+            .collect();
+        collapse_drum_repeat_bursts(&mut ev, 120.0);
+        let ons = ev.iter().filter(|e| e.on).count();
+        assert_eq!(ons, 8, "musical 8ths must not be treated as a repeat burst");
+    }
+
+    #[test]
+    fn backbone_quantize_keeps_eighth_spaced_drums() {
         let mut seq = SeqModel::new();
+        seq.bpm = 120.0;
         assert!(matches!(seq.toggle_record(), SeqAction::Stop));
-        for t in [0.0_f64, 0.24, 0.49] {
+        for t in [0.0_f64, 0.25, 0.5, 0.75] {
+            seq.push_note_at(true, DRUM, 42, 90, t);
+            seq.push_note_at(false, DRUM, 42, 0, t + 0.02);
+        }
+        match seq.toggle_record() {
+            SeqAction::Upload { events, .. } => {
+                let hats = events.iter().filter(|e| e.on && e.note == 42).count();
+                assert_eq!(
+                    hats, 4,
+                    "8th hats should land on four 16th cells, got {events:?}"
+                );
+            }
+            other => panic!("expected upload, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn backbone_quantize_collapses_same_sixteenth_chatter() {
+        let mut seq = SeqModel::new();
+        seq.bpm = 120.0;
+        assert!(matches!(seq.toggle_record(), SeqAction::Stop));
+        // Three onsets inside the first 16th cell → one quantized kick.
+        for t in [0.0_f64, 0.03, 0.06] {
             seq.push_note_at(true, DRUM, 36, 100, t);
-            seq.push_note_at(false, DRUM, 36, 0, t + 0.02);
+            seq.push_note_at(false, DRUM, 36, 0, t + 0.01);
         }
         match seq.toggle_record() {
             SeqAction::Upload { events, .. } => {
                 let kicks = events.iter().filter(|e| e.on && e.note == 36).count();
                 assert_eq!(
                     kicks, 1,
-                    "held repeat bursts should collapse before quantize, got {events:?}"
+                    "sub-16th chatter should collapse to one cell, got {events:?}"
                 );
             }
             other => panic!("expected upload, got {other:?}"),
