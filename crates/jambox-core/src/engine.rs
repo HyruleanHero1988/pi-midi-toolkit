@@ -1301,7 +1301,8 @@ impl JamboxEngine {
                 note,
                 velocity,
             } => {
-                if self.arp.enabled() && channel != DRUM_CHANNEL {
+                // Capture off (latched leave / OVER): play live notes; arp keeps running.
+                if self.arp.enabled() && self.arp.capturing() && channel != DRUM_CHANNEL {
                     if velocity == 0 {
                         if let Some((ch, n)) = self.arp.note_off(note) {
                             self.apply_arp_voice(ch, n, 0, false, relative_frame, midi_out);
@@ -1323,7 +1324,7 @@ impl JamboxEngine {
             Command::NoteOff { channel, note } => {
                 if channel == DRUM_CHANNEL {
                     self.drums.set_aftertouch(drum_model_for_note(note), 0.0);
-                } else if self.arp.enabled() {
+                } else if self.arp.enabled() && self.arp.capturing() {
                     if let Some((ch, n)) = self.arp.note_off(note) {
                         self.apply_arp_voice(ch, n, 0, false, relative_frame, midi_out);
                     }
@@ -1641,11 +1642,13 @@ impl JamboxEngine {
                 division,
                 octaves,
                 gate,
+                capture,
             } => {
                 self.arp.set_order(ArpOrder::from_u8(order));
                 self.arp.set_division(ArpDivision::from_u8(division));
                 self.arp.set_octaves(octaves);
                 self.arp.set_gate(gate);
+                self.arp.set_capture(capture);
                 if let Some((ch, n)) = self.arp.set_latch(latch) {
                     self.apply_arp_voice(ch, n, 0, false, relative_frame, midi_out);
                 }
@@ -4795,6 +4798,7 @@ mod tests {
                 division: crate::ArpDivision::Quarter.as_u8(),
                 octaves: 0,
                 gate: 64,
+                capture: true,
             },
         );
         let mut out = vec![0.0f32; 512];
@@ -4841,6 +4845,112 @@ mod tests {
     }
 
     #[test]
+    fn arp_capture_off_keeps_latched_pattern_unchanged() {
+        let mut e = engine();
+        apply_now(
+            &mut e,
+            Command::SetArp {
+                enabled: true,
+                latch: true,
+                order: crate::ArpOrder::Order.as_u8(),
+                division: crate::ArpDivision::Quarter.as_u8(),
+                octaves: 0,
+                gate: 64,
+                capture: true,
+            },
+        );
+        let mut out = vec![0.0f32; 512];
+        let mut midi = MidiOutSink::new();
+        e.render(
+            &mut out,
+            &[
+                ScheduledCommand::now(Command::NoteOn {
+                    channel: 0,
+                    note: 60,
+                    velocity: 120,
+                }),
+                ScheduledCommand::now(Command::NoteOn {
+                    channel: 0,
+                    note: 64,
+                    velocity: 120,
+                }),
+                ScheduledCommand::now(Command::NoteOn {
+                    channel: 0,
+                    note: 67,
+                    velocity: 120,
+                }),
+            ],
+            &mut midi,
+        );
+        e.render(
+            &mut out,
+            &[
+                ScheduledCommand::now(Command::NoteOff {
+                    channel: 0,
+                    note: 60,
+                }),
+                ScheduledCommand::now(Command::NoteOff {
+                    channel: 0,
+                    note: 64,
+                }),
+                ScheduledCommand::now(Command::NoteOff {
+                    channel: 0,
+                    note: 67,
+                }),
+            ],
+            &mut midi,
+        );
+        assert!(e.status().arp_latched);
+        let root = e.status().arp_root;
+        let steps = e.status().arp_steps;
+        let len = e.status().arp_len;
+        apply_now(
+            &mut e,
+            Command::SetArp {
+                enabled: true,
+                latch: true,
+                order: crate::ArpOrder::Order.as_u8(),
+                division: crate::ArpDivision::Quarter.as_u8(),
+                octaves: 0,
+                gate: 64,
+                capture: false,
+            },
+        );
+        e.render(
+            &mut out,
+            &[
+                ScheduledCommand::now(Command::NoteOn {
+                    channel: 0,
+                    note: 62,
+                    velocity: 120,
+                }),
+                ScheduledCommand::now(Command::NoteOn {
+                    channel: 0,
+                    note: 65,
+                    velocity: 120,
+                }),
+                ScheduledCommand::now(Command::NoteOn {
+                    channel: 0,
+                    note: 69,
+                    velocity: 120,
+                }),
+            ],
+            &mut midi,
+        );
+        assert_eq!(e.status().arp_root, root, "capture off must not retarget root");
+        assert_eq!(e.status().arp_len, len);
+        assert_eq!(
+            &e.status().arp_steps[..len as usize],
+            &steps[..len as usize],
+            "capture off must not rewrite steps"
+        );
+        assert!(
+            e.status().arp_latched && e.status().arp_enabled,
+            "latched playback must keep running"
+        );
+    }
+
+    #[test]
     fn arp_does_not_thru_the_root_as_a_block_chord() {
         let mut e = engine();
         apply_now(
@@ -4852,6 +4962,7 @@ mod tests {
                 division: crate::ArpDivision::Quarter.as_u8(),
                 octaves: 0,
                 gate: 40,
+                capture: true,
             },
         );
         let mut out = vec![0.0f32; 256];
@@ -4895,6 +5006,7 @@ mod tests {
                 division: crate::ArpDivision::Quarter.as_u8(),
                 octaves: 0,
                 gate: 90,
+                capture: true,
             },
         );
         let mut out = vec![0.0f32; 256];

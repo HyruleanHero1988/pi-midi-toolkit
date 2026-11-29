@@ -3,6 +3,10 @@
 //! While notes are held, each new key joins the pattern in press order,
 //! measured from the lowest note. Lifting the hand does not rewrite that
 //! shape: latch keeps it playing, and a later key only moves the root.
+//!
+//! `capture` is separate from playback: when capture is off a latched pattern
+//! keeps running, but live note-ons (keys, chords, strum) do not reseed or
+//! retarget it.
 
 use crate::transport::{Transport, PPQ};
 
@@ -223,6 +227,8 @@ struct HeldKey {
 /// Sample-clocked monophonic arp. Pattern is relative; keys only choose root.
 pub struct Arpeggiator {
     enabled: bool,
+    /// When false, live notes do not join/retarget the pattern (playback may continue).
+    capture: bool,
     latch_armed: bool,
     latched: bool,
     order: ArpOrder,
@@ -258,6 +264,7 @@ impl Arpeggiator {
     pub fn new() -> Self {
         let mut arp = Self {
             enabled: false,
+            capture: true,
             latch_armed: false,
             latched: false,
             order: ArpOrder::Up,
@@ -293,6 +300,14 @@ impl Arpeggiator {
 
     pub fn enabled(&self) -> bool {
         self.enabled
+    }
+
+    pub fn capturing(&self) -> bool {
+        self.capture
+    }
+
+    pub fn set_capture(&mut self, on: bool) {
+        self.capture = on;
     }
 
     pub fn latch_armed(&self) -> bool {

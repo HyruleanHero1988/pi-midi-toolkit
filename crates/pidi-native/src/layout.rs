@@ -390,6 +390,8 @@ pub enum Hit {
     ChordsOverlayClose,
     ArpOrder(usize),
     ArpLatch,
+    /// Leave-with-latch: keys/chords keep feeding the arp (vs play-over).
+    ArpFeedOutside,
     ArpDivision,
     ArpOctDown,
     ArpOctUp,
@@ -2953,7 +2955,7 @@ impl Layout {
     }
 
     pub fn arp_tool(&self, index: usize) -> Rect {
-        let n = 7i32;
+        let n = 8i32;
         let w = (self.content.w - 16) / n;
         Rect {
             x: self.content.x + 8 + (index as i32).min(n - 1) * w,
@@ -4365,21 +4367,24 @@ impl Layout {
             return Hit::ArpLatch;
         }
         if self.arp_tool(1).contains(px, py) {
-            return Hit::ArpDivision;
+            return Hit::ArpFeedOutside;
         }
         if self.arp_tool(2).contains(px, py) {
-            return Hit::ArpOctDown;
+            return Hit::ArpDivision;
         }
         if self.arp_tool(3).contains(px, py) {
-            return Hit::ArpOctUp;
+            return Hit::ArpOctDown;
         }
         if self.arp_tool(4).contains(px, py) {
             return Hit::ArpOctUp;
         }
         if self.arp_tool(5).contains(px, py) {
-            return Hit::ArpGate;
+            return Hit::ArpOctUp;
         }
         if self.arp_tool(6).contains(px, py) {
+            return Hit::ArpGate;
+        }
+        if self.arp_tool(7).contains(px, py) {
             return Hit::ArpOut;
         }
         for i in 0..16 {
@@ -5633,7 +5638,12 @@ mod tests {
     #[test]
     fn arp_oct_up_and_minus_are_real_buttons() {
         let layout = Layout::new();
-        let oct_plus = layout.arp_tool(4);
+        let feed = layout.arp_tool(1);
+        assert_eq!(
+            layout.hit(UiMode::Arp, feed.x + 4, feed.y + 4),
+            Hit::ArpFeedOutside
+        );
+        let oct_plus = layout.arp_tool(5);
         assert_eq!(
             layout.hit(UiMode::Arp, oct_plus.x + 4, oct_plus.y + 4),
             Hit::ArpOctUp

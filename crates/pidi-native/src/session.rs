@@ -338,6 +338,9 @@ pub struct SessionState {
     pub arp_out: OutMode,
     #[serde(default)]
     pub arp_latch: bool,
+    /// When true, leave ARP with latch keeps key/chord feed armed. Default false (OVER).
+    #[serde(default)]
+    pub arp_feed_outside: bool,
     #[serde(default)]
     pub arp_order: String,
     #[serde(default)]
@@ -701,6 +704,7 @@ impl Default for SessionState {
             chords_out: OutMode::Both,
             arp_out: OutMode::Both,
             arp_latch: false,
+            arp_feed_outside: false,
             arp_order: String::new(),
             arp_division: String::new(),
             arp_octaves: default_arp_octaves(),

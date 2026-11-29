@@ -329,6 +329,7 @@ pub enum Request {
         enabled: bool,
     },
     /// Enable and configure the key-relative arpeggiator.
+    /// `capture` false = latched playback continues; live notes do not reseed/retarget.
     SetArp {
         enabled: bool,
         latch: bool,
@@ -338,6 +339,8 @@ pub enum Request {
         octaves: u8,
         #[serde(default = "default_arp_gate")]
         gate: u8,
+        #[serde(default = "default_arp_capture")]
+        capture: bool,
     },
     SetArpStep {
         index: u8,
@@ -384,6 +387,10 @@ const fn default_arp_octaves() -> u8 {
 
 const fn default_arp_gate() -> u8 {
     90
+}
+
+const fn default_arp_capture() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -723,6 +730,7 @@ mod tests {
             division: "sixteenth".into(),
             octaves: 2,
             gate: 90,
+            capture: true,
         };
         let json = serde_json::to_string(&request).unwrap();
         assert!(json.contains("\"cmd\":\"set_arp\""));
