@@ -188,6 +188,20 @@ impl Sequence {
         self.pending = None;
     }
 
+    /// Lock loop length to a whole number of bars at `bpm` so 16-step
+    /// normalize and clip ticks stay on the transport grid (not a free
+    /// wall-clock residue from STOP lag / off-grid first hits).
+    fn snap_cycle_len_to_bars(&mut self, bpm: f32) {
+        let bar = 60.0 / f64::from(bpm.max(1.0)) * 4.0;
+        if self.cycle_len <= 0.0 || bar <= 0.0 {
+            return;
+        }
+        let bars = (self.cycle_len / bar - 1e-9)
+            .ceil()
+            .clamp(1.0, MAX_CYCLES as f64);
+        self.cycle_len = bars * bar;
+    }
+
     fn keep_pending(&mut self) -> bool {
         let Some(mut layer) = self.pending.take() else {
             return false;
@@ -497,8 +511,13 @@ fn quantize_step(t: f64, step_dt: f64) -> usize {
     if step_dt <= 0.0 {
         return 0;
     }
-    ((t / step_dt).round() as isize)
-        .clamp(0, BACKBONE_GRID_STEPS as isize - 1) as usize
+    let raw = (t / step_dt).round() as isize;
+    // A hit on the loop boundary is the next downbeat — fold onto step 0
+    // instead of clamping to the last 16th (which reads as "wrong BPM").
+    if raw >= BACKBONE_GRID_STEPS as isize {
+        return 0;
+    }
+    raw.clamp(0, BACKBONE_GRID_STEPS as isize - 1) as usize
 }
 
 fn event_order(a: &RecEvent, b: &RecEvent) -> std::cmp::Ordering {
@@ -859,6 +878,9 @@ impl SeqModel {
         let trimmed = close_open_notes(trimmed, length);
         let gestures = close_open_gestures(gestures, length);
         self.sequence.set_backbone(trimmed, gestures, length);
+        // Wall-clock take length is rarely an exact bar; snap before the
+        // 16-step drum normalize so note-repeat 1/4·1/2 lands on transport BPM.
+        self.sequence.snap_cycle_len_to_bars(self.bpm);
         self.sequence.normalize_backbone_drums(self.bpm);
         self.state = SeqState::Playing;
         self.refresh_lines();
@@ -1529,6 +1551,38 @@ fn close_open_gestures(mut gestures: Vec<RecGesture>, span: f64) -> Vec<RecGestu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quantize_step_wraps_loop_boundary_to_downbeat() {
+        let step = 2.0 / BACKBONE_GRID_STEPS as f64; // one bar @ 120 → 16ths
+        assert_eq!(quantize_step(0.0, step), 0);
+        assert_eq!(quantize_step(0.5, step), 4); // quarter
+        assert_eq!(quantize_step(2.0, step), 0); // bar boundary → downbeat
+        assert_eq!(quantize_step(2.0 - 1e-9, step), 0);
+    }
+
+    #[test]
+    fn snap_cycle_len_pads_to_whole_bars() {
+        let mut seq = SeqModel::new();
+        seq.bpm = 120.0;
+        assert!(matches!(seq.toggle_record(), SeqAction::Stop));
+        for t in [0.0_f64, 0.5, 1.0, 1.5] {
+            seq.push_note_at(true, DRUM, 36, 100, t);
+            seq.push_note_at(false, DRUM, 36, 0, t + 0.02);
+        }
+        // Stop a little after the last hit so trim length is not an exact bar.
+        seq.take_started = Some(std::time::Instant::now() - std::time::Duration::from_millis(1800));
+        match seq.toggle_record() {
+            SeqAction::Upload { length_ticks, .. } => {
+                assert_eq!(
+                    length_ticks % (PPQ * 4),
+                    0,
+                    "expected whole bars, ticks={length_ticks}"
+                );
+            }
+            other => panic!("expected upload, got {other:?}"),
+        }
+    }
 
     #[test]
     fn collapse_strips_tight_repeat_burst() {
