@@ -13349,7 +13349,7 @@ mod tests {
     #[test]
     fn fx_voice_scope_seq_routes_to_seq_clip_insert() {
         let mut model = NativeModel::new();
-        model.set_mode(UiMode::Fx);
+        model.set_mode(UiMode::Effects);
         model.fx_target = FxEditTarget::Voice;
         model.fx_voice_scope = session::VoiceFxScope::Seq;
         let mut out = Outbox::new();
@@ -13385,7 +13385,9 @@ mod tests {
         model.punch_armed[jambox_core::PUNCH_SLICE as usize] = true;
         let mut out = Outbox::new();
         let track = model.layout.punch_pad_track(jambox_core::PUNCH_SLICE as usize);
-        model.finger_down(1, track.x + 4, track.y + 8, &mut out);
+        // Slide enough to engage amount (tap alone toggles arm, does not send).
+        model.finger_down(1, track.x + 4, track.y + track.h / 2, &mut out);
+        model.finger_move(1, track.x + 4, track.y + 8, &mut out);
         let batch = out.take();
         assert!(
             !batch.iter().any(|r| matches!(
@@ -16428,7 +16430,7 @@ mod tests {
     #[test]
     fn fx_insert_slider_double_tap_neutral() {
         let mut model = NativeModel::new();
-        model.set_mode(UiMode::Fx);
+        model.set_mode(UiMode::Effects);
         model.fx_target = FxEditTarget::Voice;
         model.fx_voice[0] = 0.9;
         let mut out = Outbox::new();

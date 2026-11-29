@@ -1350,7 +1350,7 @@ impl Layout {
                 w: 180,
                 h: 80,
             },
-            // EFFECTS mode owns these rects (insert rack + mix trims).
+            // EFFECTS mode owns these rects (insert rack).
             // Full content width; FX (punch) uses the punch_* helpers separately.
             settings_fx_target: Rect {
                 x: 16,
@@ -2654,12 +2654,9 @@ impl Layout {
     }
 
     /// One-octave piano keyboard inside `synth_keys`.
-    /// EFFECTS page: six insert sliders + KEYS / DRUMS / MIC mix levels.
+    /// EFFECTS page: six insert wet sliders (mix trims live on MIX).
     pub const FX_INSERT_COUNT: usize = 6;
-    pub const FX_SLIDER_COUNT: usize = 9;
-    pub const FX_KEYS_LEVEL: usize = 6;
-    pub const FX_DRUMS_LEVEL: usize = 7;
-    pub const FX_MIC_LEVEL: usize = 8;
+    pub const FX_SLIDER_COUNT: usize = Self::FX_INSERT_COUNT;
     /// Width reserved for the per-row EDIT button on EFFECTS.
     pub const EFFECTS_EDIT_W: i32 = 72;
     pub const PUNCH_PAD_COUNT: usize = 8;
@@ -4266,25 +4263,9 @@ impl Layout {
         Hit::None
     }
 
-    /// Bottom mix-trim band height inside `settings_fx` (KEYS / DRUMS / MIC).
-    const FX_MIX_BAND_H: i32 = 112;
-    /// Gap between insert block and mix band (holds the divider line).
-    const FX_MIX_DIVIDER_GAP: i32 = 16;
-
-    /// Thin horizontal rule separating insert FX from global mix trims.
-    pub fn settings_fx_mix_divider(&self) -> Rect {
-        let area = self.settings_fx;
-        Rect {
-            x: area.x + 8,
-            y: area.y + area.h - Self::FX_MIX_BAND_H - Self::FX_MIX_DIVIDER_GAP / 2 - 1,
-            w: area.w - 16,
-            h: 2,
-        }
-    }
-
-    /// Height of the stacked insert rows above the KEYS/DRUMS/MIC band.
+    /// Height of the stacked insert rows (mix trims live on MIX, not here).
     fn settings_fx_insert_block_h(&self) -> i32 {
-        self.settings_fx.h - Self::FX_MIX_BAND_H - Self::FX_MIX_DIVIDER_GAP - 4
+        self.settings_fx.h - 8
     }
 
     fn settings_fx_insert_cell(&self, index: usize) -> Rect {
@@ -4301,56 +4282,37 @@ impl Layout {
         }
     }
 
-    /// Horizontal insert track (DRIVE … PHASER), synth-style rows.
-    /// Insert rows leave a right gutter for the EDIT button.
+    /// Thick insert row (DRIVE … PHASER). Leaves a right gutter for EDIT.
     pub fn settings_fx_slider(&self, index: usize) -> Rect {
-        let i = index % Self::FX_SLIDER_COUNT;
-        if i < Self::FX_INSERT_COUNT {
-            let cell = self.settings_fx_insert_cell(i);
-            let label_h = 16;
-            Rect {
-                x: cell.x,
-                y: cell.y + label_h,
-                w: (cell.w - Self::EFFECTS_EDIT_W - 8).max(40),
-                h: (cell.h - label_h - 2).max(8),
-            }
-        } else {
-            let mix_i = (i - Self::FX_INSERT_COUNT) as i32;
-            let cols = 3;
-            let area = self.settings_fx;
-            let label_pad = 22;
-            let w = area.w / cols;
-            let band_y = area.y + area.h - Self::FX_MIX_BAND_H;
-            Rect {
-                x: area.x + mix_i * w + 6,
-                y: band_y + label_pad,
-                w: w - 12,
-                h: Self::FX_MIX_BAND_H - label_pad - 8,
-            }
+        let cell = self.settings_fx_insert_cell(index % Self::FX_INSERT_COUNT);
+        Rect {
+            x: cell.x,
+            y: cell.y + 2,
+            w: (cell.w - Self::EFFECTS_EDIT_W - 8).max(40),
+            h: (cell.h - 4).max(8),
         }
     }
 
     /// Per-insert EDIT button to the right of the wet slider.
     pub fn effects_edit_btn(&self, index: usize) -> Rect {
         let cell = self.settings_fx_insert_cell(index % Self::FX_INSERT_COUNT);
-        let label_h = 16;
         Rect {
             x: cell.x + cell.w - Self::EFFECTS_EDIT_W,
-            y: cell.y + label_h,
+            y: cell.y + 2,
             w: Self::EFFECTS_EDIT_W - 4,
-            h: (cell.h - label_h - 2).max(8),
+            h: (cell.h - 4).max(8),
         }
     }
 
     /// Secondary-param track inside the EFFECTS edit sheet (`param_index` 0..n).
     pub fn effects_detail_slider(&self, param_index: usize) -> Rect {
         let top = HUD_H + 72;
-        let row_h = 56;
+        let row_h = 64;
         Rect {
             x: 24,
             y: top + (param_index as i32) * row_h,
             w: SCREEN_W - 48,
-            h: 36,
+            h: 48,
         }
     }
 
@@ -5744,10 +5706,11 @@ mod tests {
     #[test]
     fn touch_slider_counts_per_page() {
         assert_eq!(Layout::SYNTH_SLIDER_COUNT, 6);
-        assert_eq!(Layout::FX_SLIDER_COUNT, 9);
+        assert_eq!(Layout::FX_SLIDER_COUNT, 6);
         assert_eq!(Layout::FM_SLIDER_COUNT, 6);
         assert_eq!(Layout::ENV_SLIDER_COUNT, 4);
         assert!(Layout::SYNTH_SLIDER_COUNT <= 8);
+        assert!(Layout::FX_SLIDER_COUNT <= 8);
         assert!(Layout::FM_SLIDER_COUNT <= 8);
         assert!(Layout::ENV_SLIDER_COUNT <= 8);
         // Documented exceptions (not redesigned in thick-slider work):
@@ -5755,51 +5718,19 @@ mod tests {
         const WAVE_SETUP_ROWS: usize = 3 * 6 + 1;
         assert!(MIX_TOUCH_SLIDERS > 8, "MIX: {MIX_TOUCH_SLIDERS} faders");
         assert!(WAVE_SETUP_ROWS > 8, "WAVE setup: {WAVE_SETUP_ROWS} rows");
-        assert!(
-            Layout::FX_SLIDER_COUNT > 8,
-            "EFFECTS: {} insert+mix sliders",
-            Layout::FX_SLIDER_COUNT
-        );
     }
 
     #[test]
-    fn layout_audit_effects_mix_sliders_fit() {
+    fn layout_audit_effects_insert_sliders_fit() {
         let layout = Layout::new();
         let first = layout.settings_fx_slider(0);
         let flange = layout.settings_fx_slider(Layout::FX_INSERT_COUNT - 1);
-        let keys = layout.settings_fx_slider(Layout::FX_KEYS_LEVEL);
-        let drums = layout.settings_fx_slider(Layout::FX_DRUMS_LEVEL);
-        let mic = layout.settings_fx_slider(Layout::FX_MIC_LEVEL);
-        let divider = layout.settings_fx_mix_divider();
         let edit0 = layout.effects_edit_btn(0);
         assert!(first.x >= layout.settings_fx.x);
         assert!(flange.x + flange.w <= edit0.x);
         assert!(edit0.x + edit0.w <= layout.settings_fx.x + layout.settings_fx.w);
-        assert!(mic.x + mic.w <= layout.settings_fx.x + layout.settings_fx.w);
         assert!(first.y < flange.y, "insert FX stack in separate rows");
-        assert!(flange.y + flange.h <= keys.y - 8, "insert block clears mix band");
-        assert_eq!(keys.y, drums.y, "KEYS/DRUMS share the mix row");
-        assert_eq!(drums.y, mic.y, "DRUMS/MIC share the mix row");
-        assert!(
-            keys.y > flange.y + flange.h,
-            "mix trims sit below the insert block"
-        );
-        assert!(
-            divider.y > flange.y + flange.h && divider.y + divider.h < keys.y - 12,
-            "divider sits between insert FX and mix trims"
-        );
-        match layout.hit(UiMode::Effects, mic.x + 4, mic.y + mic.h / 2) {
-            Hit::FxSlider(i) if i == Layout::FX_MIC_LEVEL => {}
-            other => panic!("expected mic level slider, got {other:?}"),
-        }
-        match layout.hit(UiMode::Effects, drums.x + 4, drums.y + drums.h / 2) {
-            Hit::FxSlider(i) if i == Layout::FX_DRUMS_LEVEL => {}
-            other => panic!("expected drums level slider, got {other:?}"),
-        }
-        match layout.hit(UiMode::Effects, keys.x + 4, keys.y + keys.h / 2) {
-            Hit::FxSlider(i) if i == Layout::FX_KEYS_LEVEL => {}
-            other => panic!("expected keys level slider, got {other:?}"),
-        }
+        assert!(flange.y + flange.h <= layout.settings_fx.y + layout.settings_fx.h);
         for index in 0..Layout::FX_INSERT_COUNT {
             let track = layout.settings_fx_slider(index);
             match layout.hit(UiMode::Effects, track.x + 4, track.y + track.h / 2) {
@@ -5813,7 +5744,11 @@ mod tests {
             );
         }
         assert_eq!(
-            layout.hit(UiMode::Effects, layout.settings_fx_target.x + 4, layout.settings_fx_target.y + 4),
+            layout.hit(
+                UiMode::Effects,
+                layout.settings_fx_target.x + 4,
+                layout.settings_fx_target.y + 4
+            ),
             Hit::FxTarget
         );
     }

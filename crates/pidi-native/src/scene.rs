@@ -4791,7 +4791,6 @@ fn draw_effects(scene: &mut Scene, model: &NativeModel) {
         0xffffff,
         2,
     );
-    const MIX_LABELS: [&str; 3] = ["KEYS", "DRUMS", "MIC"];
     let inserts = match model.fx_target {
         crate::model::FxEditTarget::Bus => &model.fx_bus,
         crate::model::FxEditTarget::Voice => model.voice_fx_sliders(),
@@ -4802,50 +4801,20 @@ fn draw_effects(scene: &mut Scene, model: &NativeModel) {
         crate::model::FxEditTarget::Voice => 0xb16286,
         crate::model::FxEditTarget::DrumGroup => 0xd79921,
     };
-    scene.fill_rect(layout.settings_fx_mix_divider(), 0x504945);
     for index in 0..Layout::FX_INSERT_COUNT {
         let track = layout.settings_fx_slider(index);
-        draw_horizontal_labeled_slider(
+        draw_row_slider(
             scene,
             track,
             NativeModel::FX_INSERT_LABELS[index],
             inserts[index],
             insert_color,
+            None,
         );
         let edit = layout.effects_edit_btn(index);
         let open = model.effects_edit == Some(index);
         scene.fill_rect(edit, if open { 0x458588 } else { 0x3c3836 });
         scene.text_centered(edit, "EDIT", 0xffffff, 2);
-    }
-    for mix_i in 0..3 {
-        let index = Layout::FX_INSERT_COUNT + mix_i;
-        let track = layout.settings_fx_slider(index);
-        let value = if index == Layout::FX_KEYS_LEVEL {
-            model.synth_params[2]
-        } else if index == Layout::FX_DRUMS_LEVEL {
-            model.drum_level
-        } else {
-            model.input_level
-        };
-        let fill_color = if index == Layout::FX_KEYS_LEVEL {
-            0x689d6a
-        } else if index == Layout::FX_DRUMS_LEVEL {
-            0xd79921
-        } else {
-            0x458588
-        };
-        scene.fill_rect(track, 0x20202c);
-        scene.text(track.x + 2, track.y - 16, MIX_LABELS[mix_i], 0xc0c0d0);
-        let fill_h = (track.h as f32 * value) as i32;
-        scene.fill_rect(
-            Rect {
-                x: track.x + 3,
-                y: track.y + track.h - fill_h,
-                w: track.w - 6,
-                h: fill_h,
-            },
-            fill_color,
-        );
     }
 }
 
@@ -4873,7 +4842,7 @@ fn draw_effects_edit(scene: &mut Scene, model: &NativeModel) {
     for (i, (name, label)) in params.iter().enumerate() {
         let track = layout.effects_detail_slider(i);
         let value = model.effect_detail_value(name);
-        draw_horizontal_labeled_slider(scene, track, label, value, color);
+        draw_row_slider(scene, track, label, value, color, None);
     }
     let close = layout.effects_edit_close();
     scene.fill_rect(close, 0x458588);

@@ -381,9 +381,6 @@ fn main() {
         let (mut model, mut ob) = fresh();
         model.set_mode(UiMode::Effects);
         model.fx_bus = [0.22, 0.38, 0.28, 0.18, 0.25, 0.15];
-        model.synth_params[2] = 0.72;
-        model.drum_level = 0.48;
-        model.input_level = 0.35;
         tick_n(&mut model, &mut ob, 2);
         dump(&model, &out, "25b-effects");
     }
