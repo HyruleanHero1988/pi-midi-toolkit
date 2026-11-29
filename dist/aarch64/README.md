@@ -2,7 +2,7 @@
 
 These binaries are the **Raspberry Pi 4B 64-bit**
 (`aarch64-unknown-linux-gnu`) builds of `midi-engine`, `jambox-engine`, and
-`pidi-native`.
+`pidi-native`. This is the lab default stage dir.
 
 The Pi never `cargo build`s. **SET → UPDATE** copies this directory into
 `~/pi-midi-toolkit/bin/` when the running kiosk is aarch64 (or when
@@ -10,20 +10,18 @@ The Pi never `cargo build`s. **SET → UPDATE** copies this directory into
 overlay so a half-applied update cannot clobber a running engine with a
 host-arch file.
 
-The lab Pi remains on [`dist/armv7`](../armv7/) until the Pi 4 card is the
-live device. See [docs/AARCH64.md](../../docs/AARCH64.md).
+See [docs/AARCH64.md](../../docs/AARCH64.md).
 
 ## How these files get onto `master`
 
 A green GitHub Actions run on `master` (crates / lockfile / build scripts)
-cross-builds **both** `dist/armv7` and `dist/aarch64` and commits the ELFs
-back. Artifact uploads on the workflow run are a backup download, not the
-OTA path.
+cross-builds **`dist/aarch64`** and commits the ELFs back. Artifact uploads
+on the workflow run are a backup download, not the OTA path.
 
 ## Manual rebuild
 
 ```bash
-ARCHES=aarch64 ./deploy/build-pi-bins.sh
+./deploy/build-pi-bins.sh
 # Windows:
 #   .\deploy\build-pi-bins.ps1 -Arch aarch64
 git add dist/aarch64

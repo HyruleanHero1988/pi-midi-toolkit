@@ -1,4 +1,4 @@
-name: Build Pi bins (armv7 + aarch64)
+name: Build Pi bins (aarch64)
 
 on:
   workflow_dispatch:
@@ -10,7 +10,6 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - "deploy/build-pi-bins.sh"
-      - "deploy/ubuntu-armhf-ports.sh"
       - "deploy/ubuntu-arm64-ports.sh"
       - ".github/workflows/build-pi-bins.yml"
   push:
@@ -22,12 +21,11 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - "deploy/build-pi-bins.sh"
-      - "deploy/ubuntu-armhf-ports.sh"
       - "deploy/ubuntu-arm64-ports.sh"
       - ".github/workflows/build-pi-bins.yml"
 
 # Bin commits use [skip ci] and do not match the path filters above
-# (dist/armv7 and dist/aarch64 are omitted on purpose) so they cannot loop.
+# (dist/aarch64 is omitted on purpose) so they cannot loop.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
@@ -42,14 +40,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - arch: armv7
-            rust_target: armv7-unknown-linux-gnueabihf
-            multiarch: armhf
-            ports_script: deploy/ubuntu-armhf-ports.sh
-            gcc_pkg: gcc-arm-linux-gnueabihf g++-arm-linux-gnueabihf
-            lib_pkgs: >-
-              libasound2-dev:armhf libsdl2-dev:armhf libgles2-mesa-dev:armhf
-              libegl1-mesa-dev:armhf libgbm-dev:armhf libdrm-dev:armhf
           - arch: aarch64
             rust_target: aarch64-unknown-linux-gnu
             multiarch: arm64
@@ -67,7 +57,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo dpkg --add-architecture ${{ matrix.multiarch }}
-          # archive.ubuntu.com has no armhf/arm64; pin those sources to amd64 and
+          # archive.ubuntu.com has no arm64; pin those sources to amd64 and
           # pull the foreign arch from ports.ubuntu.com.
           # Run via bash so a missing +x bit cannot break CI (sudo ./script needs exec).
           sudo bash "${{ matrix.ports_script }}"
@@ -105,12 +95,6 @@ jobs:
         with:
           persist-credentials: true
 
-      - name: Download armv7 bins
-        uses: actions/download-artifact@v4
-        with:
-          name: armv7-bins
-          path: dist/armv7/
-
       - name: Download aarch64 bins
         uses: actions/download-artifact@v4
         with:
@@ -134,25 +118,24 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
           git add \
-            dist/armv7/midi-engine dist/armv7/jambox-engine dist/armv7/pidi-native \
             dist/aarch64/midi-engine dist/aarch64/jambox-engine dist/aarch64/pidi-native
           if git diff --staged --quiet; then
-            echo "armv7/aarch64 ELFs match master — nothing to publish"
+            echo "aarch64 ELFs match master — nothing to publish"
             exit 0
           fi
-          git add dist/armv7/VERSION dist/aarch64/VERSION
+          git add dist/aarch64/VERSION
 
           MSG=$(printf '%s\n' \
-            "Rebuild Pi armv7 + aarch64 engines from CI." \
+            "Rebuild Pi aarch64 engines from CI." \
             "" \
             "Built from ${BUILT_SHA} so SET→UPDATE can copy" \
-            "dist/{armv7,aarch64}/{midi-engine,jambox-engine,pidi-native} onto bin/." \
+            "dist/aarch64/{midi-engine,jambox-engine,pidi-native} onto bin/." \
             "" \
             "[skip ci]")
           git commit -m "$MSG"
 
           if git push origin HEAD:refs/heads/master; then
-            echo "published dist/armv7 and dist/aarch64 to master"
+            echo "published dist/aarch64 to master"
             exit 0
           fi
 

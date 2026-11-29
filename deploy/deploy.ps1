@@ -1,14 +1,14 @@
 # Deploy midi-engine to a Raspberry Pi over SSH (Windows PowerShell).
 # Usage:
 #   .\deploy\deploy.ps1 -PiHost pi@192.168.1.50
-#   .\deploy\deploy.ps1 -PiHost pi@192.168.1.50 -Target armv7-unknown-linux-gnueabihf
-#   .\deploy\deploy.ps1 -PiHost pi@192.168.1.50 -Target aarch64-unknown-linux-gnu -Arch aarch64
+#   .\deploy\deploy.ps1 -PiHost pi@192.168.1.50 -Target aarch64-unknown-linux-gnu
+#   .\deploy\deploy.ps1 -PiHost pi@192.168.1.50 -Target armv7-unknown-linux-gnueabihf -Arch armv7
 param(
     [Parameter(Mandatory = $true)]
     [string]$PiHost,
     [string]$Target = "",
     [ValidateSet("armv7", "aarch64")]
-    [string]$Arch = "armv7",
+    [string]$Arch = "aarch64",
     [string]$RemoteDir = "/home/pi/pi-midi-toolkit"
 )
 

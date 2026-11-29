@@ -3,8 +3,8 @@
 # and stage them under dist/<arch>/ so they can be committed.
 #
 # Architectures:
-#   armv7   → armv7-unknown-linux-gnueabihf → dist/armv7   (Pi 2 / lab fallback)
-#   aarch64 → aarch64-unknown-linux-gnu     → dist/aarch64 (Pi 4B 64-bit)
+#   aarch64 → aarch64-unknown-linux-gnu     → dist/aarch64 (Pi 4B / lab default)
+#   armv7   → armv7-unknown-linux-gnueabihf → dist/armv7   (legacy Pi 2; opt-in)
 #
 # SET→UPDATE never cargo-builds on the Pi. It copies the matching staged
 # directory into ~/pi-midi-toolkit/bin/ and restarts the systemd units.
@@ -12,19 +12,20 @@
 # Local (Windows) — preferred entry point (Ubuntu 22.04 WSL or Docker):
 #   .\deploy\build-pi-bins.ps1
 #   .\deploy\build-pi-bins.ps1 -Arch aarch64
+#   .\deploy\build-pi-bins.ps1 -Arch armv7
 #   .\deploy\build-pi-bins.ps1 -Arch both
 #
 # Local (already inside Ubuntu 22.04 / CI):
 #   ./deploy/build-pi-bins.sh
 #   ARCHES=aarch64 ./deploy/build-pi-bins.sh
-#   ARCHES=armv7,aarch64 ./deploy/build-pi-bins.sh
+#   ARCHES=armv7 ./deploy/build-pi-bins.sh
 #   TARGET=aarch64-unknown-linux-gnu ./deploy/build-pi-bins.sh
 #
 # On master, GitHub Actions (.github/workflows/build-pi-bins.yml) runs this
-# script and commits dist/armv7 + dist/aarch64 so cloud-agent merges get OTA bins.
+# script and commits dist/aarch64 so cloud-agent merges get OTA bins.
 #
 # Env:
-#   ARCHES            comma list: armv7, aarch64 (default: armv7 if TARGET unset)
+#   ARCHES            comma list: armv7, aarch64 (default: aarch64 if TARGET unset)
 #   TARGET            single rustc target (overrides ARCHES when set alone)
 #   SKIP_APT=1        do not apt-install the cross toolchain
 #   PACKAGES=midi-engine,jambox-engine,pidi-native
@@ -98,7 +99,7 @@ resolve_arch_list() {
     }
     out+=("$a")
   else
-    out+=(armv7)
+    out+=(aarch64)
   fi
   if [[ ${#out[@]} -eq 0 ]]; then
     echo "error: no architectures to build" >&2
