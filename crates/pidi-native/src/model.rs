@@ -3413,6 +3413,7 @@ impl NativeModel {
         self.bpm = s.bpm.clamp(40.0, 240.0);
         self.seq.bpm = self.bpm;
         self.seq.cue_beep = s.seq_cue_beep;
+        self.seq.record_source = s.seq_record_source;
         self.synth_params = [s.morph, s.tone, s.level, s.attack, s.release];
         self.env_decay = s.env_decay.clamp(0.0, 1.0);
         self.env_sustain = s.env_sustain.clamp(0.0, 1.0);
@@ -3765,6 +3766,7 @@ impl NativeModel {
             kaoss_viz_style: self.kaoss_viz_style.wire().into(),
             kaoss_mono_color: self.kaoss_mono_color,
             seq_cue_beep: self.seq.cue_beep,
+            seq_record_source: self.seq.record_source,
             midi_in: self.midi_in_filter.clone(),
             midi_out: self.midi_out_filter.clone(),
             audio_out: self.audio_out_filter.clone(),
@@ -5477,6 +5479,16 @@ impl NativeModel {
                 let action = self.seq.toggle_cue_beep();
                 self.apply_seq_action(action, outbox);
                 self.mark_dirty();
+            }
+            Hit::SeqRecSource(index) => {
+                self.tap_ui(slot, id, gesture, px, py);
+                let source = crate::seq::SeqRecordSource::ALL
+                    [index as usize % crate::seq::SeqRecordSource::ALL.len()];
+                if self.seq.record_source != source {
+                    self.seq.record_source = source;
+                    self.status_line = source.status_line().into();
+                    self.mark_dirty();
+                }
             }
             Hit::SeqStop => {
                 self.fingers[slot] = Finger {
@@ -13253,6 +13265,23 @@ mod tests {
         assert!(batch
             .iter()
             .any(|r| matches!(r, Request::ClipLaunch { slot: 0, .. })));
+    }
+
+    #[test]
+    fn seq_record_source_segments_select_voice_filter() {
+        let mut model = NativeModel::new();
+        model.set_mode(UiMode::Seq);
+        let mut out = Outbox::new();
+        assert_eq!(model.seq.record_source, crate::seq::SeqRecordSource::Both);
+        let voice = model.layout.seq_rec_source_seg(1);
+        assert_eq!(
+            model.layout.hit(UiMode::Seq, voice.x + 4, voice.y + 4),
+            Hit::SeqRecSource(1)
+        );
+        model.finger_down(1, voice.x + 4, voice.y + 4, &mut out);
+        model.finger_up(1, &mut out);
+        assert_eq!(model.seq.record_source, crate::seq::SeqRecordSource::Voice);
+        assert!(model.status_line.contains("voice"));
     }
 
     #[test]

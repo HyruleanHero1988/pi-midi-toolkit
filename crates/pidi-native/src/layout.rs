@@ -276,6 +276,8 @@ pub enum Hit {
         step: usize,
         model: usize,
     },
+    /// SEQ REC capture filter segment: 0 = DRUMS, 1 = VOICE, 2 = BOTH.
+    SeqRecSource(u8),
     PresetSlot(usize),
     PresetLoad,
     PresetSave,
@@ -550,6 +552,8 @@ pub struct Layout {
     pub seq_drums: Rect,
     pub seq_qnt: Rect,
     pub seq_grid_mode: Rect,
+    /// Three-segment DRUMS | VOICE | BOTH capture filter (full bar).
+    pub seq_rec_source: Rect,
     pub preset_grid: Rect,
     pub preset_load: Rect,
     pub preset_save: Rect,
@@ -1203,7 +1207,13 @@ impl Layout {
             seq_grid_mode: Rect {
                 x: 180,
                 y: HUD_H + 306,
-                w: 140,
+                w: 120,
+                h: 44,
+            },
+            seq_rec_source: Rect {
+                x: 308,
+                y: HUD_H + 306,
+                w: 480,
                 h: 44,
             },
             preset_grid: Rect {
@@ -4745,7 +4755,33 @@ impl Layout {
         if grid_offer && self.seq_grid_mode.contains(px, py) {
             return Hit::SeqBackboneGridMode;
         }
+        if let Some(seg) = self.hit_seq_rec_source(px, py) {
+            return Hit::SeqRecSource(seg);
+        }
         Hit::None
+    }
+
+    /// One third of the SEQ DRUMS | VOICE | BOTH capture bar.
+    pub fn seq_rec_source_seg(&self, index: usize) -> Rect {
+        let gap = 4;
+        let n = 3usize;
+        let total_gap = gap * (n as i32 - 1);
+        let seg_w = ((self.seq_rec_source.w - total_gap) / n as i32).max(40);
+        Rect {
+            x: self.seq_rec_source.x + index as i32 * (seg_w + gap),
+            y: self.seq_rec_source.y,
+            w: seg_w,
+            h: self.seq_rec_source.h,
+        }
+    }
+
+    fn hit_seq_rec_source(&self, px: i32, py: i32) -> Option<u8> {
+        for i in 0..3u8 {
+            if self.seq_rec_source_seg(i as usize).contains(px, py) {
+                return Some(i);
+            }
+        }
+        None
     }
 
     fn hit_log(&self, px: i32, py: i32) -> Hit {
@@ -5637,6 +5673,40 @@ mod tests {
         );
         assert_on_screen("seq wrap", layout.seq_extend);
         assert_on_screen("seq beep", layout.seq_cue);
+    }
+
+    #[test]
+    fn seq_record_source_segments_hit_drums_voice_both() {
+        let layout = Layout::new();
+        assert_on_screen("seq rec source", layout.seq_rec_source);
+        assert!(
+            layout.seq_grid_mode.x + layout.seq_grid_mode.w <= layout.seq_rec_source.x,
+            "GRID and SRC bar must not overlap"
+        );
+        assert_eq!(
+            layout.hit(
+                UiMode::Seq,
+                layout.seq_rec_source_seg(0).x + 4,
+                layout.seq_rec_source_seg(0).y + 4
+            ),
+            Hit::SeqRecSource(0)
+        );
+        assert_eq!(
+            layout.hit(
+                UiMode::Seq,
+                layout.seq_rec_source_seg(1).x + 4,
+                layout.seq_rec_source_seg(1).y + 4
+            ),
+            Hit::SeqRecSource(1)
+        );
+        assert_eq!(
+            layout.hit(
+                UiMode::Seq,
+                layout.seq_rec_source_seg(2).x + 4,
+                layout.seq_rec_source_seg(2).y + 4
+            ),
+            Hit::SeqRecSource(2)
+        );
     }
 
     #[test]
