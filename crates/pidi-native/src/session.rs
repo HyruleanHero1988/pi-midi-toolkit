@@ -515,7 +515,8 @@ impl FmUserPatch {
     /// Six-op view: `(ratio, audio, fold, env, sustain)` per op and the 6×6
     /// matrix. Legacy patches get silent, unlinked E/F (same sound as before).
     pub fn to_six(&self) -> ([[f32; 5]; 6], [[f32; 6]; 6]) {
-        let quiet = [0.15, 0.0, 0.0, 0.3, 0.0];
+        // Spare E/F hold (sustain 1) so first OUT / drawn link is hearable.
+        let quiet = [0.15, 0.0, 0.0, 0.3, 1.0];
         let mut ops = [quiet; 6];
         for (i, op) in ops.iter_mut().take(4).enumerate() {
             *op = [self.ratio[i], self.audio[i], self.fold[i], self.env[i], self.sustain[i]];
@@ -781,6 +782,8 @@ mod tests {
         assert_eq!(ops[3][0], 0.4);
         assert_eq!(ops[4][1], 0.0);
         assert_eq!(ops[5][1], 0.0);
+        assert_eq!(ops[4][4], 1.0, "spare E holds so OUT is hearable");
+        assert_eq!(ops[5][4], 1.0, "spare F holds so OUT is hearable");
         assert_eq!(m[0][1], 0.5);
         assert_eq!(m[3][2], 0.25);
         assert!(m[4].iter().chain(m[5].iter()).all(|&v| v == 0.0));

@@ -226,11 +226,16 @@ fn quiet(ratio: f32) -> FmOpParams {
 
 /// Starting graphs. Each recipe is a different wiring, not a rerun of A→D.
 pub fn fm_recipe_patch(index: usize) -> FmPatch {
-    // E and F start silent and unpatched so the classic recipes are unchanged.
+    // E and F start unpatched (audio 0, no matrix links) so classic 4-op recipes
+    // sound the same, but they hold at full sustain so raising OUT or drawing a
+    // link into the graph is audible/visible — `quiet()` sustain 0 made the WAVE
+    // scope and held notes ignore every E/F param tweak.
     let mut p = FmPatch {
         ops: [quiet(0.15); FM_OP_COUNT],
         matrix: [[0.0; FM_OP_COUNT]; FM_OP_COUNT],
     };
+    p.ops[4].sustain = 1.0;
+    p.ops[5].sustain = 1.0;
     match index % FM_RECIPE_COUNT {
         0 => {
             // Bell: two inharmonic strikes into a ringing D.
@@ -1349,6 +1354,61 @@ mod tests {
         assert_eq!(clang_ratio(0.15), 1.0);
         assert_eq!(clang_ratio(0.55), 3.5);
         assert_eq!(clang_ratio(1.0), 14.0);
+    }
+
+    #[test]
+    fn spare_e_and_f_ratio_moves_preview_after_out() {
+        for op in [4usize, 5] {
+            let mut p = fm_recipe_patch(0);
+            assert!(
+                p.ops[op].sustain > 0.5,
+                "spare {} must hold so OUT/ratio are hearable",
+                OP_NAMES[op]
+            );
+            assert_eq!(p.ops[op].audio, 0.0);
+            p.ops[op].audio = 1.0;
+            p.ops[op].ratio = 0.9;
+            let mut a = [0.0f32; 256];
+            let mut b = [0.0f32; 256];
+            FmSynth::preview_cycle(p, &mut a);
+            p.ops[op].ratio = 0.1;
+            FmSynth::preview_cycle(p, &mut b);
+            let diff: f32 = a.iter().zip(b.iter()).map(|(x, y)| (x - y).abs()).sum();
+            assert!(
+                diff > 1.0,
+                "op {} ratio must move WAVE preview after OUT, diff={diff}",
+                OP_NAMES[op]
+            );
+        }
+    }
+
+    #[test]
+    fn selecting_ops_4_and_5_maps_clang_onto_e_and_f() {
+        let mut fm = FmSynth::new();
+        fm.set_recipe(0);
+        let d_ratio = fm.patch().ops[3].ratio;
+        fm.set_selected(4);
+        fm.set_clang(0.95);
+        assert!((fm.patch().ops[4].ratio - 0.95).abs() < 1e-5);
+        assert!((fm.patch().ops[3].ratio - d_ratio).abs() < 1e-5);
+        fm.set_selected(5);
+        fm.set_clang(0.05);
+        assert!((fm.patch().ops[5].ratio - 0.05).abs() < 1e-5);
+        assert!((fm.patch().ops[4].ratio - 0.95).abs() < 1e-5);
+    }
+
+    #[test]
+    fn e_to_d_link_lets_e_ratio_shape_preview() {
+        let mut p = fm_recipe_patch(0);
+        p.matrix[4][3] = 0.7;
+        p.ops[4].ratio = 0.95;
+        let mut a = [0.0f32; 256];
+        let mut b = [0.0f32; 256];
+        FmSynth::preview_cycle(p, &mut a);
+        p.ops[4].ratio = 0.05;
+        FmSynth::preview_cycle(p, &mut b);
+        let diff: f32 = a.iter().zip(b.iter()).map(|(x, y)| (x - y).abs()).sum();
+        assert!(diff > 1.0, "E→D matrix route must let E ratio move preview, diff={diff}");
     }
 
     #[test]
