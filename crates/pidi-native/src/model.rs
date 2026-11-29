@@ -373,6 +373,9 @@ pub struct NativeModel {
     pub pads_recording: Option<usize>,
     pub pad_rec_events: Vec<PadRecEvent>,
     pub pad_rec_started: Option<Instant>,
+    /// On-screen keyboard to name the selected pad.
+    pub pad_name_open: bool,
+    pub pad_name_buf: String,
     pub seq_to_pad_armed: bool,
     pub status_line: String,
     pub synth_params: [f32; 5],
@@ -857,6 +860,8 @@ impl NativeModel {
             pads_recording: None,
             pad_rec_events: Vec::new(),
             pad_rec_started: None,
+            pad_name_open: false,
+            pad_name_buf: String::new(),
             seq_to_pad_armed: false,
             status_line: String::new(),
             synth_params: [0.5, 0.5, 0.8, 0.05, 0.3],
@@ -1468,6 +1473,9 @@ impl NativeModel {
         }
         if self.song_viz_open {
             return Some("song_viz");
+        }
+        if self.pad_name_open {
+            return Some("pad_name");
         }
         if self.fm_name_open {
             return Some("fm_name");
@@ -2361,6 +2369,10 @@ impl NativeModel {
                 self.status_line = "MAP".into();
             }
             Some("song_viz") => self.close_song_viz(),
+            Some("pad_name") => {
+                self.pad_name_open = false;
+                self.status_line = phrases::pad_title(self.pads_selected.min(15), &self.phrases[self.pads_selected.min(15)]);
+            }
             Some("fm_name") => {
                 self.fm_name_open = false;
                 self.status_line = self.fm_patch_name.clone();
@@ -2491,7 +2503,8 @@ impl NativeModel {
                 | Hit::PadsVolDown
                 | Hit::PadsVoice
                 | Hit::PadsChannel
-                | Hit::PadsSynth => Hit::None,
+                | Hit::PadsSynth
+                | Hit::PadsName => Hit::None,
                 other => other,
             }
         } else {
@@ -4395,6 +4408,22 @@ impl NativeModel {
             } else {
                 self.layout.hit_wifi_panel(px, py)
             }
+        } else if self.mode == UiMode::Pads && self.pad_name_open {
+            let base = self.layout.hit(self.mode, px, py);
+            if matches!(
+                base,
+                Hit::Nav(_) | Hit::NavBack | Hit::Power | Hit::HomeTile(_)
+            ) {
+                base
+            } else {
+                // Reuse the FM name keyboard geometry for pad naming.
+                match self.layout.hit_fm_name(px, py) {
+                    Hit::FmNameOk => Hit::PadsNameOk,
+                    Hit::FmNameCancel => Hit::PadsNameCancel,
+                    Hit::FmNameKey(index) => Hit::PadsNameKey(index),
+                    other => other,
+                }
+            }
         } else if self.mode == UiMode::Fm && (self.fm_patches_open || self.fm_name_open) {
             let base = self.layout.hit(self.mode, px, py);
             if matches!(
@@ -4788,6 +4817,25 @@ impl NativeModel {
             Hit::PadsVoice => {
                 self.tap_ui(slot, id, gesture, px, py);
                 self.toggle_pads_voice(outbox);
+            }
+            Hit::PadsName => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.open_pad_name();
+            }
+            Hit::PadsNameOk => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.commit_pad_name();
+            }
+            Hit::PadsNameCancel => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.pad_name_open = false;
+                let index = self.pads_selected.min(15);
+                self.status_line = phrases::pad_title(index, &self.phrases[index]);
+                self.mark_dirty();
+            }
+            Hit::PadsNameKey(index) => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.type_pad_name(index);
             }
             Hit::PadsChannel => {
                 self.tap_ui(slot, id, gesture, px, py);
@@ -6817,58 +6865,65 @@ impl NativeModel {
         let y = crate::layout::HUD_H
             + (crate::layout::SCREEN_H - crate::layout::HUD_H - crate::layout::NAV_H)
             - 56;
+        // Compact row so NAME fits beside REC / V±.
         self.layout.pads_clear = Rect {
             x: 8,
-            y,
-            w: 64,
-            h: 48,
-        };
-        self.layout.pads_trig = Rect {
-            x: 76,
-            y,
-            w: 80,
-            h: 48,
-        };
-        self.layout.pads_mode = Rect {
-            x: 160,
-            y,
-            w: 64,
-            h: 48,
-        };
-        self.layout.pads_voice = Rect {
-            x: 228,
-            y,
-            w: 72,
-            h: 48,
-        };
-        self.layout.pads_synth = Rect {
-            x: 304,
-            y,
-            w: 72,
-            h: 48,
-        };
-        self.layout.pads_channel = Rect {
-            x: 380,
-            y,
-            w: 64,
-            h: 48,
-        };
-        self.layout.pads_rec = Rect {
-            x: 448,
             y,
             w: 56,
             h: 48,
         };
-        self.layout.pads_vol_down = Rect {
-            x: 508,
+        self.layout.pads_trig = Rect {
+            x: 68,
             y,
-            w: 48,
+            w: 68,
+            h: 48,
+        };
+        self.layout.pads_mode = Rect {
+            x: 140,
+            y,
+            w: 56,
+            h: 48,
+        };
+        self.layout.pads_voice = Rect {
+            x: 200,
+            y,
+            w: 60,
+            h: 48,
+        };
+        self.layout.pads_synth = Rect {
+            x: 264,
+            y,
+            w: 56,
+            h: 48,
+        };
+        self.layout.pads_channel = Rect {
+            x: 324,
+            y,
+            w: 52,
+            h: 48,
+        };
+        self.layout.pads_name = Rect {
+            x: 380,
+            y,
+            w: 56,
+            h: 48,
+        };
+        self.layout.pads_rec = Rect {
+            x: 440,
+            y,
+            w: 52,
+            h: 48,
+        };
+        self.layout.pads_vol_down = Rect {
+            x: 496,
+            y,
+            w: 44,
             h: 48,
         };
         self.layout.pads_vol_up = Rect {
-            x: 560,
+            x: 544,
             y,
-            w: 48,
+            w: 44,
             h: 48,
         };
         // OUT lives on the play footer; hide while edit chrome uses that strip.
@@ -6882,6 +6937,7 @@ impl NativeModel {
         self.layout.pads_voice.w = 0;
         self.layout.pads_synth.w = 0;
         self.layout.pads_channel.w = 0;
+        self.layout.pads_name.w = 0;
         self.layout.pads_rec.w = 0;
         self.layout.pads_vol_down.w = 0;
         self.layout.pads_vol_up.w = 0;
@@ -6916,12 +6972,16 @@ impl NativeModel {
             self.status_line = "SEQ empty".into();
             return;
         };
+        let kept_name = self.phrases[index].name.clone();
         let mut pad = phrases::from_wire(events, length_ticks, self.seq.bpm, true);
         pad.tone = self
             .seq
             .baked_tone
             .unwrap_or(self.synth_params[1].clamp(0.0, 1.0));
         self.apply_live_voice_snapshot(&mut pad);
+        // Prefer the SEQ take's baked engine when present (FM basslines, etc.).
+        pad.fm = self.seq.baked_fm.unwrap_or(self.melody_fm);
+        pad.name = kept_name;
         self.phrases[index] = pad;
         let dir = phrases::phrases_dir_from_env();
         let _ = phrases::save_pad(&dir, index, &self.phrases[index], self.bpm);
@@ -6929,7 +6989,7 @@ impl NativeModel {
         self.pads_selected = index;
         self.pads_edit = false;
         self.hide_pads_edit_chrome();
-        self.status_line = format!("{} ← SEQ", phrases::pad_label(index));
+        self.status_line = format!("{} ← SEQ", phrases::pad_title(index, &self.phrases[index]));
         self.push_log(format!("seq→pad {}", phrases::pad_label(index)));
     }
 
@@ -6994,15 +7054,17 @@ impl NativeModel {
                 )
             })
             .collect();
+        let kept_name = self.phrases[index].name.clone();
         let mut pad = phrases::from_wire(wire, length_ticks.max(1), self.bpm, false);
         pad.tone = self.synth_params[1].clamp(0.0, 1.0);
         self.apply_live_voice_snapshot(&mut pad);
+        pad.name = kept_name;
         self.phrases[index] = pad;
         let dir = phrases::phrases_dir_from_env();
         let _ = phrases::save_pad(&dir, index, &self.phrases[index], self.bpm);
         self.send_phrase_clip(index, outbox);
         self.pads_selected = index;
-        self.status_line = format!("{} recorded", phrases::pad_label(index));
+        self.status_line = format!("{} recorded", phrases::pad_title(index, &self.phrases[index]));
         self.push_log(format!("pad rec {}", phrases::pad_label(index)));
     }
 
@@ -7074,6 +7136,7 @@ impl NativeModel {
 
     fn apply_live_voice_snapshot(&self, pad: &mut PhrasePad) {
         pad.voice_locked = true;
+        pad.fm = self.melody_fm;
         pad.morph_a = self.morph_a;
         pad.morph_b = self.morph_b;
         pad.morph = self.synth_params[0].clamp(0.0, 1.0);
@@ -7090,6 +7153,7 @@ impl NativeModel {
         let morph_a = self.morph_a;
         let morph_b = self.morph_b;
         let morph = self.synth_params[0].clamp(0.0, 1.0);
+        let fm = self.melody_fm;
         let fx = [
             self.fx_voice[0].clamp(0.0, 1.0),
             self.fx_voice[1].clamp(0.0, 1.0),
@@ -7100,6 +7164,7 @@ impl NativeModel {
         ];
         let pad = &mut self.phrases[index];
         pad.voice_locked = true;
+        pad.fm = fm;
         pad.morph_a = morph_a;
         pad.morph_b = morph_b;
         pad.morph = morph;
@@ -7114,7 +7179,7 @@ impl NativeModel {
 
     fn phrase_clip_voice(pad: &PhrasePad) -> WireClipVoice {
         WireClipVoice {
-            fm: false,
+            fm: pad.fm,
             locked: pad.voice_locked,
             morph_a: pad.morph_a,
             morph_b: pad.morph_b,
@@ -11340,6 +11405,62 @@ impl NativeModel {
         } else {
             format!("{} VOICE FOLLOW", phrases::pad_label(index))
         };
+    }
+
+    fn open_pad_name(&mut self) {
+        if !self.pads_edit {
+            self.status_line = "switch to EDIT first".into();
+            return;
+        }
+        let index = self.pads_selected.min(15);
+        if self.phrases[index].empty {
+            self.status_line = format!("{} empty — nothing to name", phrases::pad_label(index));
+            return;
+        }
+        self.pad_name_open = true;
+        self.pad_name_buf = self.phrases[index].name.clone();
+        self.status_line = format!("name {}", phrases::pad_label(index));
+        self.mark_dirty();
+    }
+
+    fn type_pad_name(&mut self, index: u8) {
+        let label = crate::layout::fm_name_key_label(index as usize);
+        match label {
+            "DEL" => {
+                self.pad_name_buf.pop();
+            }
+            "SP" => {
+                if !self.pad_name_buf.is_empty()
+                    && !self.pad_name_buf.ends_with(' ')
+                    && self.pad_name_buf.len() < 12
+                {
+                    self.pad_name_buf.push(' ');
+                }
+            }
+            "" => {}
+            other => {
+                if self.pad_name_buf.len() < 12 {
+                    self.pad_name_buf.push_str(other);
+                }
+            }
+        }
+        self.mark_dirty();
+    }
+
+    fn commit_pad_name(&mut self) {
+        let index = self.pads_selected.min(15);
+        if self.phrases[index].empty {
+            self.pad_name_open = false;
+            self.status_line = format!("{} empty", phrases::pad_label(index));
+            self.mark_dirty();
+            return;
+        }
+        self.phrases[index].name = phrases::clean_pad_name(&self.pad_name_buf);
+        let dir = phrases::phrases_dir_from_env();
+        let _ = phrases::save_pad(&dir, index, &self.phrases[index], self.bpm);
+        self.pad_name_open = false;
+        self.status_line = phrases::pad_title(index, &self.phrases[index]);
+        self.mark_dirty();
     }
 
     fn toggle_pads_local_synth(&mut self) {
@@ -18810,6 +18931,84 @@ mod tests {
             let back = crate::phrases::pad_from_file(&file, 120.0);
             assert_eq!(back.voice_locked, locked);
         }
+    }
+
+    #[test]
+    fn fm_pad_record_uploads_fm_clip_voice_not_wavetable() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        model.melody_fm = true;
+        model.set_mode(UiMode::Pads);
+        model.pads_edit = true;
+        model.show_pads_edit_chrome();
+        model.pads_selected = 3;
+        model.pads_recording = Some(3);
+        model.pad_rec_started = Some(Instant::now());
+        model.push_pad_rec_at(true, 0, 36, 100, 0.0);
+        model.push_pad_rec_at(false, 0, 36, 0, 0.4);
+        model.finish_pad_record(3, &mut out);
+        assert!(model.phrases[3].fm, "pad must store FM flag from live voice");
+        let voice = clip_load_voice_for(&out.take(), 3).expect("pad clip upload");
+        assert!(voice.fm, "engine upload must request FM, not wavetable");
+        assert!(voice.locked);
+    }
+
+    #[test]
+    fn seq_to_pad_keeps_baked_fm_voice() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        model.melody_fm = false; // live UI may have left FM
+        model.seq.bpm = 120.0;
+        model.seq.baked_fm = Some(true);
+        model.seq.seed_playing_backbone(
+            vec![crate::seq::RecEvent {
+                t: 0.0,
+                on: true,
+                channel: 0,
+                note: 36,
+                velocity: 100,
+            }],
+            1.0,
+        );
+        model.finish_seq_to_pad(1, &mut out);
+        assert!(model.phrases[1].fm, "SEQ→PAD must prefer baked_fm");
+        let voice = clip_load_voice_for(&out.take(), 1).expect("seq→pad upload");
+        assert!(voice.fm);
+    }
+
+    #[test]
+    fn voice_lock_captures_live_fm_flag() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        model.melody_fm = true;
+        model.phrases[4] = pad_with_one_note();
+        model.phrases[4].voice_locked = false;
+        model.phrases[4].fm = false;
+        let reqs = edit_pad_and_tap_voice(&mut model, &mut out, 4);
+        assert!(model.phrases[4].voice_locked);
+        assert!(model.phrases[4].fm);
+        let voice = clip_load_voice_for(&reqs, 4).expect("clip reload");
+        assert!(voice.fm);
+    }
+
+    #[test]
+    fn pad_name_persists_via_name_overlay() {
+        let mut model = NativeModel::new();
+        model.set_mode(UiMode::Pads);
+        model.pads_edit = true;
+        model.show_pads_edit_chrome();
+        model.pads_selected = 2;
+        model.phrases[2] = pad_with_one_note();
+        model.open_pad_name();
+        assert!(model.pad_name_open);
+        model.pad_name_buf = "FM BASS".into();
+        model.commit_pad_name();
+        assert!(!model.pad_name_open);
+        assert_eq!(model.phrases[2].name, "FM BASS");
+        assert_eq!(
+            crate::phrases::pad_title(2, &model.phrases[2]),
+            "A3 FM BASS"
+        );
     }
 
     fn seq_launch_grids(reqs: &[Request]) -> Vec<String> {
