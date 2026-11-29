@@ -134,6 +134,10 @@ pub enum Hit {
     PadsVolUp,
     PadsVolDown,
     PadsVoice,
+    PadsName,
+    PadsNameOk,
+    PadsNameCancel,
+    PadsNameKey(u8),
     PadsChannel,
     PadsSynth,
     PadsOut,
@@ -469,6 +473,7 @@ pub struct Layout {
     pub pads_vol_down: Rect,
     pub pads_vol_up: Rect,
     pub pads_voice: Rect,
+    pub pads_name: Rect,
     pub pads_channel: Rect,
     pub pads_synth: Rect,
     pub pads_qnt: Rect,
@@ -879,6 +884,12 @@ impl Layout {
                 x: 304,
                 y: HUD_H + content_h - 56,
                 w: 72,
+                h: 48,
+            },
+            pads_name: Rect {
+                x: 0,
+                y: HUD_H + content_h - 56,
+                w: 0,
                 h: 48,
             },
             pads_channel: Rect {
@@ -3453,6 +3464,9 @@ impl Layout {
         }
         if self.pads_voice.w > 0 && self.pads_voice.contains(px, py) {
             return Hit::PadsVoice;
+        }
+        if self.pads_name.w > 0 && self.pads_name.contains(px, py) {
+            return Hit::PadsName;
         }
         if self.pads_channel.w > 0 && self.pads_channel.contains(px, py) {
             return Hit::PadsChannel;

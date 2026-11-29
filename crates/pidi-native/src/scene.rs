@@ -1946,7 +1946,43 @@ fn draw_kaoss_note_readout(scene: &mut Scene, pad: crate::layout::Rect, model: &
     scene.text_centered(r, &label, 0xfbf1c7, 3);
 }
 
+fn draw_pad_name(scene: &mut Scene, model: &NativeModel) {
+    let layout = model.layout;
+    let index = model.pads_selected.min(15);
+    scene.fill_rect(layout.content, 0x111111);
+    scene.text(
+        24,
+        HUD_H + 8,
+        &format!("NAME {}", phrases::pad_label(index)),
+        0xfbf1c7,
+    );
+    let entry = layout.fm_name_entry();
+    scene.fill_rect(entry, 0x1d2021);
+    let shown = if model.pad_name_buf.is_empty() {
+        "_"
+    } else {
+        model.pad_name_buf.as_str()
+    };
+    scene.text(entry.x + 12, entry.y + 16, shown, 0xfbf1c7);
+    for key_index in 0..crate::layout::fm_name_key_count() {
+        let key = layout.fm_name_key(key_index);
+        let label = crate::layout::fm_name_key_label(key_index);
+        let color = if label == "DEL" { 0x9d0006 } else { 0x3c3836 };
+        scene.fill_rect(key, color);
+        scene.text_centered(key, label, 0xfbf1c7, 2);
+    }
+    scene.fill_rect(layout.fm_name_ok(), 0x689d6a);
+    scene.text_centered(layout.fm_name_ok(), "OK", 0x1d2021, 2);
+    scene.fill_rect(layout.fm_name_cancel(), 0x504945);
+    scene.text_centered(layout.fm_name_cancel(), "CANCEL", 0xfbf1c7, 2);
+}
+
 fn draw_pads(scene: &mut Scene, model: &NativeModel) {
+    if model.pad_name_open {
+        draw_pad_name(scene, model);
+        return;
+    }
+
     let layout = model.layout;
     scene.fill_rect(layout.pads_qnt, model.clip_quantize.color());
     scene.text_centered(layout.pads_qnt, model.clip_quantize.label(), 0xffffff, 1);
@@ -2012,6 +2048,8 @@ fn draw_pads(scene: &mut Scene, model: &NativeModel) {
         };
         scene.fill_rect(layout.pads_channel, 0x504945);
         scene.text_centered(layout.pads_channel, &ch_label, 0xffffff, 2);
+        scene.fill_rect(layout.pads_name, 0x458588);
+        scene.text_centered(layout.pads_name, "NAME", 0xffffff, 2);
         let rec_on = model.pads_recording.is_some();
         scene.fill_rect(layout.pads_rec, if rec_on { 0xcc241d } else { 0x9d0006 });
         scene.text_centered(
@@ -2067,6 +2105,13 @@ fn draw_pads(scene: &mut Scene, model: &NativeModel) {
             2,
         );
         if !pad.empty {
+            let sub = if !pad.name.is_empty() {
+                pad.name.as_str()
+            } else if pad.loop_mode {
+                "LOOP"
+            } else {
+                "ONE"
+            };
             scene.text_centered(
                 Rect {
                     x: cell.x,
@@ -2074,7 +2119,7 @@ fn draw_pads(scene: &mut Scene, model: &NativeModel) {
                     w: cell.w,
                     h: 18,
                 },
-                if pad.loop_mode { "LOOP" } else { "ONE" },
+                sub,
                 0xd5c4a1,
                 1,
             );
