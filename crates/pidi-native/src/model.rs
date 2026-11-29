@@ -5953,17 +5953,7 @@ impl NativeModel {
             }
             Hit::PunchPads => {
                 self.tap_ui(slot, id, gesture, px, py);
-                self.punch_pads_fx = !self.punch_pads_fx;
-                if !self.punch_pads_fx {
-                    self.punch_aftertouch_pad = None;
-                }
-                outbox.punch_pads(self.punch_pads_fx);
-                self.status_line = if self.punch_pads_fx {
-                    "pads → FX".into()
-                } else {
-                    "pads → kit (ch10)".into()
-                };
-                self.mark_dirty();
+                self.set_punch_pads_fx(!self.punch_pads_fx, outbox);
             }
             Hit::PunchSet => {
                 self.tap_ui(slot, id, gesture, px, py);
@@ -8379,6 +8369,28 @@ impl NativeModel {
             "{} punch off",
             jambox_core::PunchSource::from_u8(self.punch_source).label()
         );
+    }
+
+    /// Keep the PAD FX / DRUMS label and the engine steal flag in lockstep.
+    ///
+    /// Engine pad-steal only runs in `MODE_PUNCH`, so re-enabling PAD FX must
+    /// also re-assert `knob_map("punch")` — otherwise the button can read
+    /// "PAD FX" while ch10 pads still hit the kit (stale keys/fx map).
+    fn set_punch_pads_fx(&mut self, enabled: bool, outbox: &mut Outbox) {
+        self.punch_pads_fx = enabled;
+        if !enabled {
+            self.punch_aftertouch_pad = None;
+        } else if self.mode == UiMode::Fx {
+            // Order: map first, then pads flag — steal needs both.
+            outbox.knob_map("punch");
+        }
+        outbox.punch_pads(enabled);
+        self.status_line = if enabled {
+            "pads → FX".into()
+        } else {
+            "pads → kit (ch10)".into()
+        };
+        self.mark_dirty();
     }
 
     /// PADS play view: hardware 4×4 phrase grid (wire ch10 only).
@@ -17243,6 +17255,67 @@ mod tests {
             out.take()
                 .iter()
                 .any(|r| matches!(r, Request::PunchPads { armed: true, .. })),
+        );
+    }
+
+    #[test]
+    fn pad_fx_drums_toggle_round_trips_label_and_send_path() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        model.switch_mode(UiMode::Fx, &mut out);
+        out.take();
+        assert!(model.punch_pads_fx);
+
+        let pads = model.layout.punch_pads();
+        model.finger_down(1, pads.x + 8, pads.y + 8, &mut out);
+        model.finger_up(1, &mut out);
+        assert!(
+            !model.punch_pads_fx,
+            "first tap must flip the button to DRUMS"
+        );
+        let batch = out.take();
+        assert!(
+            batch
+                .iter()
+                .any(|r| matches!(r, Request::PunchPads { armed: false, .. })),
+            "first tap must push pads→kit, got {batch:?}"
+        );
+        model.on_midi_notice(
+            &punch_midi("note_on", Some(40), Some(100), None, None),
+            &mut out,
+        );
+        assert!(
+            !model.punch_armed[0],
+            "DRUMS mode must not arm punch from pad hits"
+        );
+        out.take();
+
+        model.finger_down(2, pads.x + 8, pads.y + 8, &mut out);
+        model.finger_up(2, &mut out);
+        assert!(
+            model.punch_pads_fx,
+            "second tap must restore the PAD FX label"
+        );
+        let batch = out.take();
+        assert!(
+            batch
+                .iter()
+                .any(|r| matches!(r, Request::KnobMap { mode, .. } if mode == "punch")),
+            "re-enable must re-assert MODE_PUNCH, got {batch:?}"
+        );
+        assert!(
+            batch
+                .iter()
+                .any(|r| matches!(r, Request::PunchPads { armed: true, .. })),
+            "second tap must push pads→FX, got {batch:?}"
+        );
+        model.on_midi_notice(
+            &punch_midi("note_on", Some(40), Some(100), None, None),
+            &mut out,
+        );
+        assert!(
+            model.punch_armed[0],
+            "after toggle back to PAD FX, pad hits must arm punch again"
         );
     }
 
