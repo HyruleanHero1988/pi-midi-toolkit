@@ -5043,6 +5043,19 @@ impl NativeModel {
                 self.status_line = self.fm_patch_name.clone();
                 self.mark_dirty();
             }
+            Hit::FmPatchDelete => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.delete_selected_fm_patch(outbox);
+            }
+            Hit::FmGraphBg => {
+                self.tap_ui(slot, id, gesture, px, py);
+                if let Some((from, to)) = self.layout.fm_link_hit(px, py, &self.fm_matrix) {
+                    self.erase_fm_link(from, to, outbox);
+                } else {
+                    self.status_line = "tap a wire to erase · CLEAR all".into();
+                    self.mark_dirty();
+                }
+            }
             Hit::FmNameOk => {
                 self.tap_ui(slot, id, gesture, px, py);
                 self.commit_fm_name();
@@ -7505,34 +7518,45 @@ impl NativeModel {
     fn connect_fm(&mut self, from: usize, to: usize, amount: f32, outbox: &mut Outbox) {
         let from = from % jambox_core::FM_OP_COUNT;
         let to = to % jambox_core::FM_OP_COUNT;
-        self.remember_fm();
         if self.fm_matrix[from][to] > 0.02 {
-            self.fm_matrix[from][to] = 0.0;
-            self.fm_user_live = false;
-            self.fm_user_index = None;
-            self.push_fm_params(outbox);
-            self.status_line = if from == to {
-                format!("erased {} feedback", jambox_core::OP_NAMES[from])
-            } else {
-                format!(
-                    "erased {} → {}",
-                    jambox_core::OP_NAMES[from],
-                    jambox_core::OP_NAMES[to]
-                )
-            };
-            self.mark_dirty();
+            self.erase_fm_link(from, to, outbox);
             return;
         }
+        self.remember_fm();
         let amount = amount.clamp(0.25, 0.95);
         self.fm_matrix[from][to] = amount;
         self.fm_user_live = false;
         self.fm_user_index = None;
         outbox.synth("fm_connect", jambox_core::pack_fm_link(from, to, amount));
         self.status_line = if from == to {
-            format!("{} feedback", jambox_core::OP_NAMES[from])
+            format!("{} feedback · tap wire to erase", jambox_core::OP_NAMES[from])
         } else {
             format!(
-                "{} → {}",
+                "{} → {} · tap wire to erase",
+                jambox_core::OP_NAMES[from],
+                jambox_core::OP_NAMES[to]
+            )
+        };
+        self.mark_dirty();
+    }
+
+    /// Erase one FM operator connection (modulation wire / feedback ring).
+    fn erase_fm_link(&mut self, from: usize, to: usize, outbox: &mut Outbox) {
+        let from = from % jambox_core::FM_OP_COUNT;
+        let to = to % jambox_core::FM_OP_COUNT;
+        if self.fm_matrix[from][to] <= 0.02 {
+            return;
+        }
+        self.remember_fm();
+        self.fm_matrix[from][to] = 0.0;
+        self.fm_user_live = false;
+        self.fm_user_index = None;
+        self.push_fm_params(outbox);
+        self.status_line = if from == to {
+            format!("erased {} feedback", jambox_core::OP_NAMES[from])
+        } else {
+            format!(
+                "erased {} → {}",
                 jambox_core::OP_NAMES[from],
                 jambox_core::OP_NAMES[to]
             )
@@ -7547,6 +7571,38 @@ impl NativeModel {
         self.fm_matrix = [[0.0; jambox_core::FM_OP_COUNT]; jambox_core::FM_OP_COUNT];
         outbox.synth("fm_clear", 1.0);
         self.status_line = "links cleared".into();
+        self.mark_dirty();
+    }
+
+    /// Delete the currently selected saved FM patch (user slots only; recipes stay).
+    ///
+    /// Matches song/preset destructive DEL: select first, then red DEL — no confirm.
+    fn delete_selected_fm_patch(&mut self, outbox: &mut Outbox) {
+        let Some(index) = self.fm_user_index.filter(|&i| i < self.fm_patches.len()) else {
+            self.status_line = "select a saved patch to delete".into();
+            self.mark_dirty();
+            return;
+        };
+        if !self.fm_user_live {
+            self.status_line = "select a saved patch to delete".into();
+            self.mark_dirty();
+            return;
+        }
+        let name = self.fm_patches[index].name.clone();
+        self.fm_patches.remove(index);
+        self.fm_user = self.fm_patches.last().map(|p| p.patch);
+        if let Some(cur) = self.fm_user_index {
+            if cur == index {
+                self.fm_user_live = false;
+                self.fm_user_index = None;
+                // Fall back to the active recipe so the board isn't orphaned.
+                self.apply_fm_patch(self.fm_recipe);
+                self.push_fm_params(outbox);
+            } else if cur > index {
+                self.fm_user_index = Some(cur - 1);
+            }
+        }
+        self.status_line = format!("deleted {name}");
         self.mark_dirty();
     }
 
@@ -7570,7 +7626,7 @@ impl NativeModel {
         self.fm_name_open = false;
         self.fm_patches_open = true;
         self.fm_patch_scroll = 0;
-        self.status_line = "patches · tap to load".into();
+        self.status_line = "patches · tap to load · DEL removes saved".into();
         self.mark_dirty();
     }
 
@@ -18140,6 +18196,77 @@ mod tests {
         model.finger_up(8, &mut out);
         assert!(model.fm_user_live);
         assert!((model.fm_matrix[0][1] - 0.7).abs() < 0.05);
+    }
+
+    #[test]
+    fn tapping_an_fm_wire_erases_that_connection() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        model.switch_mode(UiMode::Fm, &mut out);
+        out.take();
+        // Start from an empty graph so recipe wires don't steal the tap.
+        let clear = model.layout.fm_clear();
+        model.finger_down(9, clear.x + 4, clear.y + 4, &mut out);
+        model.finger_up(9, &mut out);
+        let (ax, ay) = model.layout.fm_op_center(0);
+        let (bx, by) = model.layout.fm_op_center(1);
+        model.finger_down(1, ax, ay, &mut out);
+        model.finger_move(1, bx, by, &mut out);
+        model.finger_up(1, &mut out);
+        assert!((model.fm_matrix[0][1] - 0.7).abs() < 0.05);
+
+        // Peak of the stroked quadratic sits ~14px off the chord (control at +28).
+        let mx = (ax + bx) / 2;
+        let my = (ay + by) / 2 + 14;
+        assert_eq!(
+            model.layout.fm_link_hit(mx, my, &model.fm_matrix),
+            Some((0, 1)),
+            "test point must land on the A→B wire"
+        );
+        model.finger_down(2, mx, my, &mut out);
+        model.finger_up(2, &mut out);
+        assert_eq!(model.fm_matrix[0][1], 0.0, "tap on wire must erase the link");
+    }
+
+    #[test]
+    fn deleting_a_saved_fm_patch_removes_it_from_the_list() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        model.switch_mode(UiMode::Fm, &mut out);
+        out.take();
+        let (ax, ay) = model.layout.fm_op_center(0);
+        let (bx, by) = model.layout.fm_op_center(1);
+        model.finger_down(1, ax, ay, &mut out);
+        model.finger_move(1, bx, by, &mut out);
+        model.finger_up(1, &mut out);
+
+        model.fm_name_open = true;
+        model.fm_name_buf = "TESTPATCH".into();
+        model.commit_fm_name();
+        assert_eq!(model.fm_patches.len(), 1);
+        assert!(model.fm_user_live);
+
+        model.open_fm_patches();
+        let del = model.layout.fm_patch_delete();
+        model.finger_down(2, del.x + 4, del.y + 4, &mut out);
+        model.finger_up(2, &mut out);
+        assert!(model.fm_patches.is_empty(), "DEL must remove the saved patch");
+        assert!(!model.fm_user_live);
+        assert!(model.status_line.contains("deleted"));
+    }
+
+    #[test]
+    fn del_on_factory_recipe_does_not_remove_anything() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        model.switch_mode(UiMode::Fm, &mut out);
+        out.take();
+        model.open_fm_patches();
+        let del = model.layout.fm_patch_delete();
+        model.finger_down(1, del.x + 4, del.y + 4, &mut out);
+        model.finger_up(1, &mut out);
+        assert!(model.fm_patches.is_empty());
+        assert!(model.status_line.contains("select a saved patch"));
     }
 
     #[test]

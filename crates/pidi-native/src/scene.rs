@@ -2938,7 +2938,7 @@ fn draw_fm_patches(scene: &mut Scene, model: &NativeModel) {
     let layout = model.layout;
     scene.fill_rect(layout.content, 0x111111);
     scene.text(24, HUD_H + 8, "PATCHES", 0xfbf1c7);
-    scene.text(160, HUD_H + 12, "tap to load", 0xa89984);
+    scene.text(160, HUD_H + 12, "tap to load · DEL removes saved", 0xa89984);
     let n = jambox_core::FM_RECIPE_COUNT + model.fm_patches.len();
     let grid = layout.fm_patch_grid(n);
     for index in grid.visible_range(model.fm_patch_scroll) {
@@ -2968,6 +2968,12 @@ fn draw_fm_patches(scene: &mut Scene, model: &NativeModel) {
     }
     scene.fill_rect(layout.fm_patch_done(), 0x458588);
     scene.text_centered(layout.fm_patch_done(), "DONE", 0xffffff, 2);
+    let can_delete = model.fm_user_live && model.fm_user_index.is_some();
+    scene.fill_rect(
+        layout.fm_patch_delete(),
+        if can_delete { 0x9d0006 } else { 0x3c3836 },
+    );
+    scene.text_centered(layout.fm_patch_delete(), "DEL", 0xffffff, 2);
 }
 
 fn draw_fm_name(scene: &mut Scene, model: &NativeModel) {
