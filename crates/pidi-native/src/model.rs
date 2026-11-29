@@ -1374,6 +1374,7 @@ impl NativeModel {
                 | UiMode::Synth
                 | UiMode::Fm
                 | UiMode::Seq
+                | UiMode::SeqGrid
                 | UiMode::Pads
                 | UiMode::Kaoss
                 | UiMode::Chords
@@ -1482,9 +1483,6 @@ impl NativeModel {
         }
         if self.fm_patches_open {
             return Some("fm_patches");
-        }
-        if self.mode == UiMode::Seq && self.seq.backbone_grid_screen_open() {
-            return Some("seq_backbone_grid");
         }
         None
     }
@@ -2334,6 +2332,20 @@ impl NativeModel {
         name.to_string()
     }
 
+    /// Leave SeqGrid when the backbone is no longer editable (REC / clear / etc.).
+    fn leave_seq_grid_if_disallowed(&mut self, outbox: &mut Outbox) {
+        if self.mode != UiMode::SeqGrid || self.seq.backbone_grid_allowed() {
+            return;
+        }
+        if self.nav_stack.last() == Some(&UiMode::Seq) {
+            self.nav_back(outbox);
+        } else {
+            self.switch_mode(UiMode::Seq, outbox);
+        }
+        self.status_line = self.seq.status.clone();
+        self.mark_dirty();
+    }
+
     fn nav_back(&mut self, outbox: &mut Outbox) {
         if !self.can_nav_back() {
             return;
@@ -2399,10 +2411,6 @@ impl NativeModel {
                 self.fm_patches_open = false;
                 self.status_line = self.fm_patch_name.clone();
             }
-            Some("seq_backbone_grid") => {
-                self.seq.close_backbone_grid_screen();
-                self.status_line = self.seq.status.clone();
-            }
             _ => {
                 if let Some(prev) = self.nav_stack.pop() {
                     self.nav_back_navigating = true;
@@ -2422,6 +2430,7 @@ impl NativeModel {
             "fm" => UiMode::Fm,
             "kit" | "drums" => UiMode::Drums,
             "seq" => UiMode::Seq,
+            "grd" | "seqgrid" | "seq_grid" | "backbone_grid" => UiMode::SeqGrid,
             "pad" | "pads" => UiMode::Pads,
             "kao" | "kaoss" => UiMode::Kaoss,
             "chd" | "chords" => UiMode::Chords,
@@ -4522,32 +4531,9 @@ impl NativeModel {
             }
         } else if self.mode == UiMode::Chords && self.chords_overlay.is_some() {
             self.hit_chords_overlay(px, py)
-        } else if self.mode == UiMode::Seq && self.seq.backbone_grid_screen_open() {
-            let base = if self.layout.nav.contains(px, py) {
-                self.layout.hit(self.mode, px, py)
-            } else {
-                Hit::None
-            };
-            if matches!(
-                base,
-                Hit::Nav(_) | Hit::NavBack | Hit::Power | Hit::HomeTile(_)
-            ) {
-                base
-            } else {
-                self.layout.hit_seq(
-                    px,
-                    py,
-                    true,
-                    self.seq.backbone_grid_allowed(),
-                )
-            }
         } else if self.mode == UiMode::Seq {
-            self.layout.hit_seq(
-                px,
-                py,
-                self.seq.backbone_grid_screen_open(),
-                self.seq.backbone_grid_allowed(),
-            )
+            self.layout
+                .hit_seq(px, py, self.seq.backbone_grid_allowed())
         } else {
             self.layout.hit(self.mode, px, py)
         };
@@ -5647,8 +5633,16 @@ impl NativeModel {
             }
             Hit::SeqBackboneGridMode => {
                 self.tap_ui(slot, id, gesture, px, py);
-                self.seq.toggle_backbone_grid_screen();
-                self.status_line = self.seq.status.clone();
+                if self.mode == UiMode::SeqGrid {
+                    self.nav_back(outbox);
+                } else if self.seq.backbone_grid_allowed() {
+                    self.push_nav_history(UiMode::SeqGrid);
+                    self.switch_mode(UiMode::SeqGrid, outbox);
+                    self.status_line =
+                        "BACKBONE GRID — tap cells · PLAY/STOP · DONE or ← BACK".into();
+                } else {
+                    self.status_line = "GRID needs a locked backbone".into();
+                }
                 self.mark_dirty();
             }
             Hit::SeqBackboneGrid { step, model: row } => {
@@ -5664,6 +5658,11 @@ impl NativeModel {
                     surface: Surface::UiTap,
                     gate_on: false,
                 };
+                if self.mode != UiMode::SeqGrid {
+                    self.status_line = "open GRID first".into();
+                    self.mark_dirty();
+                    return;
+                }
                 let row = row.min(self.seq.backbone_grid_row_models().len().saturating_sub(1));
                 let action = self.seq.toggle_backbone_grid_cell(step, row, profile);
                 self.apply_seq_action(action, outbox);
@@ -10930,6 +10929,7 @@ impl NativeModel {
             }
         }
         self.status_line = self.seq.status.clone();
+        self.leave_seq_grid_if_disallowed(outbox);
     }
 
     fn synth_key_base(&self) -> u8 {
@@ -19318,6 +19318,59 @@ mod tests {
             !reqs.iter().any(|r| matches!(r, Request::ClipLoad { .. })),
             "BEEP must not rewrite the clip, got {reqs:?}"
         );
+    }
+
+    #[test]
+    fn seq_grid_is_own_page_linked_from_seq() {
+        let mut model = NativeModel::new();
+        model.set_mode(UiMode::Seq);
+        model.seq.seed_playing_backbone(
+            vec![crate::seq::RecEvent {
+                t: 0.0,
+                on: true,
+                channel: 9,
+                note: 36,
+                velocity: 100,
+            }],
+            1.0,
+        );
+        assert!(model.seq.backbone_grid_allowed());
+        let mut out = Outbox::new();
+
+        let grid_btn = model.layout.seq_grid_mode;
+        model.finger_down(1, grid_btn.x + 4, grid_btn.y + 4, &mut out);
+        model.finger_up(1, &mut out);
+        assert_eq!(model.mode, UiMode::SeqGrid);
+        assert!(model.can_nav_back());
+
+        // Beat-4 snare: place a hit without starting SEQ page PLAY.
+        let snare_row = 13usize;
+        let beat4 = 12usize;
+        let cell = model.layout.seq_backbone_grid_cell(beat4, snare_row);
+        let seq_play = model.layout.seq_play;
+        assert!(
+            !seq_play.contains(cell.x + cell.w / 2, cell.y + cell.h / 2)
+                || matches!(
+                    model.layout.hit(
+                        UiMode::SeqGrid,
+                        cell.x + cell.w / 2,
+                        cell.y + cell.h / 2
+                    ),
+                    Hit::SeqBackboneGrid { .. }
+                )
+        );
+        model.finger_down(2, cell.x + cell.w / 2, cell.y + cell.h / 2, &mut out);
+        model.finger_up(2, &mut out);
+        assert!(
+            model
+                .seq
+                .backbone_grid_cell_on(beat4, snare_row, &model.controller_profile),
+            "snare on beat 4 should land on the SeqGrid page"
+        );
+        assert_eq!(model.mode, UiMode::SeqGrid);
+
+        model.nav_back(&mut out);
+        assert_eq!(model.mode, UiMode::Seq);
     }
 
     #[test]

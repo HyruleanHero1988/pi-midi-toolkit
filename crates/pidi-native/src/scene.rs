@@ -542,6 +542,7 @@ pub fn build(model: &NativeModel) -> Scene {
             UiMode::Fm => draw_fm(&mut scene, model),
             UiMode::Drums => draw_drums(&mut scene, model),
             UiMode::Seq => draw_seq(&mut scene, model),
+            UiMode::SeqGrid => draw_seq_backbone_grid_page(&mut scene, model),
             UiMode::Presets => draw_presets(&mut scene, model),
             UiMode::Songs => draw_songs(&mut scene, model),
             UiMode::Map => draw_map(&mut scene, model),
@@ -931,9 +932,11 @@ fn draw_chrome(scene: &mut Scene, model: &NativeModel) {
     scene.button(rec, rec_bg);
     scene.text_centered(rec, rec_label, 0xffffff, 2);
 
-    for (i, mode) in JAM_MODES.iter().enumerate() {
+        for (i, mode) in JAM_MODES.iter().enumerate() {
         let cell = layout.nav_jam(i);
-        let active = *mode == model.mode;
+        // SeqGrid is a SEQ sub-page — keep the SEQ jam tab lit.
+        let active = *mode == model.mode
+            || (*mode == UiMode::Seq && model.mode == UiMode::SeqGrid);
         let recording_seq = *mode == UiMode::Seq && model.seq.is_recording();
         scene.button(
             cell,
@@ -1022,7 +1025,7 @@ fn chrome_status(model: &NativeModel) -> String {
                 kaoss_ui::gate(model.kaoss_gate).label
             )
         }
-        UiMode::Seq => format!("{:.0} BPM", model.bpm),
+        UiMode::Seq | UiMode::SeqGrid => format!("{:.0} BPM", model.bpm),
         UiMode::Arp => {
             return if model.status.arp_latched {
                 format!(
@@ -3493,11 +3496,6 @@ fn draw_seq(scene: &mut Scene, model: &NativeModel) {
     let layout = model.layout;
     let seq = &model.seq;
 
-    if seq.backbone_grid_screen_open() {
-        draw_seq_backbone_grid_fullscreen(scene, model);
-        return;
-    }
-
     scene.text(16, HUD_H + 10, "Sequencer", 0xfbf1c7);
     let status = if seq.status.chars().count() > 38 {
         format!("{}…", seq.status.chars().take(38).collect::<String>())
@@ -3530,7 +3528,6 @@ fn draw_seq(scene: &mut Scene, model: &NativeModel) {
     scene.fill_rect(layout.seq_undo, undo_bg);
     scene.text_centered(layout.seq_undo, "UNDO", 0xffffff, 2);
 
-    let grid_screen = seq.backbone_grid_screen_open();
     let grid_offer = seq.backbone_grid_allowed();
 
     scene.fill_rect(layout.seq_len_double, 0x504945);
@@ -3568,13 +3565,8 @@ fn draw_seq(scene: &mut Scene, model: &NativeModel) {
     scene.text_centered(layout.seq_qnt, model.clip_quantize.label(), 0xffffff, 2);
 
     if grid_offer {
-        let (label, bg) = if grid_screen {
-            ("BACK", 0x689d6a)
-        } else {
-            ("GRID", 0x458588)
-        };
-        scene.fill_rect(layout.seq_grid_mode, bg);
-        scene.text_centered(layout.seq_grid_mode, label, 0xffffff, 2);
+        scene.fill_rect(layout.seq_grid_mode, 0x458588);
+        scene.text_centered(layout.seq_grid_mode, "GRID", 0xffffff, 2);
     }
 
     for (i, source) in crate::seq::SeqRecordSource::ALL.iter().enumerate() {
@@ -3585,14 +3577,12 @@ fn draw_seq(scene: &mut Scene, model: &NativeModel) {
         scene.text_centered(cell, source.label(), 0xffffff, 2);
     }
 
-    if !grid_screen {
-        if model.seq_to_pad_armed {
-            scene.text_scaled(520, HUD_H + 42, "tap a PAD slot", 0xfabd2f, 1);
-        } else if grid_offer {
-            scene.text_scaled(340, HUD_H + 42, "GRID edits backbone drums", 0x83a598, 1);
-        } else {
-            scene.text_scaled(520, HUD_H + 42, ">PAD assigns loop", 0x83a598, 1);
-        }
+    if model.seq_to_pad_armed {
+        scene.text_scaled(520, HUD_H + 42, "tap a PAD slot", 0xfabd2f, 1);
+    } else if grid_offer {
+        scene.text_scaled(340, HUD_H + 42, "GRID edits backbone drums", 0x83a598, 1);
+    } else {
+        scene.text_scaled(520, HUD_H + 42, ">PAD assigns loop", 0x83a598, 1);
     }
 
     scene.text(
@@ -3624,12 +3614,12 @@ fn seq_drum_abbrev(model: DrumModel) -> &'static str {
     }
 }
 
-fn draw_seq_backbone_grid_fullscreen(scene: &mut Scene, model: &NativeModel) {
+fn draw_seq_backbone_grid_page(scene: &mut Scene, model: &NativeModel) {
     let layout = model.layout;
-    let overlay = layout.seq_backbone_grid_overlay();
-    scene.fill_rect(overlay, 0x101010);
+    let page = layout.seq_backbone_grid_page();
+    scene.fill_rect(page, 0x101010);
 
-    scene.text(overlay.x + 10, overlay.y + 14, "BACKBONE GRID", 0xfabd2f);
+    scene.text(page.x + 10, page.y + 14, "BACKBONE GRID", 0xfabd2f);
 
     let exit = layout.seq_backbone_grid_exit();
     scene.fill_rect(exit, 0x689d6a);
@@ -3642,8 +3632,8 @@ fn draw_seq_backbone_grid_fullscreen(scene: &mut Scene, model: &NativeModel) {
     scene.text_centered(transport, play_label, 0xffffff, 2);
 
     scene.text_scaled(
-        overlay.x + 10,
-        overlay.y + overlay.h - 14,
+        page.x + 10,
+        page.y + page.h - 14,
         "16 drums × 16 steps · PLAY/STOP · DONE or ← BACK returns to SEQ",
         0x665c54,
         1,
