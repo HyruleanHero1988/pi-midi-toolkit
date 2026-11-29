@@ -381,6 +381,7 @@ impl Outbox {
         division: &str,
         octaves: u8,
         gate: u8,
+        capture: bool,
     ) {
         self.reliable.push_back(Request::SetArp {
             enabled,
@@ -389,6 +390,7 @@ impl Outbox {
             division: division.to_string(),
             octaves,
             gate,
+            capture,
         });
     }
 

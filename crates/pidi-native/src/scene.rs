@@ -2374,8 +2374,16 @@ fn draw_arp(scene: &mut Scene, model: &NativeModel) {
 
     let oct_label = model.arp.octaves_label();
     let gate_label = model.arp.gate_label();
+    // OVER (default): leave-with-latch does not reseed from keys/chords.
+    // FEED: leave-with-latch keeps capture armed so outside notes still feed.
+    let feed_label = if model.arp.feed_outside {
+        "FEED"
+    } else {
+        "OVER"
+    };
     let tools = [
         if model.arp.latch { "LATCH" } else { "HOLD" },
+        feed_label,
         model.arp.division.label(),
         "OCT-",
         oct_label.as_str(),
@@ -2385,6 +2393,11 @@ fn draw_arp(scene: &mut Scene, model: &NativeModel) {
     ];
     let tool_colors = [
         if model.arp.latch { 0xb16286 } else { 0x3c3836 },
+        if model.arp.feed_outside {
+            0xd65d0e
+        } else {
+            0x3c3836
+        },
         0x458588,
         0x3c3836,
         0x504945,
@@ -2392,7 +2405,7 @@ fn draw_arp(scene: &mut Scene, model: &NativeModel) {
         0x458588,
         model.arp.out.color(),
     ];
-    for i in 0..7 {
+    for i in 0..8 {
         let cell = layout.arp_tool(i);
         scene.button(cell, tool_colors[i]);
         scene.text_centered(cell, tools[i], 0xfbf1c7, 1);

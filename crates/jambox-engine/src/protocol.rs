@@ -265,6 +265,8 @@ pub enum Request {
         octaves: u8,
         #[serde(default = "default_arp_gate")]
         gate: u8,
+        #[serde(default = "default_arp_capture")]
+        capture: bool,
     },
     SetArpStep {
         index: u8,
@@ -310,6 +312,10 @@ const fn default_arp_octaves() -> u8 {
 
 const fn default_arp_gate() -> u8 {
     90
+}
+
+const fn default_arp_capture() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1041,6 +1047,7 @@ pub fn decode(request: Request) -> Result<Decoded, String> {
             division,
             octaves,
             gate,
+            capture,
         } => Decoded::Command(Command::SetArp {
             enabled,
             latch,
@@ -1048,6 +1055,7 @@ pub fn decode(request: Request) -> Result<Decoded, String> {
             division: ArpDivision::from_name(&division).as_u8(),
             octaves,
             gate,
+            capture,
         }),
         Request::SetArpStep { index, interval } => {
             Decoded::Command(Command::SetArpStep { index, interval })
@@ -1293,9 +1301,20 @@ mod tests {
                 latch: true,
                 octaves: 2,
                 gate: 90,
+                capture: true,
                 ..
             }) => {}
             _ => panic!("wrong decode"),
+        }
+        let d = decode_line(
+            r#"{"cmd":"set_arp","enabled":true,"latch":true,"order":"up","division":"quarter","octaves":0,"gate":64,"capture":false}"#,
+        );
+        match d {
+            Decoded::Command(Command::SetArp {
+                capture: false,
+                ..
+            }) => {}
+            _ => panic!("capture:false must decode"),
         }
     }
 

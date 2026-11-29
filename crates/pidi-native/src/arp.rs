@@ -13,6 +13,9 @@ pub struct ArpUi {
     pub octaves: u8,
     pub gate: u8,
     pub latch: bool,
+    /// When true, leaving ARP with latch keeps capture armed so keys/chords feed the arp.
+    /// Default false: outside ARP, live notes play over a latched pattern without rewriting it.
+    pub feed_outside: bool,
     pub steps: [i8; MAX_ARP_STEPS],
     pub len: u8,
     pub selected: usize,
@@ -42,6 +45,7 @@ impl ArpUi {
             octaves: 1,
             gate: 90,
             latch: false,
+            feed_outside: false,
             steps,
             len: 3,
             selected: 0,
@@ -174,6 +178,8 @@ mod tests {
             "KEY+".into(),
             "HOLD".into(),
             "LATCH".into(),
+            "OVER".into(),
+            "FEED".into(),
             "HOLD A CHORD  C4".into(),
             "LATCHED  C4  PLAY TO MOVE".into(),
         ];

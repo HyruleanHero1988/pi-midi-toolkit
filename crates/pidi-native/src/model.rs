@@ -1521,7 +1521,11 @@ impl NativeModel {
         self.push_arp_pattern(outbox);
         outbox.emit_mode("arp", self.arp.out.wire());
         self.status_line = if self.arp.latch {
-            "ARP LATCH · hold a chord, let go, then play a key to move it".into()
+            if self.arp.feed_outside {
+                "ARP LATCH · FEED on — outside keys/chords still feed".into()
+            } else {
+                "ARP LATCH · OVER — leave and strum without rewriting".into()
+            }
         } else {
             "ARP · hold the notes, in order. LATCH keeps them when you let go".into()
         };
@@ -1530,7 +1534,18 @@ impl NativeModel {
     fn leave_arp_mode(&mut self, outbox: &mut Outbox) {
         // Latched patterns keep running outside ARP UI; only tear down when
         // latch is off (or an explicit silence/panic/unlatch path runs).
+        // Default OVER (feed_outside=false): capture off so Chords/keys play
+        // through without reseeding. FEED keeps capture armed outside ARP.
         if self.arp.latch {
+            outbox.set_arp(
+                true,
+                true,
+                self.arp.order.wire(),
+                self.arp.division.wire(),
+                self.arp.octaves,
+                self.arp.gate,
+                self.arp.feed_outside,
+            );
             return;
         }
         self.disable_arp(outbox);
@@ -1546,10 +1561,12 @@ impl NativeModel {
             self.arp.division.wire(),
             self.arp.octaves,
             self.arp.gate,
+            false,
         );
     }
 
     fn push_arp_config(&mut self, outbox: &mut Outbox) {
+        // On the ARP page, capture is always armed so you can author/retarget.
         outbox.set_arp(
             true,
             self.arp.latch,
@@ -1557,6 +1574,7 @@ impl NativeModel {
             self.arp.division.wire(),
             self.arp.octaves,
             self.arp.gate,
+            true,
         );
         outbox.emit_mode("arp", self.arp.out.wire());
         self.session_dirty = true;
@@ -3516,6 +3534,7 @@ impl NativeModel {
         self.chords_out = s.chords_out;
         self.arp.out = s.arp_out;
         self.arp.latch = s.arp_latch;
+        self.arp.feed_outside = s.arp_feed_outside;
         if !s.arp_order.is_empty() {
             self.arp.order = jambox_core::ArpOrder::from_name(&s.arp_order);
         }
@@ -3766,6 +3785,7 @@ impl NativeModel {
             chords_out: self.chords_out,
             arp_out: self.arp.out,
             arp_latch: self.arp.latch,
+            arp_feed_outside: self.arp.feed_outside,
             arp_order: self.arp.order.wire().into(),
             arp_division: self.arp.division.wire().into(),
             arp_octaves: self.arp.octaves,
@@ -6335,6 +6355,17 @@ impl NativeModel {
                 } else {
                     "HOLD — lift keys to stop".into()
                 };
+            }
+            Hit::ArpFeedOutside => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.arp.feed_outside = !self.arp.feed_outside;
+                self.session_dirty = true;
+                self.status_line = if self.arp.feed_outside {
+                    "FEED — leave ARP and keys/chords still feed the latch".into()
+                } else {
+                    "OVER — leave ARP and strum/play without rewriting latch".into()
+                };
+                self.mark_dirty();
             }
             Hit::ArpDivision => {
                 self.tap_ui(slot, id, gesture, px, py);
@@ -17243,7 +17274,7 @@ mod tests {
         model.close_settings_picker();
 
         model.set_mode(UiMode::Arp);
-        let div = model.layout.arp_tool(1);
+        let div = model.layout.arp_tool(2);
         model.finger_down(2, div.x + 4, div.y + 4, &mut out);
         model.finger_up(2, &mut out);
         assert_eq!(model.settings_picker, Some(SettingsPicker::ArpDivision));
@@ -17251,7 +17282,7 @@ mod tests {
         assert_eq!(model.arp.division, jambox_core::ArpDivision::Quarter);
         model.close_settings_picker();
 
-        let gate = model.layout.arp_tool(5);
+        let gate = model.layout.arp_tool(6);
         model.finger_down(3, gate.x + 4, gate.y + 4, &mut out);
         model.finger_up(3, &mut out);
         assert_eq!(model.settings_picker, Some(SettingsPicker::ArpGate));
@@ -17259,7 +17290,7 @@ mod tests {
         assert_eq!(model.arp.gate, 50);
         model.close_settings_picker();
 
-        let arp_out = model.layout.arp_tool(6);
+        let arp_out = model.layout.arp_tool(7);
         // Default ARP out is Both → cycle to Local.
         assert_eq!(model.arp.out, OutMode::Both);
         model.finger_down(4, arp_out.x + 4, arp_out.y + 4, &mut out);
@@ -19781,7 +19812,7 @@ mod tests {
         model.finger_down(2, latch.x + 4, latch.y + 4, &mut out);
         model.finger_up(2, &mut out);
         assert!(model.arp.latch);
-        let oct_plus = model.layout.arp_tool(4);
+        let oct_plus = model.layout.arp_tool(5);
         let before = model.arp.octaves;
         model.finger_down(3, oct_plus.x + 4, oct_plus.y + 4, &mut out);
         model.finger_up(3, &mut out);
@@ -19813,6 +19844,7 @@ mod tests {
         let mut out = Outbox::new();
         model.switch_mode(UiMode::Arp, &mut out);
         model.arp.latch = true;
+        assert!(!model.arp.feed_outside, "default OVER: no outside feed");
         model.arp.len = 3;
         model.arp.steps[0] = 0;
         model.arp.steps[1] = 4;
@@ -19826,6 +19858,18 @@ mod tests {
                 .iter()
                 .any(|r| matches!(r, Request::SetArp { enabled: false, .. })),
             "latched leave must not disable the engine: {batch:?}"
+        );
+        assert!(
+            batch.iter().any(|r| matches!(
+                r,
+                Request::SetArp {
+                    enabled: true,
+                    latch: true,
+                    capture: false,
+                    ..
+                }
+            )),
+            "default OVER leave must keep playback and disarm capture: {batch:?}"
         );
         assert!(
             !batch.iter().any(|r| matches!(r, Request::AllNotesOff)),
@@ -19842,15 +19886,62 @@ mod tests {
                 Request::SetArp {
                     enabled: true,
                     latch: true,
+                    capture: true,
                     ..
                 }
             )),
-            "re-enter should reaffirm enabled+latch: {batch:?}"
+            "re-enter should reaffirm enabled+latch+capture: {batch:?}"
         );
         assert!(model.arp.latch);
         assert!(model.status_line.contains("LATCH"));
         assert_eq!(model.arp.len, 3);
         assert_eq!(&model.arp.steps[..3], &[0, 4, 7]);
+    }
+
+    #[test]
+    fn leave_arp_with_feed_keeps_capture_armed() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        model.switch_mode(UiMode::Arp, &mut out);
+        model.arp.latch = true;
+        model.arp.feed_outside = true;
+        out.take();
+
+        model.switch_mode(UiMode::Chords, &mut out);
+        let batch = out.take();
+        assert!(
+            batch.iter().any(|r| matches!(
+                r,
+                Request::SetArp {
+                    enabled: true,
+                    latch: true,
+                    capture: true,
+                    ..
+                }
+            )),
+            "FEED leave must keep capture armed: {batch:?}"
+        );
+    }
+
+    #[test]
+    fn arp_feed_outside_toggle_on_tool_row() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        model.set_mode(UiMode::Arp);
+        assert!(!model.arp.feed_outside);
+        let feed = model.layout.arp_tool(1);
+        assert_eq!(
+            model.layout.hit(UiMode::Arp, feed.x + 4, feed.y + 4),
+            Hit::ArpFeedOutside
+        );
+        model.finger_down(1, feed.x + 4, feed.y + 4, &mut out);
+        model.finger_up(1, &mut out);
+        assert!(model.arp.feed_outside);
+        assert!(model.status_line.contains("FEED"));
+        model.finger_down(2, feed.x + 4, feed.y + 4, &mut out);
+        model.finger_up(2, &mut out);
+        assert!(!model.arp.feed_outside);
+        assert!(model.status_line.contains("OVER"));
     }
 
     #[test]

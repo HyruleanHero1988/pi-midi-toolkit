@@ -309,6 +309,7 @@ pub enum Command {
         mode: u8,
     },
     /// Enable/configure the key-relative arpeggiator.
+    /// `capture` false keeps latched playback running without reseeding from live notes.
     SetArp {
         enabled: bool,
         latch: bool,
@@ -316,6 +317,7 @@ pub enum Command {
         division: u8,
         octaves: u8,
         gate: u8,
+        capture: bool,
     },
     SetArpStep {
         index: u8,
