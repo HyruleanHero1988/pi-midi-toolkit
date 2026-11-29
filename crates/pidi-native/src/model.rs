@@ -5071,17 +5071,25 @@ impl NativeModel {
                 self.type_fm_name(index);
             }
             Hit::FmOp(index) => {
-                self.fingers[slot] = Finger {
-                    active: true,
-                    id,
-                    gesture,
-                    x: 0.0,
-                    y: 0.0,
-                    px,
-                    py,
-                    surface: Surface::FmGraph { from: index },
-                    gate_on: false,
-                };
+                // Feedback rings sit inside the op hit pad. Treat a tap on the
+                // halo as erase so self-loops are deletable without CLEAR/redraw.
+                let feedback = self.fm_matrix[index][index];
+                if self.layout.fm_on_feedback_ring(px, py, index, feedback) {
+                    self.tap_ui(slot, id, gesture, px, py);
+                    self.erase_fm_link(index, index, outbox);
+                } else {
+                    self.fingers[slot] = Finger {
+                        active: true,
+                        id,
+                        gesture,
+                        x: 0.0,
+                        y: 0.0,
+                        px,
+                        py,
+                        surface: Surface::FmGraph { from: index },
+                        gate_on: false,
+                    };
+                }
             }
             Hit::FmClear => {
                 self.tap_ui(slot, id, gesture, px, py);
@@ -7537,7 +7545,7 @@ impl NativeModel {
         self.fm_user_index = None;
         outbox.synth("fm_connect", jambox_core::pack_fm_link(from, to, amount));
         self.status_line = if from == to {
-            format!("{} feedback · tap wire to erase", jambox_core::OP_NAMES[from])
+            format!("{} feedback · tap ring to erase", jambox_core::OP_NAMES[from])
         } else {
             format!(
                 "{} → {} · tap wire to erase",
@@ -18346,6 +18354,72 @@ mod tests {
         model.finger_up(8, &mut out);
         assert!(model.fm_user_live);
         assert!((model.fm_matrix[0][1] - 0.7).abs() < 0.05);
+    }
+
+    #[test]
+    fn tapping_feedback_ring_inside_op_hit_erases_self_loop() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        model.switch_mode(UiMode::Fm, &mut out);
+        out.take();
+        let clear = model.layout.fm_clear();
+        model.finger_down(9, clear.x + 4, clear.y + 4, &mut out);
+        model.finger_up(9, &mut out);
+
+        let (ax, ay) = model.layout.fm_op_center(0);
+        // Drag off-center then release still on A → feedback self-loop.
+        model.finger_down(1, ax, ay, &mut out);
+        model.finger_move(1, ax + 30, ay, &mut out);
+        model.finger_up(1, &mut out);
+        assert!(
+            model.fm_matrix[0][0] > 0.04,
+            "expected A feedback, got {}",
+            model.fm_matrix[0][0]
+        );
+
+        let ring = model.layout.fm_feedback_ring_radius(model.fm_matrix[0][0]);
+        // Sit just inside the op hit pad but on the ring halo (the broken case).
+        let reach = (Layout::FM_OP_RADIUS + 12) as f32;
+        assert!(
+            ring <= reach + 2.0,
+            "ring {ring} should sit near op hit reach {reach}"
+        );
+        let tap_x = ax + (ring as i32) - 4;
+        let tap_y = ay;
+        assert!(
+            model.layout.fm_op_hit(tap_x, tap_y) == Some(0),
+            "tap must land in FmOp (the steal that blocked erase)"
+        );
+        assert!(
+            model.layout.fm_on_feedback_ring(tap_x, tap_y, 0, model.fm_matrix[0][0]),
+            "tap must count as on the feedback ring"
+        );
+        model.finger_down(2, tap_x, tap_y, &mut out);
+        model.finger_up(2, &mut out);
+        assert_eq!(
+            model.fm_matrix[0][0], 0.0,
+            "tap on feedback ring must erase the self-loop"
+        );
+    }
+
+    #[test]
+    fn redrawing_feedback_self_loop_still_erases() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        model.switch_mode(UiMode::Fm, &mut out);
+        out.take();
+        let clear = model.layout.fm_clear();
+        model.finger_down(9, clear.x + 4, clear.y + 4, &mut out);
+        model.finger_up(9, &mut out);
+        let (ax, ay) = model.layout.fm_op_center(0);
+        model.finger_down(1, ax, ay, &mut out);
+        model.finger_move(1, ax + 30, ay, &mut out);
+        model.finger_up(1, &mut out);
+        assert!(model.fm_matrix[0][0] > 0.04);
+        model.finger_down(2, ax, ay, &mut out);
+        model.finger_move(2, ax + 30, ay, &mut out);
+        model.finger_up(2, &mut out);
+        assert_eq!(model.fm_matrix[0][0], 0.0);
     }
 
     #[test]
