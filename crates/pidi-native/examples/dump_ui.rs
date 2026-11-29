@@ -57,6 +57,8 @@ fn main() {
         ("songs", UiMode::Songs),
         ("presets", UiMode::Presets),
         ("fm", UiMode::Fm),
+        ("fx", UiMode::Fx),
+        ("effects", UiMode::Effects),
         ("mix", UiMode::Mix),
         ("settings", UiMode::Settings),
         ("log", UiMode::Log),

@@ -212,6 +212,88 @@ impl FxEditTarget {
             Self::DrumGroup => "DRUMS",
         }
     }
+
+    pub fn index(self) -> usize {
+        match self {
+            Self::Bus => 0,
+            Self::Voice => 1,
+            Self::DrumGroup => 2,
+        }
+    }
+}
+
+/// Secondary insert-FX knobs (0..1), parallel to the six wet mixes.
+/// Mix amounts live in `fx_bus` / `fx_voice` / `fx_drum`; these are TIME/FB/RATE/…
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FxDetailParams {
+    pub delay_time: f32,
+    pub delay_fb: f32,
+    pub reverb_size: f32,
+    pub flanger_rate: f32,
+    pub flanger_depth: f32,
+    pub flanger_fb: f32,
+    pub chorus_rate: f32,
+    pub chorus_depth: f32,
+    pub phaser_rate: f32,
+    pub phaser_depth: f32,
+    pub phaser_fb: f32,
+}
+
+impl Default for FxDetailParams {
+    fn default() -> Self {
+        // Match jambox_core::FxParams::default (non-mix fields).
+        Self {
+            delay_time: 0.28,
+            delay_fb: 0.35,
+            reverb_size: 0.45,
+            flanger_rate: 0.35,
+            flanger_depth: 0.70,
+            flanger_fb: 0.45,
+            chorus_rate: 0.35,
+            chorus_depth: 0.40,
+            phaser_rate: 0.35,
+            phaser_depth: 0.85,
+            phaser_fb: 0.55,
+        }
+    }
+}
+
+impl FxDetailParams {
+    fn get(&self, name: &str) -> Option<f32> {
+        Some(match name {
+            "delay_time" => self.delay_time,
+            "delay_fb" => self.delay_fb,
+            "reverb_size" => self.reverb_size,
+            "flanger_rate" => self.flanger_rate,
+            "flanger_depth" => self.flanger_depth,
+            "flanger_fb" => self.flanger_fb,
+            "chorus_rate" => self.chorus_rate,
+            "chorus_depth" => self.chorus_depth,
+            "phaser_rate" => self.phaser_rate,
+            "phaser_depth" => self.phaser_depth,
+            "phaser_fb" => self.phaser_fb,
+            _ => return None,
+        })
+    }
+
+    fn set(&mut self, name: &str, value: f32) -> bool {
+        let v = value.clamp(0.0, 1.0);
+        match name {
+            "delay_time" => self.delay_time = v,
+            "delay_fb" => self.delay_fb = v,
+            "reverb_size" => self.reverb_size = v,
+            "flanger_rate" => self.flanger_rate = v,
+            "flanger_depth" => self.flanger_depth = v,
+            "flanger_fb" => self.flanger_fb = v,
+            "chorus_rate" => self.chorus_rate = v,
+            "chorus_depth" => self.chorus_depth = v,
+            "phaser_rate" => self.phaser_rate = v,
+            "phaser_depth" => self.phaser_depth = v,
+            "phaser_fb" => self.phaser_fb = v,
+            _ => return false,
+        }
+        true
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -443,10 +525,15 @@ pub struct NativeModel {
     /// SEQ clip voice insert snapshot (slot [`SEQ_CLIP_SLOT`]).
     pub fx_seq: [f32; 6],
     /// Voice flanger LFO rate (0..1). Independent of SYNTH FLANGE mix.
+    /// Kept in sync with `fx_detail[Voice].flanger_rate`.
     pub fx_flanger_rate: f32,
     pub fx_drum: [f32; 6],
+    /// Secondary knobs per insert target: [bus, voice, drum_group].
+    pub fx_detail: [FxDetailParams; 3],
     pub fx_target: FxEditTarget,
     pub fx_voice_scope: session::VoiceFxScope,
+    /// EFFECTS page: which insert (0..5) is open for fine-tune, if any.
+    pub effects_edit: Option<usize>,
     pub punch_amount: [f32; Layout::PUNCH_PAD_COUNT],
     pub punch_armed: [bool; Layout::PUNCH_PAD_COUNT],
     /// FX GRAB: freeze loop is playing (committed after a hold).
@@ -891,8 +978,10 @@ impl NativeModel {
             fx_seq: [0.0; 6],
             fx_flanger_rate: 0.35,
             fx_drum: [0.0; 6],
+            fx_detail: [FxDetailParams::default(); 3],
             fx_target: FxEditTarget::Bus,
             fx_voice_scope: session::VoiceFxScope::Live,
+            effects_edit: None,
             punch_amount: [0.0; Layout::PUNCH_PAD_COUNT],
             punch_armed: [false; Layout::PUNCH_PAD_COUNT],
             punch_locked: false,
@@ -1165,6 +1254,7 @@ impl NativeModel {
         self.kit_edit_open = false;
         self.kit_repeat_open = false;
         self.fx_settings_open = false;
+        self.effects_edit = None;
         self.chords_overlay = None;
         self.chords_arm = false;
         self.map_out_edit = None;
@@ -1286,6 +1376,7 @@ impl NativeModel {
                 | UiMode::Songs
                 | UiMode::Presets
                 | UiMode::Fx
+                | UiMode::Effects
                 | UiMode::Mix
                 | UiMode::Env
                 | UiMode::Map
@@ -1365,6 +1456,9 @@ impl NativeModel {
         }
         if self.fx_settings_open {
             return Some("fx_settings");
+        }
+        if self.effects_edit.is_some() {
+            return Some("effects_edit");
         }
         if self.chords_overlay.is_some() {
             return Some("chords");
@@ -2254,6 +2348,10 @@ impl NativeModel {
                 self.fx_settings_open = false;
                 self.status_line.clear();
             }
+            Some("effects_edit") => {
+                self.effects_edit = None;
+                self.status_line.clear();
+            }
             Some("chords") => {
                 self.chords_overlay = None;
                 self.status_line.clear();
@@ -2301,6 +2399,7 @@ impl NativeModel {
             "sng" | "songs" => UiMode::Songs,
             "pre" | "presets" => UiMode::Presets,
             "fx" => UiMode::Fx,
+            "efx" | "effects" => UiMode::Effects,
             "mix" => UiMode::Mix,
             "env" | "envelope" | "adsr" => UiMode::Env,
             "map" => UiMode::Map,
@@ -3395,6 +3494,7 @@ impl NativeModel {
         self.fx_voice[4] = s.fx_chorus.clamp(0.0, 1.0);
         self.fx_voice[5] = s.fx_phaser.clamp(0.0, 1.0);
         self.fx_flanger_rate = s.fx_flanger_rate.clamp(0.0, 1.0);
+        self.fx_detail[FxEditTarget::Voice.index()].flanger_rate = self.fx_flanger_rate;
         self.pads_out = s.pads_out;
         self.clip_quantize = s.clip_quantize;
         self.song_out = s.song_out;
@@ -3564,6 +3664,9 @@ impl NativeModel {
         self.push_voice_fx("chorus_mix", self.fx_voice[4], outbox);
         self.push_voice_fx("phaser_mix", self.fx_voice[5], outbox);
         self.push_voice_fx("flanger_rate", self.fx_flanger_rate, outbox);
+        self.push_fx_detail_target(FxEditTarget::Bus, outbox);
+        self.push_fx_detail_target(FxEditTarget::Voice, outbox);
+        self.push_fx_detail_target(FxEditTarget::DrumGroup, outbox);
         self.sync_wave_bank();
         self.push_kaoss_scale(outbox);
         // Last screen is still written to settings.json, but power-on is
@@ -4181,6 +4284,19 @@ impl NativeModel {
                 base
             } else if self.layout.content.contains(px, py) {
                 self.layout.hit_fx_settings(px, py)
+            } else {
+                base
+            }
+        } else if let Some(effect) = self.effects_edit {
+            let base = self.layout.hit(self.mode, px, py);
+            if matches!(
+                base,
+                Hit::Nav(_) | Hit::NavBack | Hit::Power | Hit::HomeTile(_)
+            ) {
+                base
+            } else if self.layout.content.contains(px, py) {
+                let n = Self::effect_detail_params(effect).len();
+                self.layout.hit_effects_edit(px, py, n)
             } else {
                 base
             }
@@ -5716,6 +5832,35 @@ impl NativeModel {
                     self.apply_fx_slider(index, px, py, false, outbox);
                 }
             }
+            Hit::EffectEdit(index) => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.effects_edit = Some(index.min(Layout::FX_INSERT_COUNT - 1));
+                self.status_line = format!(
+                    "{} edit",
+                    Self::FX_INSERT_LABELS[index.min(Layout::FX_INSERT_COUNT - 1)].to_ascii_lowercase()
+                );
+                self.mark_dirty();
+            }
+            Hit::EffectEditClose => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.effects_edit = None;
+                self.status_line.clear();
+                self.mark_dirty();
+            }
+            Hit::EffectDetailSlider(index) => {
+                self.fingers[slot] = Finger {
+                    active: true,
+                    id,
+                    gesture,
+                    x: 0.0,
+                    y: 0.0,
+                    px,
+                    py,
+                    surface: Surface::EffectDetailSlider { index },
+                    gate_on: false,
+                };
+                self.apply_effect_detail_slider(index, px, py, outbox);
+            }
             Hit::PunchPad(index) => {
                 self.fingers[slot] = Finger {
                     active: true,
@@ -6362,6 +6507,10 @@ impl NativeModel {
                 let px = self.fingers[slot].px;
                 self.apply_fx_slider(index, px, py, true, outbox);
             }
+            Surface::EffectDetailSlider { index } => {
+                let px = self.fingers[slot].px;
+                self.apply_effect_detail_slider(index, px, py, outbox);
+            }
             Surface::EnvSlider { index } => {
                 self.apply_env_slider(index, py, outbox);
             }
@@ -6570,6 +6719,7 @@ impl NativeModel {
             | Surface::FmSlider { .. }
             | Surface::KitSlider { .. }
             | Surface::FxSlider { .. }
+            | Surface::EffectDetailSlider { .. }
             | Surface::MixBus { .. }
             | Surface::EnvSlider { .. }
             | Surface::HomeTileDrag { .. }
@@ -7153,6 +7303,7 @@ impl NativeModel {
                     return;
                 }
                 self.fx_flanger_rate = value;
+                self.fx_detail[FxEditTarget::Voice.index()].flanger_rate = value;
                 self.push_voice_fx("flanger_rate", value, outbox);
                 self.status_line = format!("flange rate {:.2}", value);
             }
@@ -7511,6 +7662,120 @@ impl NativeModel {
         "chorus_mix",
         "phaser_mix",
     ];
+    pub const FX_INSERT_LABELS: [&'static str; 6] =
+        ["DRIVE", "DELAY", "REVERB", "FLANGE", "CHORUS", "PHASER"];
+
+    /// Secondary params for EFFECTS edit sheets: `(json_key, UI label)`.
+    /// Drive has no secondary knobs — edit sheet exposes the same amount for fine control.
+    pub fn effect_detail_params(effect: usize) -> &'static [(&'static str, &'static str)] {
+        match effect {
+            0 => &[("drive", "AMOUNT")],
+            1 => &[("delay_time", "TIME"), ("delay_fb", "FEEDBACK")],
+            2 => &[("reverb_size", "SIZE")],
+            3 => &[
+                ("flanger_rate", "RATE"),
+                ("flanger_depth", "DEPTH"),
+                ("flanger_fb", "FEEDBACK"),
+            ],
+            4 => &[("chorus_rate", "RATE"), ("chorus_depth", "DEPTH")],
+            5 => &[
+                ("phaser_rate", "RATE"),
+                ("phaser_depth", "DEPTH"),
+                ("phaser_fb", "FEEDBACK"),
+            ],
+            _ => &[],
+        }
+    }
+
+    fn push_fx_param(&mut self, name: &str, value: f32, outbox: &mut Outbox) {
+        match self.fx_target {
+            FxEditTarget::Bus => outbox.fx_bus(name, value),
+            FxEditTarget::Voice => self.push_voice_fx(name, value, outbox),
+            FxEditTarget::DrumGroup => outbox.fx_drum_group(name, value),
+        }
+    }
+
+    fn push_fx_detail_target(&mut self, target: FxEditTarget, outbox: &mut Outbox) {
+        let detail = self.fx_detail[target.index()];
+        let prev = self.fx_target;
+        self.fx_target = target;
+        for (name, value) in [
+            ("delay_time", detail.delay_time),
+            ("delay_fb", detail.delay_fb),
+            ("reverb_size", detail.reverb_size),
+            ("flanger_rate", detail.flanger_rate),
+            ("flanger_depth", detail.flanger_depth),
+            ("flanger_fb", detail.flanger_fb),
+            ("chorus_rate", detail.chorus_rate),
+            ("chorus_depth", detail.chorus_depth),
+            ("phaser_rate", detail.phaser_rate),
+            ("phaser_depth", detail.phaser_depth),
+            ("phaser_fb", detail.phaser_fb),
+        ] {
+            self.push_fx_param(name, value, outbox);
+        }
+        self.fx_target = prev;
+    }
+
+    fn apply_effect_detail_slider(
+        &mut self,
+        param_index: usize,
+        px: i32,
+        py: i32,
+        outbox: &mut Outbox,
+    ) {
+        let Some(effect) = self.effects_edit else {
+            return;
+        };
+        let params = Self::effect_detail_params(effect);
+        let Some(&(name, label)) = params.get(param_index) else {
+            return;
+        };
+        let track = self.layout.effects_detail_slider(param_index);
+        let Some(value) = Self::horizontal_slider_t(track, px, py) else {
+            return;
+        };
+        if name == "drive" {
+            // Drive's only knob is the wet/amount — keep the main row in sync.
+            match self.fx_target {
+                FxEditTarget::Bus => self.fx_bus[0] = value,
+                FxEditTarget::Voice => self.fx_voice[0] = value,
+                FxEditTarget::DrumGroup => self.fx_drum[0] = value,
+            }
+            self.push_fx_param("drive", value, outbox);
+            self.status_line = format!("{} drive {:.2}", self.fx_target.label(), value);
+            self.mark_dirty();
+            return;
+        }
+        let ti = self.fx_target.index();
+        if !self.fx_detail[ti].set(name, value) {
+            return;
+        }
+        if name == "flanger_rate" && self.fx_target == FxEditTarget::Voice {
+            self.fx_flanger_rate = value;
+        }
+        self.push_fx_param(name, value, outbox);
+        self.status_line = format!(
+            "{} {} {:.2}",
+            self.fx_target.label(),
+            label.to_ascii_lowercase(),
+            value
+        );
+        self.mark_dirty();
+    }
+
+    pub fn effect_detail_value(&self, name: &str) -> f32 {
+        if name == "drive" {
+            return match self.fx_target {
+                FxEditTarget::Bus => self.fx_bus[0],
+                FxEditTarget::Voice => self.fx_voice[0],
+                FxEditTarget::DrumGroup => self.fx_drum[0],
+            };
+        }
+        self.fx_detail[self.fx_target.index()]
+            .get(name)
+            .unwrap_or(0.0)
+    }
     const DRUM_MACRO_NAMES: [&'static str; 5] = [
         "drum_tone",
         "drum_noise",
@@ -9960,6 +10225,7 @@ impl NativeModel {
             }
             if name == "flanger_rate" {
                 self.fx_flanger_rate = value;
+                self.fx_detail[FxEditTarget::Voice.index()].flanger_rate = value;
             }
             self.push_scoped_voice_fx(name, value, outbox);
         }
@@ -10275,6 +10541,7 @@ impl NativeModel {
         // SPIKE 1 — skip drive/delay/reverb/flange mixes here; soft release owns them.
         if (self.fx_flanger_rate - snap.fx_flanger_rate).abs() > 0.001 {
             self.fx_flanger_rate = snap.fx_flanger_rate;
+            self.fx_detail[FxEditTarget::Voice.index()].flanger_rate = snap.fx_flanger_rate;
             self.push_voice_fx("flanger_rate", snap.fx_flanger_rate, outbox);
         }
         for (name, current, saved) in [
@@ -13063,7 +13330,7 @@ mod tests {
     #[test]
     fn fx_target_routes_to_voice() {
         let mut model = NativeModel::new();
-        model.set_mode(UiMode::Fx);
+        model.set_mode(UiMode::Effects);
         model.fx_target = FxEditTarget::Voice;
         let mut out = Outbox::new();
         let track = model.layout.settings_fx_slider(0);
@@ -13082,7 +13349,7 @@ mod tests {
     #[test]
     fn fx_voice_scope_seq_routes_to_seq_clip_insert() {
         let mut model = NativeModel::new();
-        model.set_mode(UiMode::Fx);
+        model.set_mode(UiMode::Effects);
         model.fx_target = FxEditTarget::Voice;
         model.fx_voice_scope = session::VoiceFxScope::Seq;
         let mut out = Outbox::new();
@@ -13118,7 +13385,9 @@ mod tests {
         model.punch_armed[jambox_core::PUNCH_SLICE as usize] = true;
         let mut out = Outbox::new();
         let track = model.layout.punch_pad_track(jambox_core::PUNCH_SLICE as usize);
-        model.finger_down(1, track.x + 4, track.y + 8, &mut out);
+        // Slide enough to engage amount (tap alone toggles arm, does not send).
+        model.finger_down(1, track.x + 4, track.y + track.h / 2, &mut out);
+        model.finger_move(1, track.x + 4, track.y + 8, &mut out);
         let batch = out.take();
         assert!(
             !batch.iter().any(|r| matches!(
@@ -15610,7 +15879,7 @@ mod tests {
     #[test]
     fn fx_menu_bus_flange_sends_global_flanger_mix() {
         let mut model = NativeModel::new();
-        model.set_mode(UiMode::Fx);
+        model.set_mode(UiMode::Effects);
         model.fx_target = FxEditTarget::Bus;
         let mut out = Outbox::new();
         let track = model.layout.settings_fx_slider(3);
@@ -15687,6 +15956,39 @@ mod tests {
             "expected MIC level on MIX, got {batch:?}"
         );
         assert!(model.input_level > 0.9);
+    }
+
+    #[test]
+    fn effects_edit_flanger_sends_secondary_params() {
+        let mut model = NativeModel::new();
+        model.set_mode(UiMode::Effects);
+        model.fx_target = FxEditTarget::Bus;
+        let mut out = Outbox::new();
+        let edit = model.layout.effects_edit_btn(3);
+        model.finger_down(1, edit.x + 4, edit.y + edit.h / 2, &mut out);
+        model.finger_up(1, &mut out);
+        assert_eq!(model.effects_edit, Some(3));
+        out.take();
+        // RATE is param 0 on the flanger edit sheet.
+        let track = model.layout.effects_detail_slider(0);
+        model.finger_down(2, track.x + track.w - 8, track.y + track.h / 2, &mut out);
+        let batch = out.take();
+        assert!(
+            batch.iter().any(|r| matches!(
+                r,
+                Request::Fx {
+                    target: jambox_protocol::FxTargetSpec::Bus,
+                    param,
+                    ..
+                } if param == "flanger_rate"
+            )),
+            "expected bus flanger_rate from edit sheet, got {batch:?}"
+        );
+        assert!(model.fx_detail[0].flanger_rate > 0.5);
+        let done = model.layout.effects_edit_close();
+        model.finger_down(3, done.x + 8, done.y + 8, &mut out);
+        model.finger_up(3, &mut out);
+        assert!(model.effects_edit.is_none());
     }
 
     #[test]
@@ -16128,7 +16430,7 @@ mod tests {
     #[test]
     fn fx_insert_slider_double_tap_neutral() {
         let mut model = NativeModel::new();
-        model.set_mode(UiMode::Fx);
+        model.set_mode(UiMode::Effects);
         model.fx_target = FxEditTarget::Voice;
         model.fx_voice[0] = 0.9;
         let mut out = Outbox::new();
@@ -16536,6 +16838,7 @@ mod tests {
         model.finger_up(3, &mut out);
         assert_eq!(model.punch_source, jambox_core::PunchSource::Drums.as_u8());
 
+        model.set_mode(UiMode::Effects);
         let target = model.layout.settings_fx_target;
         model.finger_down(4, target.x + 8, target.y + 8, &mut out);
         model.finger_up(4, &mut out);
@@ -17795,7 +18098,9 @@ mod tests {
         let mut out = Outbox::new();
         model.set_mode(UiMode::Home);
         let settings_idx = crate::layout::HOME_TILES.len() - 1;
-        let settings = model.layout.home_tile(settings_idx, 0);
+        let scroll = model.layout.home_max_scroll(crate::layout::HOME_TILES.len());
+        model.home_scroll = scroll;
+        let settings = model.layout.home_tile(settings_idx, scroll);
         let px = settings.x + settings.w / 2;
         let py = settings.y + settings.h / 2;
         model.finger_down(1, px, py, &mut out);
@@ -18139,6 +18444,13 @@ mod tests {
         model.finger_up(1, &mut out);
         assert!(!model.fx_settings_open, "BACK should close FX settings");
         assert_eq!(model.mode, UiMode::Fx);
+
+        model.set_mode(UiMode::Effects);
+        model.effects_edit = Some(3);
+        model.finger_down(1, back.x + 8, back.y + 8, &mut out);
+        model.finger_up(1, &mut out);
+        assert!(model.effects_edit.is_none(), "BACK should close EFFECTS edit");
+        assert_eq!(model.mode, UiMode::Effects);
     }
 
     #[test]
