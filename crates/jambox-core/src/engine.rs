@@ -2330,6 +2330,51 @@ mod tests {
     }
 
     #[test]
+    fn fm_op_4_and_5_select_e_and_f_not_clamped_to_unit() {
+        let mut e = engine();
+        apply_now(
+            &mut e,
+            Command::SetSynth {
+                param: SynthParam::FmRecipe,
+                value: 0.0,
+            },
+        );
+        apply_now(
+            &mut e,
+            Command::SetSynth {
+                param: SynthParam::FmOp,
+                value: 4.0,
+            },
+        );
+        apply_now(
+            &mut e,
+            Command::SetSynth {
+                param: SynthParam::FmClang,
+                value: 0.91,
+            },
+        );
+        assert_eq!(e.fm.selected(), 4);
+        assert!((e.fm.patch().ops[4].ratio - 0.91).abs() < 0.01);
+        apply_now(
+            &mut e,
+            Command::SetSynth {
+                param: SynthParam::FmOp,
+                value: 5.0,
+            },
+        );
+        apply_now(
+            &mut e,
+            Command::SetSynth {
+                param: SynthParam::FmClang,
+                value: 0.12,
+            },
+        );
+        assert_eq!(e.fm.selected(), 5);
+        assert!((e.fm.patch().ops[5].ratio - 0.12).abs() < 0.01);
+        assert!((e.fm.patch().ops[4].ratio - 0.91).abs() < 0.01);
+    }
+
+    #[test]
     fn fm_sustain_sets_the_selected_op_held_level() {
         let mut e = engine();
         apply_now(

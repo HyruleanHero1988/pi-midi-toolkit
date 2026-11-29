@@ -7784,6 +7784,9 @@ impl NativeModel {
             2 => op.fold = value,
             _ => op.env = value,
         }
+        // Always re-select before the knob so ops E/F (4/5) cannot land on a
+        // stale engine selection if an earlier batch ended on another op.
+        outbox.synth("fm_op", self.fm_selected as f32);
         outbox.synth(Self::FM_PARAM_NAMES[index], value);
         self.status_line = if index == 0 {
             format!("RATIO {}", jambox_core::clang_label(value))
@@ -18303,6 +18306,64 @@ mod tests {
             Request::Synth { param, .. } if param == "fm_clear"
         )));
         assert_eq!(model.fm_matrix[0][1], 0.0);
+    }
+
+    #[test]
+    fn selecting_e_or_f_and_moving_ratio_targets_ops_4_5_and_moves_preview() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        model.switch_mode(UiMode::Fm, &mut out);
+        out.take();
+        for op in [4usize, 5] {
+            let (cx, cy) = model.layout.fm_op_center(op);
+            model.finger_down(1, cx, cy, &mut out);
+            model.finger_up(1, &mut out);
+            assert_eq!(model.fm_selected, op);
+            out.take();
+
+            // Raise OUT so the spare op is a carrier in the WAVE scope.
+            model.set_fm_slider_unit(1, 1.0, &mut out);
+            let before = {
+                let mut cycle = [0.0f32; 256];
+                jambox_core::FmSynth::preview_cycle(model.fm_patch(), &mut cycle);
+                cycle
+            };
+            model.set_fm_slider_unit(0, 0.95, &mut out);
+            let batch = out.take();
+            let mut saw_op = false;
+            let mut saw_clang_after_op = false;
+            for r in &batch {
+                match r {
+                    Request::Synth { param, value, .. } if param == "fm_op" => {
+                        saw_op = (*value - op as f32).abs() < 0.01;
+                    }
+                    Request::Synth { param, value, .. }
+                        if param == "fm_clang" && saw_op && *value > 0.9 =>
+                    {
+                        saw_clang_after_op = true;
+                    }
+                    _ => {}
+                }
+            }
+            assert!(
+                saw_op && saw_clang_after_op,
+                "op {} ratio must send fm_op then fm_clang, got {batch:?}",
+                jambox_core::OP_NAMES[op]
+            );
+            assert!((model.fm_ops[op].ratio - 0.95).abs() < 0.01);
+            let mut after = [0.0f32; 256];
+            jambox_core::FmSynth::preview_cycle(model.fm_patch(), &mut after);
+            let diff: f32 = before
+                .iter()
+                .zip(after.iter())
+                .map(|(a, b)| (a - b).abs())
+                .sum();
+            assert!(
+                diff > 1.0,
+                "op {} ratio must move WAVE preview, diff={diff}",
+                jambox_core::OP_NAMES[op]
+            );
+        }
     }
 
     #[test]
