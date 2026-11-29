@@ -625,8 +625,6 @@ pub struct SeqModel {
     pub baked_fm: Option<bool>,
     /// FM voice for the overdub in REVIEW; applied on KEEP, cleared on DROP.
     staged_voice_fm: Option<bool>,
-    /// Full-screen backbone drum grid overlay (explicit GRID / BACK).
-    backbone_grid_open: bool,
     sequence: Sequence,
     take: Vec<RecEvent>,
     take_gestures: Vec<RecGesture>,
@@ -653,7 +651,6 @@ impl SeqModel {
             baked_tone: None,
             baked_fm: None,
             staged_voice_fm: None,
-            backbone_grid_open: false,
             sequence: Sequence::default(),
             take: Vec::new(),
             take_gestures: Vec::new(),
@@ -847,7 +844,6 @@ impl SeqModel {
         self.take_gestures.clear();
         self.last_gesture_t = -1.0;
         self.take_started = Some(std::time::Instant::now());
-        self.backbone_grid_open = false;
         self.state = SeqState::RecBackbone;
         self.refresh_lines();
         SeqAction::Stop
@@ -911,7 +907,6 @@ impl SeqModel {
             span: self.sequence.cycles.max(1),
             label: "pending".into(),
         });
-        self.backbone_grid_open = false;
         self.state = SeqState::Overdub;
         self.refresh_lines();
         let (events, length_ticks) = self.playback_wire(false);
@@ -983,7 +978,6 @@ impl SeqModel {
             span,
             label: "pending".into(),
         });
-        self.backbone_grid_open = false;
         self.state = SeqState::Review;
         self.refresh_lines();
         let (wire, length_ticks) = self.playback_wire(true);
@@ -1116,7 +1110,6 @@ impl SeqModel {
         self.baked_tone = None;
         self.baked_fm = None;
         self.staged_voice_fm = None;
-        self.backbone_grid_open = false;
         self.state = SeqState::Empty;
         self.refresh_lines();
         SeqAction::Clear
@@ -1190,38 +1183,6 @@ impl SeqModel {
         matches!(self.state, SeqState::Playing | SeqState::Stopped)
     }
 
-    /// User opened the backbone drum-grid overlay.
-    pub fn backbone_grid_screen_open(&self) -> bool {
-        self.backbone_grid_open && self.backbone_grid_allowed()
-    }
-
-    pub fn open_backbone_grid_screen(&mut self) {
-        if !self.backbone_grid_allowed() {
-            self.backbone_grid_open = false;
-            return;
-        }
-        self.backbone_grid_open = true;
-        self.status =
-            "BACKBONE GRID — tap cells · PLAY/STOP · DONE or ← BACK exits".into();
-    }
-
-    pub fn close_backbone_grid_screen(&mut self) {
-        if !self.backbone_grid_open {
-            return;
-        }
-        self.backbone_grid_open = false;
-        self.refresh_lines();
-    }
-
-    pub fn toggle_backbone_grid_screen(&mut self) {
-        if self.backbone_grid_screen_open() {
-            self.close_backbone_grid_screen();
-        } else {
-            self.open_backbone_grid_screen();
-        }
-    }
-
-
     pub fn backbone_grid_row_models(&self) -> &'static [DrumModel] {
         &BACKBONE_GRID_ROWS
     }
@@ -1237,14 +1198,15 @@ impl SeqModel {
     }
 
     /// Toggle one sixteenth cell on the backbone drum grid; re-uploads the clip.
+    /// Caller must be on the SeqGrid page (`UiMode::SeqGrid`).
     pub fn toggle_backbone_grid_cell(
         &mut self,
         step: usize,
         row: usize,
         profile: &midi_core::ControllerProfile,
     ) -> SeqAction {
-        if !self.backbone_grid_screen_open() {
-            self.status = "open GRID first".into();
+        if !self.backbone_grid_allowed() {
+            self.status = "GRID needs a locked backbone".into();
             return SeqAction::None;
         }
         if step >= BACKBONE_GRID_STEPS || row >= BACKBONE_GRID_MAX_ROWS {
@@ -1274,9 +1236,6 @@ impl SeqModel {
     }
 
     fn refresh_lines(&mut self) {
-        if !self.backbone_grid_allowed() {
-            self.backbone_grid_open = false;
-        }
         self.layer_line = self.sequence.layer_line();
         let span = format!(
             "{:.2}s x {} = {:.2}s",
@@ -1635,18 +1594,16 @@ mod tests {
     }
 
     #[test]
-    fn backbone_grid_screen_requires_open() {
+    fn backbone_grid_allowed_when_playing() {
         let seq = seeded_backbone();
         assert_eq!(seq.state, SeqState::Playing);
         assert!(seq.backbone_grid_allowed());
-        assert!(!seq.backbone_grid_screen_open());
     }
 
     #[test]
     fn backbone_grid_toggle_after_stop() {
         let mut seq = seeded_backbone();
         seq.state = SeqState::Stopped;
-        seq.open_backbone_grid_screen();
         let profile = midi_core::ControllerProfile::generic();
         let snare_row = 13;
         assert!(!seq.backbone_grid_cell_on(4, snare_row, &profile));
@@ -1674,7 +1631,6 @@ mod tests {
     fn backbone_grid_toggle_while_playing_relaunches_clip() {
         let mut seq = seeded_backbone();
         assert_eq!(seq.state, SeqState::Playing);
-        seq.open_backbone_grid_screen();
         let profile = midi_core::ControllerProfile::generic();
         let snare_row = 13;
         assert!(matches!(
@@ -1722,7 +1678,6 @@ mod tests {
         assert!(matches!(seq.toggle_record(), SeqAction::Upload { .. }));
         assert_eq!(seq.state, SeqState::Playing);
         assert!(seq.backbone_grid_allowed());
-        assert!(!seq.backbone_grid_screen_open());
         assert_eq!(
             seq.chrome_rec_label(),
             ("REC", 0x9d0006),

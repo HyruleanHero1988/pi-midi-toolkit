@@ -2862,8 +2862,8 @@ impl Layout {
         self.kit_pad_cell(index)
     }
 
-    /// Full-screen backbone editor under top chrome (800×404).
-    pub fn seq_backbone_grid_overlay(&self) -> Rect {
+    /// SeqGrid page content under top chrome (800×404). Own page — not an overlay.
+    pub fn seq_backbone_grid_page(&self) -> Rect {
         Rect {
             x: 0,
             y: HUD_H,
@@ -2872,9 +2872,9 @@ impl Layout {
         }
     }
 
-    /// Large DONE tap target on the overlay header.
+    /// Large DONE tap target on the SeqGrid header (returns to SEQ).
     pub fn seq_backbone_grid_exit(&self) -> Rect {
-        let o = self.seq_backbone_grid_overlay();
+        let o = self.seq_backbone_grid_page();
         Rect {
             x: o.w - 132,
             y: o.y + 6,
@@ -2883,9 +2883,9 @@ impl Layout {
         }
     }
 
-    /// PLAY / STOP on the grid overlay header (left of DONE).
+    /// PLAY / STOP on the SeqGrid header (left of DONE).
     pub fn seq_backbone_grid_transport(&self) -> Rect {
-        let o = self.seq_backbone_grid_overlay();
+        let o = self.seq_backbone_grid_page();
         Rect {
             x: o.w - 268,
             y: o.y + 6,
@@ -2895,7 +2895,7 @@ impl Layout {
     }
 
     pub fn seq_backbone_grid(&self) -> Rect {
-        let o = self.seq_backbone_grid_overlay();
+        let o = self.seq_backbone_grid_page();
         const HEADER: i32 = 40;
         Rect {
             x: 6,
@@ -3206,7 +3206,8 @@ impl Layout {
             UiMode::Synth => self.hit_synth(px, py),
             UiMode::Fm => self.hit_fm(px, py),
             UiMode::Drums => self.hit_drums(px, py),
-            UiMode::Seq => self.hit_seq(px, py, false, false),
+            UiMode::Seq => self.hit_seq(px, py, false),
+            UiMode::SeqGrid => self.hit_seq_grid(px, py),
             UiMode::Presets => self.hit_presets(px, py),
             UiMode::Songs => self.hit_songs(px, py),
             UiMode::Settings => self.hit_settings(px, py),
@@ -4827,13 +4828,8 @@ impl Layout {
         Hit::None
     }
 
-    pub fn hit_seq(
-        &self,
-        px: i32,
-        py: i32,
-        grid_screen: bool,
-        grid_offer: bool,
-    ) -> Hit {
+    /// SEQ page hits only. GRID is a link into [`UiMode::SeqGrid`] — never an overlay.
+    pub fn hit_seq(&self, px: i32, py: i32, grid_offer: bool) -> Hit {
         if self.seq_rec.contains(px, py) {
             return Hit::SeqRec;
         }
@@ -4848,21 +4844,6 @@ impl Layout {
         }
         if self.seq_undo.contains(px, py) {
             return Hit::SeqUndo;
-        }
-        if grid_screen {
-            if self.seq_backbone_grid_exit().contains(px, py) {
-                return Hit::SeqBackboneGridMode;
-            }
-            if self.seq_backbone_grid_transport().contains(px, py) {
-                return Hit::SeqPlay;
-            }
-            if let Some((step, row)) = self.hit_seq_backbone_grid(px, py) {
-                return Hit::SeqBackboneGrid { step, model: row };
-            }
-            if self.seq_grid_mode.contains(px, py) {
-                return Hit::SeqBackboneGridMode;
-            }
-            return Hit::None;
         }
         if self.seq_len_double.contains(px, py) {
             return Hit::SeqLenDouble;
@@ -4902,6 +4883,20 @@ impl Layout {
         }
         if let Some(seg) = self.hit_seq_rec_source(px, py) {
             return Hit::SeqRecSource(seg);
+        }
+        Hit::None
+    }
+
+    /// SeqGrid page hits — only this page’s controls (no SEQ chrome underneath).
+    pub fn hit_seq_grid(&self, px: i32, py: i32) -> Hit {
+        if self.seq_backbone_grid_exit().contains(px, py) {
+            return Hit::SeqBackboneGridMode;
+        }
+        if self.seq_backbone_grid_transport().contains(px, py) {
+            return Hit::SeqPlay;
+        }
+        if let Some((step, row)) = self.hit_seq_backbone_grid(px, py) {
+            return Hit::SeqBackboneGrid { step, model: row };
         }
         Hit::None
     }
@@ -6094,6 +6089,60 @@ mod tests {
         assert!(
             a1.x >= last_bus.x + last_bus.w,
             "pad grid must sit right of the MIC bus fader"
+        );
+    }
+
+    #[test]
+    fn seq_grid_page_hits_only_grid_controls() {
+        let layout = Layout::new();
+        let play = layout.seq_play;
+        assert_eq!(
+            layout.hit_seq(play.x + play.w / 2, play.y + play.h / 2, true),
+            Hit::SeqPlay,
+            "SEQ page PLAY still works on the SEQ page"
+        );
+
+        // Beat-4 columns geometrically overlap SEQ PLAY on the SEQ page layout,
+        // but SeqGrid is its own page — hit_seq_grid never sees SEQ chrome.
+        let beat4 = 12usize;
+        for row in 0..4usize {
+            let c = layout.seq_backbone_grid_cell(beat4, row);
+            let x = c.x + c.w / 2;
+            let y = c.y + c.h / 2;
+            assert!(
+                play.contains(x, y),
+                "precondition: row {row} beat-4 center overlaps SEQ PLAY rect"
+            );
+            assert_eq!(
+                layout.hit(UiMode::SeqGrid, x, y),
+                Hit::SeqBackboneGrid {
+                    step: beat4,
+                    model: row
+                },
+                "SeqGrid page must place the cell, never SeqPlay (row {row})"
+            );
+        }
+
+        let snare_row = 13usize;
+        let cell = layout.seq_backbone_grid_cell(beat4, snare_row);
+        assert_eq!(
+            layout.hit(
+                UiMode::SeqGrid,
+                cell.x + cell.w / 2,
+                cell.y + cell.h / 2
+            ),
+            Hit::SeqBackboneGrid {
+                step: beat4,
+                model: snare_row
+            },
+            "snare @ beat 4 on SeqGrid toggles the cell"
+        );
+
+        // SEQ PLAY center is not the SeqGrid transport button.
+        assert_ne!(
+            layout.hit(UiMode::SeqGrid, play.x + play.w / 2, play.y + play.h / 2),
+            Hit::SeqPlay,
+            "SEQ page PLAY rect must not start/stop from SeqGrid"
         );
     }
 }
