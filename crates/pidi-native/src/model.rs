@@ -8027,6 +8027,37 @@ impl NativeModel {
         self.repeat_capture_due[index] = Some(origin + Duration::from_secs_f64(next.max(0.0)));
     }
 
+    /// Stamp a note-repeat pad-down onto the same capture grid later hits use.
+    ///
+    /// Free-timing `push_note` for the first hit + grid-locked follow-ups made
+    /// `trim_loop_take` shift an off-grid onset to t=0 and warp 1/4·1/2 spacing
+    /// (SEQ playback then sounded like the wrong BPM).
+    fn record_repeat_note_on_at(&mut self, note: u8, velocity: u8, at: Instant) {
+        let Some(interval) = self
+            .drum_repeat_for_note(note)
+            .interval_secs(self.record_bpm())
+            .filter(|i| *i > 0.0)
+        else {
+            self.seq.push_note(true, DRUM_CHANNEL, note, velocity);
+            self.push_pad_rec(true, DRUM_CHANNEL, note, velocity);
+            return;
+        };
+        if let Some(origin) = self.recording_origin() {
+            let t = at.saturating_duration_since(origin).as_secs_f64();
+            let snapped = (t / interval).floor() * interval;
+            if self.seq.is_recording() {
+                self.seq
+                    .push_note_at(true, DRUM_CHANNEL, note, velocity, snapped.max(0.0));
+            }
+            if self.pads_recording.is_some() {
+                self.push_pad_rec_at(true, DRUM_CHANNEL, note, velocity, snapped.max(0.0));
+            }
+        } else {
+            self.seq.push_note(true, DRUM_CHANNEL, note, velocity);
+            self.push_pad_rec(true, DRUM_CHANNEL, note, velocity);
+        }
+    }
+
     fn hold_repeat_voice(&mut self, note: u8, now: Instant) {
         let index = drum_model_for_note(note).index();
         self.repeat_held[index] = self.repeat_held[index].saturating_add(1);
@@ -8119,9 +8150,9 @@ impl NativeModel {
             110,
             repeat.as_wire(),
         );
-        self.seq.push_note(true, DRUM_CHANNEL, note, 110);
-        self.push_pad_rec(true, DRUM_CHANNEL, note, 110);
-        self.hold_repeat_voice(note, Instant::now());
+        let now = Instant::now();
+        self.record_repeat_note_on_at(note, 110, now);
+        self.hold_repeat_voice(note, now);
         if self.drum_repeat_lock {
             self.repeat_latched[index] = true;
         }
@@ -8166,15 +8197,15 @@ impl NativeModel {
                 self.push_log(format!("midi lock off n{note}"));
                 return true;
             }
+            let now = Instant::now();
             if self.drum_repeat_lock {
                 self.repeat_latched[index] = true;
-                self.arm_repeat_voice(note, Instant::now());
+                self.arm_repeat_voice(note, now);
             } else {
-                self.hold_repeat_voice(note, Instant::now());
+                self.hold_repeat_voice(note, now);
             }
             if self.mode != UiMode::Arp {
-                self.seq.push_note(true, DRUM_CHANNEL, note, 110);
-                self.push_pad_rec(true, DRUM_CHANNEL, note, 110);
+                self.record_repeat_note_on_at(note, 110, now);
             }
             self.push_log(format!("midi repeat on n{note}"));
             true
@@ -15038,6 +15069,117 @@ mod tests {
                 );
             }
             _ => panic!("expected seq upload after repeat take"),
+        }
+    }
+
+    #[test]
+    fn note_repeat_off_grid_press_snaps_to_capture_grid() {
+        let mut model = NativeModel::new();
+        model.bpm = 120.0;
+        model.seq.bpm = 120.0;
+        model.drum_repeat[jambox_core::DrumModel::Kick.index()] = RepeatDivisionChoice::Quarter;
+        assert!(matches!(
+            model.seq.toggle_record(),
+            crate::seq::SeqAction::Stop
+        ));
+        let origin = model.seq.rec_origin().expect("take clock");
+        // Press 200ms into the take — free-timing would stamp 0.2 and warp
+        // later 1/4 hits after trim; snap must floor onto the quarter grid.
+        model.record_repeat_note_on_at(36, 110, origin + Duration::from_millis(200));
+        let times = model.seq.recorded_on_times();
+        assert_eq!(times, vec![0.0], "got {times:?}");
+        model.hold_repeat_voice(36, origin + Duration::from_millis(200));
+        model.capture_held_repeats_at(origin + Duration::from_millis(500));
+        model.capture_held_repeats_at(origin + Duration::from_millis(1000));
+        model.capture_held_repeats_at(origin + Duration::from_millis(1500));
+        let times = model.seq.recorded_on_times();
+        assert!(
+            times.len() >= 4,
+            "expected initial + three 1/4 hits, got {times:?}"
+        );
+        for (i, t) in times.iter().enumerate() {
+            assert!(
+                (*t - i as f64 * 0.5).abs() < 1e-6,
+                "1/4 hits must stay on the take grid, got {times:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn quarter_and_half_note_repeat_backbone_stays_on_bpm() {
+        let mut model = NativeModel::new();
+        model.set_mode(UiMode::Drums);
+        model.bpm = 120.0;
+        model.seq.bpm = 120.0;
+        model.drum_repeat[jambox_core::DrumModel::Kick.index()] = RepeatDivisionChoice::Quarter;
+        model.drum_repeat[jambox_core::DrumModel::Snare.index()] = RepeatDivisionChoice::Half;
+        assert!(matches!(
+            model.seq.toggle_record(),
+            crate::seq::SeqAction::Stop
+        ));
+        let origin = model.seq.rec_origin().expect("take clock");
+        // Off-grid first presses (the live repro shape).
+        model.record_repeat_note_on_at(36, 110, origin + Duration::from_millis(180));
+        model.hold_repeat_voice(36, origin + Duration::from_millis(180));
+        model.record_repeat_note_on_at(38, 110, origin + Duration::from_millis(220));
+        model.hold_repeat_voice(38, origin + Duration::from_millis(220));
+        for ms in [500u64, 1000, 1500, 2000] {
+            model.capture_held_repeats_at(origin + Duration::from_millis(ms));
+        }
+        match model.seq.toggle_record() {
+            crate::seq::SeqAction::Upload {
+                events,
+                length_ticks,
+                ..
+            } => {
+                // One bar at 120 BPM = 4 beats * PPQ.
+                assert_eq!(
+                    length_ticks % (crate::phrases::PPQ * 4),
+                    0,
+                    "backbone length must be whole bars at SEQ bpm, ticks={length_ticks}"
+                );
+                assert!(
+                    length_ticks >= crate::phrases::PPQ * 4,
+                    "expected at least one bar, ticks={length_ticks}"
+                );
+                let kick_ticks: Vec<u32> = events
+                    .iter()
+                    .filter(|e| e.on && e.note == 36)
+                    .map(|e| e.tick)
+                    .collect();
+                let snare_ticks: Vec<u32> = events
+                    .iter()
+                    .filter(|e| e.on && e.note == 38)
+                    .map(|e| e.tick)
+                    .collect();
+                assert!(
+                    kick_ticks.len() >= 2,
+                    "1/4 kick should survive collapse, got {kick_ticks:?} events={events:?}"
+                );
+                assert!(
+                    snare_ticks.len() >= 1,
+                    "1/2 snare should survive collapse, got {snare_ticks:?}"
+                );
+                let quarter = crate::phrases::PPQ;
+                for w in kick_ticks.windows(2) {
+                    assert_eq!(
+                        w[1] - w[0],
+                        quarter,
+                        "kick 1/4 spacing broken: {kick_ticks:?}"
+                    );
+                }
+                if snare_ticks.len() >= 2 {
+                    let half = crate::phrases::PPQ * 2;
+                    for w in snare_ticks.windows(2) {
+                        assert_eq!(
+                            w[1] - w[0],
+                            half,
+                            "snare 1/2 spacing broken: {snare_ticks:?}"
+                        );
+                    }
+                }
+            }
+            other => panic!("expected upload after 1/4+1/2 take, got {other:?}"),
         }
     }
 
