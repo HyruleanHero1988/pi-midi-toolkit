@@ -2568,6 +2568,29 @@ impl Layout {
         best
     }
 
+    /// Stroke radius of a feedback ring — must match `stroke_disc` in `draw_fm_graph`.
+    pub fn fm_feedback_ring_radius(&self, amount: f32) -> f32 {
+        let r = Self::FM_OP_RADIUS as f32;
+        (r + 6.0 + amount.clamp(0.0, 1.0) * 10.0).min(self.fm_op_extent())
+    }
+
+    /// True when a touch lands on (or near) the feedback halo around `op`.
+    ///
+    /// The ring sits just outside the disc, inside the fat `fm_op_hit` pad — so
+    /// without this check, taps on the ring become `FmOp` and never erase.
+    pub fn fm_on_feedback_ring(&self, px: i32, py: i32, op: usize, amount: f32) -> bool {
+        if amount < 0.04 {
+            return false;
+        }
+        const BAND: f32 = 14.0;
+        let (cx, cy) = self.fm_op_center(op);
+        let ring = self.fm_feedback_ring_radius(amount);
+        let dist = ((px - cx) as f32).hypot((py - cy) as f32);
+        // Keep the solid disc body for select/draw; only the outer halo deletes.
+        let inner = (Self::FM_OP_RADIUS as f32) + 2.0;
+        dist >= inner && (dist - ring).abs() <= BAND
+    }
+
     pub const FM_SCOPE_W: i32 = 96;
     /// Slider column: starts after the scope with an 12px gutter, ends 12px
     /// short of the screen edge.
@@ -3654,12 +3677,18 @@ impl Layout {
                 }
                 let d2 = if src == dst {
                     let (cx, cy) = self.fm_op_center(src);
-                    let ring = (r + 6.0 + amount * 10.0).min(self.fm_op_extent());
+                    let ring = self.fm_feedback_ring_radius(amount);
                     let dx = px as f32 - cx as f32;
                     let dy = py as f32 - cy as f32;
                     let dist = dx.hypot(dy);
-                    let gap = (dist - ring).abs();
-                    gap * gap
+                    // Prefer the outer halo — ignore taps on the solid disc body.
+                    let inner = r + 2.0;
+                    if dist < inner {
+                        f32::MAX
+                    } else {
+                        let gap = (dist - ring).abs();
+                        gap * gap
+                    }
                 } else {
                     let (x0, y0) = self.fm_op_center(src);
                     let (x1, y1) = self.fm_op_center(dst);
