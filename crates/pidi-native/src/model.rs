@@ -7474,7 +7474,12 @@ impl NativeModel {
     }
 
     fn push_fm_params(&self, outbox: &mut Outbox) {
-        outbox.synth("fm_recipe", self.fm_recipe as f32);
+        // Named user patches must not re-apply `fm_recipe`: that resets the
+        // engine to the *previous* recipe (including per-op sustain) before the
+        // overlay runs. Recipes still start from their baked graph.
+        if !self.fm_user_live {
+            outbox.synth("fm_recipe", self.fm_recipe as f32);
+        }
         outbox.synth("fm_clear", 1.0);
         for src in 0..jambox_core::FM_OP_COUNT {
             for dst in 0..jambox_core::FM_OP_COUNT {
@@ -7491,6 +7496,9 @@ impl NativeModel {
             outbox.synth("fm_tail", op.audio);
             outbox.synth("fm_bright", op.fold);
             outbox.synth("fm_hit", op.env);
+            // Sustain used to be recipe-only on the wire; without this, the first
+            // select of a user patch kept the prior recipe's held levels.
+            outbox.synth("fm_sustain", op.sustain);
         }
         outbox.synth("fm_op", self.fm_selected as f32);
         outbox.synth("fm_width", self.fm_width);
@@ -18267,6 +18275,87 @@ mod tests {
         model.finger_up(1, &mut out);
         assert!(model.fm_patches.is_empty());
         assert!(model.status_line.contains("select a saved patch"));
+    }
+
+    #[test]
+    fn first_select_of_user_fm_patch_pushes_saved_sustain_not_prior_recipe() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        model.switch_mode(UiMode::Fm, &mut out);
+        out.take();
+
+        // Carrier/mod sustains no stock recipe uses, so a missed push is obvious.
+        const MOD_SUS: f32 = 0.13;
+        const CAR_SUS: f32 = 0.29;
+        let mut ops = [[0.15_f32, 0.0, 0.0, 0.3, 0.0]; 6];
+        ops[0] = [0.52, 0.0, 0.06, 0.10, MOD_SUS];
+        ops[3] = [0.12, 1.0, 0.0, 0.50, CAR_SUS];
+        let mut matrix = [[0.0; 6]; 6];
+        matrix[0][3] = 0.70;
+        model.fm_patches.push(session::FmNamedPatch {
+            name: "SUSTEST".into(),
+            patch: session::FmUserPatch::from_six(ops, matrix),
+        });
+
+        // Sit on E.PIANO first so the live engine recipe ≠ the saved sustains.
+        let open = model.layout.fm_patch_button();
+        model.finger_down(1, open.x + 4, open.y + 4, &mut out);
+        model.finger_up(1, &mut out);
+        let grid = model.layout.fm_patch_grid(jambox_core::FM_RECIPE_COUNT + 1);
+        let epiano = grid.cell_rect(1, 0);
+        model.finger_down(2, epiano.x + 4, epiano.y + 4, &mut out);
+        model.finger_up(2, &mut out);
+        out.take();
+        assert_eq!(model.fm_recipe, 1);
+        let prior_car = model.fm_ops[3].sustain;
+        assert!(
+            (prior_car - CAR_SUS).abs() > 0.2,
+            "precondition: prior recipe sustain {prior_car} must differ from saved {CAR_SUS}"
+        );
+
+        // First select of the user patch — previously kept the prior recipe's sustain.
+        let user = grid.cell_rect(jambox_core::FM_RECIPE_COUNT, 0);
+        model.finger_down(3, user.x + 4, user.y + 4, &mut out);
+        model.finger_up(3, &mut out);
+        assert!(model.fm_user_live);
+        assert!((model.fm_ops[3].sustain - CAR_SUS).abs() < 0.01);
+        assert!((model.fm_ops[0].sustain - MOD_SUS).abs() < 0.01);
+
+        let batch = out.take();
+        assert!(
+            !batch.iter().any(|r| matches!(
+                r,
+                Request::Synth { param, .. } if param == "fm_recipe"
+            )),
+            "user patch must not reset via fm_recipe on first select: {batch:?}"
+        );
+        let mut sustains = Vec::new();
+        let mut cur_op: Option<usize> = None;
+        for r in &batch {
+            match r {
+                Request::Synth { param, value, .. } if param == "fm_op" => {
+                    cur_op = Some(value.round() as usize);
+                }
+                Request::Synth { param, value, .. } if param == "fm_sustain" => {
+                    if let Some(op) = cur_op {
+                        sustains.push((op, *value));
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert!(
+            sustains
+                .iter()
+                .any(|(op, v)| *op == 3 && (*v - CAR_SUS).abs() < 0.01),
+            "expected op D sustain {CAR_SUS}, got {sustains:?}"
+        );
+        assert!(
+            sustains
+                .iter()
+                .any(|(op, v)| *op == 0 && (*v - MOD_SUS).abs() < 0.01),
+            "expected op A sustain {MOD_SUS}, got {sustains:?}"
+        );
     }
 
     #[test]

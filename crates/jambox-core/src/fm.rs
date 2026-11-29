@@ -547,6 +547,10 @@ impl FmSynth {
         self.patch.ops[self.selected].env = unit.clamp(0.0, 1.0);
     }
 
+    pub fn set_op_sustain(&mut self, unit: f32) {
+        self.patch.ops[self.selected].sustain = unit.clamp(0.0, 1.0);
+    }
+
     /// MIDI knobs: bright=fold, clang=ratio, hit=env, tail=audio of the selected op.
     pub fn set_bright(&mut self, unit: f32) {
         self.set_op_fold(unit);

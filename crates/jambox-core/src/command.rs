@@ -108,6 +108,8 @@ pub enum SynthParam {
     FmHit,
     /// Selected-op audio mix (how much you hear it).
     FmTail,
+    /// Selected-op sustain level (held level while the key is down).
+    FmSustain,
     /// FM stereo width 0..1 (key-tracked pan). 0 = dual mono.
     FmWidth,
     /// ≥0.5 enables last-note-wins mono + legato for live FM keys.
