@@ -2011,6 +2011,7 @@ impl JamboxEngine {
             SynthParam::FmClang => self.fm.set_clang(unit),
             SynthParam::FmHit => self.fm.set_hit(unit),
             SynthParam::FmTail => self.fm.set_tail(unit),
+            SynthParam::FmSustain => self.fm.set_op_sustain(unit),
             SynthParam::FmWidth => self.fm.set_width(unit),
             SynthParam::FmMono => self.fm.set_mono(unit >= 0.5),
             SynthParam::FmGlide => self.fm.set_glide(unit),
@@ -2326,6 +2327,37 @@ mod tests {
         );
         assert!((e.fm.patch().matrix[0][3] - 0.8).abs() < 0.02);
         assert_eq!(e.fm.selected(), 1);
+    }
+
+    #[test]
+    fn fm_sustain_sets_the_selected_op_held_level() {
+        let mut e = engine();
+        apply_now(
+            &mut e,
+            Command::SetSynth {
+                param: SynthParam::FmRecipe,
+                value: 0.0,
+            },
+        );
+        let bell_sus = e.fm.patch().ops[3].sustain;
+        apply_now(
+            &mut e,
+            Command::SetSynth {
+                param: SynthParam::FmOp,
+                value: 3.0,
+            },
+        );
+        apply_now(
+            &mut e,
+            Command::SetSynth {
+                param: SynthParam::FmSustain,
+                value: 0.91,
+            },
+        );
+        assert!(
+            (e.fm.patch().ops[3].sustain - 0.91).abs() < 0.01,
+            "fm_sustain must override recipe sustain ({bell_sus})"
+        );
     }
 
     #[test]
