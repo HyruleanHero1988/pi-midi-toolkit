@@ -180,6 +180,10 @@ pub enum Hit {
     /// Open the patch list.
     FmPatches,
     FmPatchDone,
+    /// Delete the selected saved FM patch (user slots only).
+    FmPatchDelete,
+    /// Empty area of the FM operator graph (tap a drawn wire to erase it).
+    FmGraphBg,
     FmNameOk,
     FmNameCancel,
     FmNameKey(u8),
@@ -2388,10 +2392,26 @@ impl Layout {
     }
 
     pub fn fm_patch_done(&self) -> Rect {
+        let gap = 12;
+        let total = self.content.w - 32;
+        let del_w = 140;
         Rect {
             x: 16,
             y: self.content.y + self.content.h - 56,
-            w: self.content.w - 32,
+            w: total - del_w - gap,
+            h: 48,
+        }
+    }
+
+    /// Red destructive control — same role as song/preset DEL.
+    pub fn fm_patch_delete(&self) -> Rect {
+        let gap = 12;
+        let total = self.content.w - 32;
+        let del_w = 140;
+        Rect {
+            x: 16 + (total - del_w - gap) + gap,
+            y: self.content.y + self.content.h - 56,
+            w: del_w,
             h: 48,
         }
     }
@@ -3555,6 +3575,9 @@ impl Layout {
         if let Some(index) = self.fm_op_hit(px, py) {
             return Hit::FmOp(index);
         }
+        if self.fm_graph().contains(px, py) {
+            return Hit::FmGraphBg;
+        }
         for index in 0..Self::FM_SLIDER_COUNT {
             if self.fm_slider(index).contains(px, py) {
                 return Hit::FmSlider(index);
@@ -3573,12 +3596,86 @@ impl Layout {
         if self.fm_patch_done().contains(px, py) {
             return Hit::FmPatchDone;
         }
+        if self.fm_patch_delete().contains(px, py) {
+            return Hit::FmPatchDelete;
+        }
         let grid = self.fm_patch_grid(item_count);
         if grid.viewport.contains(px, py) {
             return Hit::ScrollArea(crate::scroll::ScrollKind::FmPatches);
         }
         let _ = scroll_y;
         Hit::None
+    }
+
+    /// Nearest drawn FM connection under a touch, if any.
+    ///
+    /// Connections are the operator→operator modulation wires on the FM graph
+    /// (same matrix `CLEAR` wipes). Feedback rings use distance from the op
+    /// center; directed links sample the same quadratic used when stroking.
+    pub fn fm_link_hit(
+        &self,
+        px: i32,
+        py: i32,
+        matrix: &[[f32; jambox_core::FM_OP_COUNT]; jambox_core::FM_OP_COUNT],
+    ) -> Option<(usize, usize)> {
+        const THRESH: f32 = 18.0;
+        let r = Self::FM_OP_RADIUS as f32;
+        let mut best: Option<(usize, usize)> = None;
+        let mut best_d = THRESH * THRESH;
+        for src in 0..jambox_core::FM_OP_COUNT {
+            for dst in 0..jambox_core::FM_OP_COUNT {
+                let amount = matrix[src][dst];
+                if amount < 0.04 {
+                    continue;
+                }
+                let d2 = if src == dst {
+                    let (cx, cy) = self.fm_op_center(src);
+                    let ring = (r + 6.0 + amount * 10.0).min(self.fm_op_extent());
+                    let dx = px as f32 - cx as f32;
+                    let dy = py as f32 - cy as f32;
+                    let dist = dx.hypot(dy);
+                    let gap = (dist - ring).abs();
+                    gap * gap
+                } else {
+                    let (x0, y0) = self.fm_op_center(src);
+                    let (x1, y1) = self.fm_op_center(dst);
+                    Self::fm_link_min_dist2(
+                        px as f32, py as f32, x0 as f32, y0 as f32, x1 as f32, y1 as f32, r,
+                    )
+                };
+                if d2 < best_d {
+                    best_d = d2;
+                    best = Some((src, dst));
+                }
+            }
+        }
+        best
+    }
+
+    fn fm_link_min_dist2(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32, radius: f32) -> f32 {
+        let dx = x1 - x0;
+        let dy = y1 - y0;
+        let len = dx.hypot(dy).max(1.0);
+        let ux = dx / len;
+        let uy = dy / len;
+        let sx = x0 + ux * (radius + 2.0);
+        let sy = y0 + uy * (radius + 2.0);
+        let ex = x1 - ux * (radius + 4.0);
+        let ey = y1 - uy * (radius + 4.0);
+        let mx = (sx + ex) * 0.5 - uy * 28.0;
+        let my = (sy + ey) * 0.5 + ux * 28.0;
+        let steps = ((len * 0.7) as i32).clamp(12, 48);
+        let mut best = f32::MAX;
+        for i in 0..=steps {
+            let t = i as f32 / steps as f32;
+            let u = 1.0 - t;
+            let x = u * u * sx + 2.0 * u * t * mx + t * t * ex;
+            let y = u * u * sy + 2.0 * u * t * my + t * t * ey;
+            let ddx = px - x;
+            let ddy = py - y;
+            best = best.min(ddx * ddx + ddy * ddy);
+        }
+        best
     }
 
     pub fn hit_fm_name(&self, px: i32, py: i32) -> Hit {
