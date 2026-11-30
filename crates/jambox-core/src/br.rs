@@ -207,10 +207,81 @@ impl BrPatch {
 
 pub const BR_PARAM_COUNT: usize = 22;
 
-/// On-screen slider index for UI page `page` (0..3) and column `col` (0..7).
+/// Engine param index for a BR UI page row. FX page order ≠ linear param IDs.
+pub fn br_ui_param_index(page: usize, slider: usize) -> Option<usize> {
+    let page = page % 3;
+    let slider = slider % BR_SLIDERS_PER_PAGE;
+    let label = BR_SLIDER_LABELS[page].get(slider).copied().unwrap_or("");
+    if label.is_empty() {
+        return None;
+    }
+    if page < 2 {
+        return Some(page * BR_SLIDERS_PER_PAGE + slider);
+    }
+    // FX page: labels are DRIVE..BRILL but wire IDs 17..21 then 16.
+    Some(match slider {
+        0 => 17, // DRIVE
+        1 => 18, // CHORUS
+        2 => 19, // GLUE
+        3 => 20, // VERB
+        4 => 21, // DAMP
+        5 => 16, // BRILL
+        _ => return None,
+    })
+}
+
+/// Legacy linear mapping — tests only; UI must use [`br_ui_param_index`].
 pub fn br_slider_index(page: usize, col: usize) -> usize {
     let base = (page % 3) * BR_SLIDERS_PER_PAGE;
     base + (col % BR_SLIDERS_PER_PAGE)
+}
+
+/// Continuous unison: voice `u` mix gain from the UNISON slider (1..4 cap).
+pub fn unison_voice_mix(voice_index: usize, unison: f32) -> f32 {
+    if voice_index >= BR_UNISON_MAX {
+        return 0.0;
+    }
+    let unison = unison.clamp(0.0, 1.0);
+    let target = 1.0 + unison * (BR_UNISON_MAX as f32 - 1.0);
+    let t = target - voice_index as f32;
+    if t <= 0.0 {
+        0.0
+    } else if t >= 1.0 {
+        1.0
+    } else {
+        t * t * (3.0 - 2.0 * t)
+    }
+}
+
+/// Output fade-in after an unavoidable voice steal (~8 ms at 48 kHz).
+pub const BR_STEAL_FADE_SEC: f32 = 0.008;
+
+/// Chorus delay line (matches insert FX ensemble sizing).
+const BR_CHORUS_BUF_SEC: f32 = 0.050;
+const BR_CHORUS_BASE_SEC: f32 = 0.022;
+const BR_CHORUS_VOICE_OFFSET_SEC: f32 = 0.004;
+/// Shallow LFO travel at full CHORUS — Juno-class, not flange-depth.
+const BR_CHORUS_DEPTH_SEC: f32 = 0.0010;
+const BR_CHORUS_VOICES: usize = 3;
+const BR_CHORUS_ENSEMBLE_GAIN: f32 = 0.62;
+const BR_CHORUS_RATE_HZ_MIN: f32 = 0.12;
+const BR_CHORUS_RATE_HZ_SPAN: f32 = 0.38;
+
+/// Octave stack layer gain: `oct` 1 = +12 st, 2 = +24 st; no sub-0.33 dead zone.
+pub fn stack_octave_gain(stack: f32, octave: usize) -> f32 {
+    let stack = stack.clamp(0.0, 1.0);
+    if octave == 0 || octave > 2 {
+        return 0.0;
+    }
+    let (lo, hi) = if octave == 1 { (0.0, 0.5) } else { (0.5, 1.0) };
+    if stack <= lo {
+        return 0.0;
+    }
+    if stack >= hi {
+        return 1.0;
+    }
+    let t = (stack - lo) / (hi - lo);
+    t * t * (3.0 - 2.0 * t)
 }
 
 /// Pack knob index + unit for the wire (`BrParam`).
@@ -259,6 +330,8 @@ struct BrVoice {
     lp_state: [f32; 2],
     hp_state: f32,
     pedal: bool,
+    /// Ramps 0→1 after steal to avoid a click when pitch/envelope restart.
+    steal_fade: f32,
 }
 
 impl BrVoice {
@@ -285,8 +358,42 @@ impl BrVoice {
             lp_state: [0.0, 0.0],
             hp_state: 0.0,
             pedal: false,
+            steal_fade: 1.0,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BrVoicePick {
+    Free,
+    StealReleasing,
+    StealHeld,
+}
+
+/// Choose a voice slot: inactive first, else oldest release tail, else oldest held note.
+fn br_pick_voice_slot(voices: &[BrVoice]) -> (usize, BrVoicePick) {
+    if let Some(i) = voices.iter().position(|v| !v.active) {
+        return (i, BrVoicePick::Free);
+    }
+    let mut rel: Option<(usize, f32)> = None;
+    for (i, v) in voices.iter().enumerate() {
+        if !v.releasing {
+            continue;
+        }
+        if rel.map_or(true, |(_, age)| v.release_age >= age) {
+            rel = Some((i, v.release_age));
+        }
+    }
+    if let Some((i, _)) = rel {
+        return (i, BrVoicePick::StealReleasing);
+    }
+    let mut held: Option<(usize, f32)> = None;
+    for (i, v) in voices.iter().enumerate() {
+        if held.map_or(true, |(_, age)| v.age >= age) {
+            held = Some((i, v.age));
+        }
+    }
+    (held.map(|(i, _)| i).unwrap_or(0), BrVoicePick::StealHeld)
 }
 
 struct BrMasterFx {
@@ -302,12 +409,14 @@ struct BrMasterFx {
     #[allow(dead_code)]
     drive_dc: f32,
     limit_env: f32,
+    pre_limit_peak: f32,
+    out_peak: f32,
 }
 
 impl BrMasterFx {
     fn new(sample_rate: f32) -> Self {
         let sr = sample_rate.max(8_000.0);
-        let clen = (sr * 0.05) as usize + 64;
+        let clen = (sr * BR_CHORUS_BUF_SEC) as usize + 64;
         let rlen = (sr * 1.8) as usize + 128;
         Self {
             sample_rate: sr,
@@ -321,7 +430,13 @@ impl BrMasterFx {
             drive_env: 0.01,
             drive_dc: 0.0,
             limit_env: 0.0,
+            pre_limit_peak: 0.0,
+            out_peak: 0.0,
         }
+    }
+
+    fn meter_peaks(&self) -> (f32, f32) {
+        (self.pre_limit_peak, self.out_peak)
     }
 
     fn process_stereo(&mut self, l: &mut [f32], r: &mut [f32], patch: &BrPatch) {
@@ -334,7 +449,8 @@ impl BrMasterFx {
         let damp = patch.reverb_damp;
 
         let pre_drive = 1.0 + drive.powf(1.1) * 18.0;
-        let chorus_rate = 0.15 + chorus_amt * 0.35;
+        self.pre_limit_peak = 0.0;
+        self.out_peak = 0.0;
         let comp_thr = 0.18 + (1.0 - comp) * 0.55;
         let comp_ratio = 1.0 + comp * 5.0;
         let rev_size = 0.25 + rev_mix * 0.7;
@@ -358,22 +474,47 @@ impl BrMasterFx {
             let clipped = soft_saturate(hot, drive);
             let restored = clipped / norm.max(0.5);
 
-            // Chorus (mono-in, stereo-out widener)
+            // Chorus: BBD ensemble (no feedback comb), stereo via staggered taps.
             let mut wet_l = restored;
             let mut wet_r = restored;
-            if chorus_amt > 0.01 {
-                self.chorus_phase += chorus_rate * dt * std::f32::consts::TAU;
-                if self.chorus_phase > std::f32::consts::TAU {
-                    self.chorus_phase -= std::f32::consts::TAU;
+            if chorus_amt > 0.001 {
+                let mix = br_chorus_wet_mix(chorus_amt);
+                let dry = 1.0 - mix;
+                let rate_hz =
+                    BR_CHORUS_RATE_HZ_MIN + chorus_amt * BR_CHORUS_RATE_HZ_SPAN;
+                self.chorus_phase += rate_hz * dt;
+                if self.chorus_phase >= 1.0 {
+                    self.chorus_phase -= 1.0;
                 }
-                let mod_ms = 0.003 + chorus_amt * 0.012;
-                let delay_samp = mod_ms * sr * (1.0 + self.chorus_phase.sin() * 0.5);
-                let read = read_delay(&self.chorus_buf, self.chorus_pos, delay_samp);
-                self.chorus_buf[self.chorus_pos] =
-                    restored * 0.7 + read * 0.25;
+                let center0 = BR_CHORUS_BASE_SEC * sr;
+                let voice_step = BR_CHORUS_VOICE_OFFSET_SEC * sr;
+                let travel = BR_CHORUS_DEPTH_SEC * sr * chorus_amt;
+                let two_pi = std::f32::consts::TAU;
+                let mut ens_l = 0.0f32;
+                let mut ens_r = 0.0f32;
+                for v in 0..BR_CHORUS_VOICES {
+                    let phase_off = v as f32 * two_pi / BR_CHORUS_VOICES as f32;
+                    let lfo = (self.chorus_phase * two_pi + phase_off).sin();
+                    let base = center0 + v as f32 * voice_step;
+                    let delay_samp =
+                        (base + travel * lfo).clamp(1.0, (clen.saturating_sub(2)) as f32);
+                    let tap = read_delay(&self.chorus_buf, self.chorus_pos, delay_samp);
+                    let pan = match v {
+                        1 => -0.55,
+                        2 => 0.55,
+                        _ => 0.0,
+                    };
+                    ens_l += tap * (1.0 - pan * 0.5);
+                    ens_r += tap * (1.0 + pan * 0.5);
+                }
+                ens_l /= BR_CHORUS_VOICES as f32;
+                ens_r /= BR_CHORUS_VOICES as f32;
+                self.chorus_buf[self.chorus_pos] = restored.clamp(-1.5, 1.5);
                 self.chorus_pos = (self.chorus_pos + 1) % clen;
-                wet_l = restored * (1.0 - chorus_amt * 0.35) + read * chorus_amt * 0.55;
-                wet_r = restored * (1.0 - chorus_amt * 0.35) - read * chorus_amt * 0.55;
+                let thick_l = restored + ens_l * BR_CHORUS_ENSEMBLE_GAIN;
+                let thick_r = restored + ens_r * BR_CHORUS_ENSEMBLE_GAIN;
+                wet_l = restored * dry + thick_l * mix;
+                wet_r = restored * dry + thick_r * mix;
             }
 
             // Glue compressor
@@ -406,6 +547,10 @@ impl BrMasterFx {
                 wet_r = wet_r * (1.0 - rev_mix * 0.55) + damped * rev_mix * 0.85;
             }
 
+            self.pre_limit_peak = self
+                .pre_limit_peak
+                .max(wet_l.abs().max(wet_r.abs()));
+
             // Safety limiter
             let peak = wet_l.abs().max(wet_r.abs());
             let lim_target = if peak > 0.92 { 0.92 / peak } else { 1.0 };
@@ -413,6 +558,10 @@ impl BrMasterFx {
             self.limit_env += lim_a * (lim_target - self.limit_env);
             wet_l = (wet_l * self.limit_env).tanh() * 0.96;
             wet_r = (wet_r * self.limit_env).tanh() * 0.96;
+
+            self.out_peak = self
+                .out_peak
+                .max(wet_l.abs().max(wet_r.abs()));
 
             l[i] = wet_l;
             r[i] = wet_r;
@@ -449,6 +598,11 @@ impl BrSynth {
 
     pub fn active_count(&self) -> usize {
         self.voices.iter().filter(|v| v.active).count()
+    }
+
+    /// Block peaks from the last `render_split_stereo` (pre- and post-limiter).
+    pub fn meter_peaks(&self) -> (f32, f32) {
+        self.fx.meter_peaks()
     }
 
     pub fn patch(&self) -> BrPatch {
@@ -504,27 +658,15 @@ impl BrSynth {
         let vel = (velocity as f32 / 127.0).clamp(0.05, 1.0);
         self.serial = self.serial.wrapping_add(1);
 
-        let mut stolen: Option<usize> = None;
-        let mut free: Option<usize> = None;
-        let mut oldest_age = f32::MIN;
-        let mut oldest: Option<usize> = None;
-
-        for (i, v) in self.voices.iter().enumerate() {
-            if !v.active {
-                free = Some(i);
-                break;
-            }
-            if v.releasing {
-                stolen = Some(i);
-                break;
-            }
-            if v.age >= oldest_age {
-                oldest_age = v.age;
-                oldest = Some(i);
-            }
-        }
-        let slot = free.or(stolen).or(oldest).unwrap_or(0);
+        let (slot, pick) = br_pick_voice_slot(&self.voices);
+        let fresh = pick == BrVoicePick::Free;
         let v = &mut self.voices[slot];
+        let keep_amp = if fresh { 0.0 } else { v.amp };
+        let keep_filter = if fresh { 0.0 } else { v.filter_env };
+        let keep_pitch_env = if fresh { 1.0 } else { v.pitch_env };
+        let keep_lp = if fresh { [0.0; 2] } else { v.lp_state };
+        let keep_hp = if fresh { 0.0 } else { v.hp_state };
+
         v.active = true;
         v.channel = channel;
         v.note = note;
@@ -532,10 +674,10 @@ impl BrSynth {
         v.releasing = false;
         v.age = 0.0;
         v.release_age = 0.0;
-        v.amp = 0.0;
+        v.amp = keep_amp;
         v.amp_target = vel;
-        v.filter_env = 0.0;
-        v.pitch_env = 1.0;
+        v.filter_env = keep_filter;
+        v.pitch_env = keep_pitch_env;
         v.bend_semis = 0.0;
         v.vel = vel;
         v.phase = [0.0; BR_UNISON_MAX];
@@ -543,9 +685,10 @@ impl BrSynth {
         v.phase_ring = 0.0;
         v.lp = 0.0;
         v.hp = 0.0;
-        v.lp_state = [0.0, 0.0];
-        v.hp_state = 0.0;
+        v.lp_state = keep_lp;
+        v.hp_state = keep_hp;
         v.pedal = false;
+        v.steal_fade = if fresh { 1.0 } else { 0.0 };
     }
 
     fn release_note(&mut self, channel: u8, note: u8, bend_semis: f32) {
@@ -557,6 +700,7 @@ impl BrSynth {
                     v.releasing = true;
                     v.amp_target = 0.0;
                     v.bend_semis = bend_semis;
+                    v.release_age = 0.0;
                 }
             }
         }
@@ -581,12 +725,17 @@ impl BrSynth {
         let fil_depth = patch.filter_env;
         let brilliance = patch.brilliance;
 
-        let unison_n = 1 + ((patch.unison * (BR_UNISON_MAX as f32 - 1.0)).round() as usize);
+        let unison_unit = patch.unison;
         let spread_cents = patch.spread * 45.0;
         let detune_cents = 3.0 + patch.detune * 22.0;
         let pwm = 0.1 + patch.pwm * 0.82;
         let sub_gain = patch.sub * 0.55;
         let stack = patch.stack;
+        let mut unison_norm = 0.0f32;
+        for u in 0..BR_UNISON_MAX {
+            unison_norm += unison_voice_mix(u, unison_unit);
+        }
+        unison_norm = unison_norm.max(1.0);
 
         let width = patch.width;
 
@@ -648,8 +797,12 @@ impl BrSynth {
                 let mut voice_l = 0.0f32;
                 let mut voice_r = 0.0f32;
 
-                for u in 0..unison_n {
-                    let cents = (u as f32 - (unison_n as f32 - 1.0) * 0.5) * spread_cents
+                for u in 0..BR_UNISON_MAX {
+                    let uni_mix = unison_voice_mix(u, unison_unit);
+                    if uni_mix < 1e-5 {
+                        continue;
+                    }
+                    let cents = (u as f32 - (BR_UNISON_MAX as f32 - 1.0) * 0.5) * spread_cents
                         + (u as f32 * 1.73).sin() * detune_cents;
                     let uni_mul = 2f64.powf((cents / 100.0) as f64);
                     let inc = note_hz as f64 * uni_mul * pitch_mul as f64 / sr as f64;
@@ -660,9 +813,9 @@ impl BrSynth {
                     let frac = v.phase[u] as f32;
                     let saw = 2.0 * frac - 1.0;
                     let pulse = if frac < pwm { 1.0 } else { -1.0 };
-                    let osc = (saw * 0.62 + pulse * 0.38) / unison_n as f32;
+                    let osc = (saw * 0.62 + pulse * 0.38) * uni_mix / unison_norm;
 
-                    let pan = (u as f32 / unison_n as f32 - 0.5) * 0.35;
+                    let pan = (u as f32 / (BR_UNISON_MAX as f32 - 1.0).max(1.0) - 0.5) * 0.35;
                     voice_l += osc * (1.0 - pan);
                     voice_r += osc * (1.0 + pan);
                 }
@@ -679,19 +832,18 @@ impl BrSynth {
                     voice_r += sub * sub_gain * 0.5;
                 }
 
-                // Octave stack
-                if stack > 0.2 {
-                    let stack_gain = stack * 0.35;
-                    for oct in 1..=2 {
-                        if stack < 0.33 * oct as f32 {
-                            continue;
-                        }
-                        let ph = v.phase[0] * 2f64.powi(oct);
-                        let frac = (ph - ph.floor()) as f32;
-                        let saw = (2.0 * frac - 1.0) * stack_gain / 2.0;
-                        voice_l += saw;
-                        voice_r += saw;
+                // Octave stack (+12 / +24), continuous from low STACK values
+                let stack_gain = 0.42;
+                for oct in 1..=2 {
+                    let layer = stack_octave_gain(stack, oct);
+                    if layer < 1e-5 {
+                        continue;
                     }
+                    let ph = v.phase[0] * 2f64.powi(oct as i32);
+                    let frac = (ph - ph.floor()) as f32;
+                    let saw = (2.0 * frac - 1.0) * stack_gain * layer / 2.0;
+                    voice_l += saw;
+                    voice_r += saw;
                 }
 
                 // Brilliance / light ring-mod
@@ -718,8 +870,12 @@ impl BrSynth {
                 v.lp = v.lp_state[1];
                 v.hp = hp_out;
 
-                let out = v.lp * gl;
-                let out_r = v.lp * gr;
+                if v.steal_fade < 1.0 {
+                    v.steal_fade = (v.steal_fade + dt / BR_STEAL_FADE_SEC).min(1.0);
+                }
+                let steal_mul = v.steal_fade * v.steal_fade * (3.0 - 2.0 * v.steal_fade);
+                let out = v.lp * gl * steal_mul;
+                let out_r = v.lp * gr * steal_mul;
                 live[i] += out;
                 live_r[i] += out_r;
             }
@@ -754,6 +910,12 @@ fn soft_saturate(x: f32, drive: f32) -> f32 {
         x.signum() * (knee + (x.abs() - knee) / (1.0 + (x.abs() - knee) * (2.0 + drive * 6.0)))
     }
     .tanh()
+}
+
+#[inline]
+fn br_chorus_wet_mix(unit: f32) -> f32 {
+    let unit = unit.clamp(0.0, 1.0);
+    1.0 - (1.0 - unit).powf(1.65)
 }
 
 #[inline]
@@ -858,5 +1020,227 @@ mod tests {
         assert!((p.param(8) - 0.77).abs() < 1e-6);
         p.set_param(99, 0.5);
         assert!((p.param(99) - 0.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn fx_page_slider_param_mapping_matches_labels() {
+        assert_eq!(br_ui_param_index(2, 0), Some(17)); // DRIVE
+        assert_eq!(br_ui_param_index(2, 1), Some(18)); // CHORUS
+        assert_eq!(br_ui_param_index(2, 2), Some(19)); // GLUE
+        assert_eq!(br_ui_param_index(2, 3), Some(20)); // VERB
+        assert_eq!(br_ui_param_index(2, 4), Some(21)); // DAMP
+        assert_eq!(br_ui_param_index(2, 5), Some(16)); // BRILL
+        assert_eq!(br_ui_param_index(2, 6), None);
+        assert_eq!(br_ui_param_index(0, 3), Some(3)); // OSC linear
+        assert_eq!(br_ui_param_index(1, 7), Some(15)); // TONE linear
+    }
+
+    #[test]
+    fn unison_thickens_from_low_slider_values() {
+        assert!(unison_voice_mix(1, 0.0) < 1e-4);
+        let low = unison_voice_mix(1, 0.05);
+        assert!(low > 0.02, "unison should thicken early, got {low}");
+        assert!(unison_voice_mix(1, 0.18) > unison_voice_mix(1, 0.05));
+        assert!(unison_voice_mix(3, 1.0) > 0.99);
+        assert!(unison_voice_mix(0, 0.02) > 0.99);
+    }
+
+    #[test]
+    fn stack_engine_preset_octave_not_dead_zone() {
+        let g = stack_octave_gain(0.25, 1);
+        assert!(
+            g > 0.35,
+            "ENGINE stack 0.25 should add +12 layer, got {g}"
+        );
+        assert!(stack_octave_gain(0.25, 2) < 1e-4);
+        assert!(stack_octave_gain(0.75, 2) > 0.15);
+        assert!(stack_octave_gain(0.55, 2) > 0.02);
+        assert!(stack_octave_gain(0.10, 1) > 0.0);
+    }
+
+    #[test]
+    fn preset_defaults_differ_for_reset() {
+        let swell = BrPatch::from_preset(0);
+        let roar = BrPatch::from_preset(1);
+        let engine = BrPatch::from_preset(2);
+        assert!((swell.drive - roar.drive).abs() > 0.1);
+        assert!((engine.stack - swell.stack).abs() > 0.05);
+        assert!((engine.stack - 0.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn br_pick_prefers_free_slot_over_releasing_tail() {
+        let mut voices = [BrVoice::silent(); MAX_BR_VOICES];
+        voices[0].active = true;
+        voices[0].releasing = true;
+        voices[0].note = 60;
+        for v in voices.iter_mut().skip(1) {
+            v.active = true;
+            v.releasing = false;
+        }
+        voices[2].active = false;
+        let (slot, pick) = br_pick_voice_slot(&voices);
+        assert_eq!(pick, BrVoicePick::Free);
+        assert_eq!(slot, 2);
+    }
+
+    #[test]
+    fn br_release_tail_survives_new_note_when_voice_free() {
+        let mut br = BrSynth::new(48_000.0);
+        br.note_on(0, 60, 100);
+        br.note_off_latched(0, 60, 0.0);
+        assert!(
+            br.voices[0].releasing,
+            "first voice should ring after note off"
+        );
+        let amp_mid_release = br.voices[0].amp;
+
+        br.note_on(0, 62, 100);
+        assert_eq!(
+            br.voices[1].note, 62,
+            "new note should use a second slot"
+        );
+        assert!(
+            br.voices[0].releasing && br.voices[0].note == 60,
+            "release tail must not be stolen"
+        );
+        assert!(br.voices[1].steal_fade > 0.99);
+
+        let mut l = vec![0.0f32; 512];
+        let mut r = vec![0.0f32; 512];
+        let ctx = test_ctx(48_000.0);
+        br.render_split_stereo(&mut l, &mut r, ctx);
+        assert!(
+            br.voices[0].amp <= amp_mid_release + 0.05,
+            "releasing voice should keep decaying, amp={}",
+            br.voices[0].amp
+        );
+        let tail_energy: f32 = l.iter().chain(r.iter()).map(|s| s * s).sum();
+        assert!(
+            tail_energy > 1e-8,
+            "releasing voice should still be audible alongside the new note"
+        );
+    }
+
+    #[test]
+    fn br_steal_applies_fade_not_hard_amp_zero() {
+        let mut br = BrSynth::new(48_000.0);
+        for note in 48u8..54 {
+            br.note_on(0, note, 100);
+        }
+        assert_eq!(br.active_count(), MAX_BR_VOICES);
+        let mut l = vec![0.0f32; 2048];
+        let mut r = vec![0.0f32; 2048];
+        let ctx = test_ctx(48_000.0);
+        br.render_split_stereo(&mut l, &mut r, ctx);
+        let (_, pick) = br_pick_voice_slot(&br.voices);
+        assert_eq!(pick, BrVoicePick::StealHeld);
+
+        br.note_on(0, 72, 110);
+        let slot = br
+            .voices
+            .iter()
+            .position(|v| v.note == 72)
+            .expect("seventh note should allocate");
+        assert!(
+            br.voices[slot].steal_fade < 1.0,
+            "stolen slot should start steal_fade ramp"
+        );
+        assert!(
+            br.voices[slot].amp > 0.02,
+            "steal should preserve amp until fade/attack, got {}",
+            br.voices[slot].amp
+        );
+    }
+
+    #[test]
+    fn br_chorus_wet_mix_is_monotonic() {
+        let a = br_chorus_wet_mix(0.08);
+        let b = br_chorus_wet_mix(0.09);
+        assert!(a > 0.0 && b > a);
+        assert!(br_chorus_wet_mix(1.0) <= 1.0);
+    }
+
+    #[test]
+    fn br_chorus_output_stays_bounded_at_high_mix() {
+        let mut br = BrSynth::new(48_000.0);
+        br.set_preset(0);
+        br.set_param(18, 1.0);
+        br.note_on(0, 50, 100);
+        let mut l = vec![0.0f32; 8192];
+        let mut r = vec![0.0f32; 8192];
+        br.render_split_stereo(&mut l, &mut r, test_ctx(48_000.0));
+        let peak = l
+            .iter()
+            .chain(r.iter())
+            .fold(0.0f32, |m, &v| m.max(v.abs()));
+        assert!(
+            peak < 1.05,
+            "chorus + limiter should cap output, peak={peak}"
+        );
+        let (_, out_meter) = br.meter_peaks();
+        assert!(out_meter <= 1.05);
+    }
+
+    #[test]
+    fn br_chorus_low_slider_not_harsher_than_silence_baseline() {
+        let mut dry = BrSynth::new(48_000.0);
+        dry.set_param(18, 0.0);
+        dry.note_on(0, 55, 100);
+        let mut wet = BrSynth::new(48_000.0);
+        wet.set_param(18, 0.08);
+        wet.note_on(0, 55, 100);
+        let mut buf_d = vec![0.0f32; 4096];
+        let mut buf_dr = vec![0.0f32; 4096];
+        let mut buf_w = vec![0.0f32; 4096];
+        let mut buf_wr = vec![0.0f32; 4096];
+        let ctx = test_ctx(48_000.0);
+        dry.render_split_stereo(&mut buf_d, &mut buf_dr, ctx);
+        wet.render_split_stereo(&mut buf_w, &mut buf_wr, ctx);
+        fn roughness(buf: &[f32]) -> f32 {
+            let mut acc = 0.0f32;
+            for w in buf.windows(2) {
+                acc += (w[1] - w[0]).abs();
+            }
+            acc / buf.len() as f32
+        }
+        let r_d = roughness(&buf_d);
+        let r_w = roughness(&buf_w);
+        assert!(
+            r_w < r_d * 4.0 + 0.02,
+            "low chorus should not explode zipper energy (dry={r_d}, wet={r_w})"
+        );
+    }
+
+    #[test]
+    fn br_delay_read_is_continuous_under_fractional_delay() {
+        let buf = [0.0f32, 1.0, 0.0, -1.0, 0.0, 0.5];
+        let a = read_delay(&buf, 5, 1.25);
+        let b = read_delay(&buf, 5, 1.35);
+        assert!((a - b).abs() < 0.2, "fractional reads should move smoothly");
+    }
+
+    #[test]
+    fn br_full_poly_steals_oldest_releasing_before_held() {
+        let mut voices = [BrVoice::silent(); MAX_BR_VOICES];
+        for (i, v) in voices.iter_mut().enumerate() {
+            v.active = true;
+            v.releasing = i < 3;
+            v.release_age = if i < 3 { 1.0 + i as f32 } else { 0.0 };
+            v.age = 5.0 + i as f32;
+        }
+        let (slot, pick) = br_pick_voice_slot(&voices);
+        assert_eq!(pick, BrVoicePick::StealReleasing);
+        assert_eq!(slot, 2, "oldest release tail (highest release_age)");
+
+        for v in voices.iter_mut() {
+            v.active = true;
+            v.releasing = true;
+            v.release_age = 1.0;
+        }
+        voices[4].release_age = 3.5;
+        let (slot, pick) = br_pick_voice_slot(&voices);
+        assert_eq!(pick, BrVoicePick::StealReleasing);
+        assert_eq!(slot, 4);
     }
 }

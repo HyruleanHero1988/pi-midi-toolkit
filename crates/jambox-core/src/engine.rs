@@ -221,6 +221,10 @@ pub struct EngineStatus {
     pub arp_len: u8,
     /// Intervals from the root, in press order. Unused slots stay 0.
     pub arp_steps: [i8; crate::arp::MAX_ARP_STEPS],
+    /// BR master bus peak before the safety limiter (0 when BR is idle).
+    pub br_pre_limit_peak: f32,
+    /// BR master bus peak after the limiter.
+    pub br_out_peak: f32,
 }
 
 pub struct JamboxEngine {
@@ -909,6 +913,11 @@ impl JamboxEngine {
             .iter()
             .chain(self.stereo_r[..frames].iter())
             .fold(0.0f32, |m, v| m.max(v.abs()));
+        let (br_pre, br_out) = if self.br_enabled || self.br.active_count() > 0 {
+            self.br.meter_peaks()
+        } else {
+            (0.0, 0.0)
+        };
         self.status = EngineStatus {
             position: self.transport.position(),
             bpm: self.transport.bpm() as f32,
@@ -919,6 +928,8 @@ impl JamboxEngine {
             active_repeats: self.repeats.active_count() as u16,
             playing_clips: self.sequencer.playing_count() as u16,
             peak,
+            br_pre_limit_peak: br_pre,
+            br_out_peak: br_out,
             arp_enabled: self.arp.enabled(),
             arp_latched: self.arp.latched(),
             arp_root: self.arp.root(),

@@ -604,6 +604,12 @@ pub struct StatusReply {
     /// Intervals from the root, press order. Only the first `arp_len` entries count.
     #[serde(default)]
     pub arp_steps: [i8; 16],
+    /// BR bus peak before the limiter (linear; >1 ≈ 0 dBFS clip).
+    #[serde(default)]
+    pub br_pre_limit_peak: f32,
+    /// BR bus peak after the limiter.
+    #[serde(default)]
+    pub br_out_peak: f32,
 }
 
 #[cfg(test)]

@@ -7707,14 +7707,7 @@ impl NativeModel {
 
     fn br_slider_param_index(&self, slider: usize) -> Option<usize> {
         let page = self.br_page % jambox_core::BR_PAGE_LABELS.len();
-        let label = jambox_core::BR_SLIDER_LABELS[page]
-            .get(slider)
-            .copied()
-            .unwrap_or("");
-        if label.is_empty() {
-            return None;
-        }
-        Some(jambox_core::br_slider_index(page, slider))
+        jambox_core::br_ui_param_index(page, slider)
     }
 
     pub fn br_slider_value(&self, slider: usize) -> f32 {
@@ -7728,7 +7721,7 @@ impl NativeModel {
         let Some(param) = self.br_slider_param_index(slider) else {
             return 0.0;
         };
-        jambox_core::BrPatch::default().param(param)
+        jambox_core::BrPatch::from_preset(self.br_preset).param(param)
     }
 
     fn apply_br_slider(&mut self, slider: usize, px: i32, py: i32, outbox: &mut Outbox) {
