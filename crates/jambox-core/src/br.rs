@@ -207,10 +207,67 @@ impl BrPatch {
 
 pub const BR_PARAM_COUNT: usize = 22;
 
-/// On-screen slider index for UI page `page` (0..3) and column `col` (0..7).
+/// Engine param index for a BR UI page row. FX page order ≠ linear param IDs.
+pub fn br_ui_param_index(page: usize, slider: usize) -> Option<usize> {
+    let page = page % 3;
+    let slider = slider % BR_SLIDERS_PER_PAGE;
+    let label = BR_SLIDER_LABELS[page].get(slider).copied().unwrap_or("");
+    if label.is_empty() {
+        return None;
+    }
+    if page < 2 {
+        return Some(page * BR_SLIDERS_PER_PAGE + slider);
+    }
+    // FX page: labels are DRIVE..BRILL but wire IDs 17..21 then 16.
+    Some(match slider {
+        0 => 17, // DRIVE
+        1 => 18, // CHORUS
+        2 => 19, // GLUE
+        3 => 20, // VERB
+        4 => 21, // DAMP
+        5 => 16, // BRILL
+        _ => return None,
+    })
+}
+
+/// Legacy linear mapping — tests only; UI must use [`br_ui_param_index`].
 pub fn br_slider_index(page: usize, col: usize) -> usize {
     let base = (page % 3) * BR_SLIDERS_PER_PAGE;
     base + (col % BR_SLIDERS_PER_PAGE)
+}
+
+/// Continuous unison: voice `u` mix gain from the UNISON slider (1..4 cap).
+pub fn unison_voice_mix(voice_index: usize, unison: f32) -> f32 {
+    if voice_index >= BR_UNISON_MAX {
+        return 0.0;
+    }
+    let unison = unison.clamp(0.0, 1.0);
+    let target = 1.0 + unison * (BR_UNISON_MAX as f32 - 1.0);
+    let t = target - voice_index as f32;
+    if t <= 0.0 {
+        0.0
+    } else if t >= 1.0 {
+        1.0
+    } else {
+        t * t * (3.0 - 2.0 * t)
+    }
+}
+
+/// Octave stack layer gain: `oct` 1 = +12 st, 2 = +24 st; no sub-0.33 dead zone.
+pub fn stack_octave_gain(stack: f32, octave: usize) -> f32 {
+    let stack = stack.clamp(0.0, 1.0);
+    if octave == 0 || octave > 2 {
+        return 0.0;
+    }
+    let (lo, hi) = if octave == 1 { (0.0, 0.5) } else { (0.5, 1.0) };
+    if stack <= lo {
+        return 0.0;
+    }
+    if stack >= hi {
+        return 1.0;
+    }
+    let t = (stack - lo) / (hi - lo);
+    t * t * (3.0 - 2.0 * t)
 }
 
 /// Pack knob index + unit for the wire (`BrParam`).
@@ -581,12 +638,17 @@ impl BrSynth {
         let fil_depth = patch.filter_env;
         let brilliance = patch.brilliance;
 
-        let unison_n = 1 + ((patch.unison * (BR_UNISON_MAX as f32 - 1.0)).round() as usize);
+        let unison_unit = patch.unison;
         let spread_cents = patch.spread * 45.0;
         let detune_cents = 3.0 + patch.detune * 22.0;
         let pwm = 0.1 + patch.pwm * 0.82;
         let sub_gain = patch.sub * 0.55;
         let stack = patch.stack;
+        let mut unison_norm = 0.0f32;
+        for u in 0..BR_UNISON_MAX {
+            unison_norm += unison_voice_mix(u, unison_unit);
+        }
+        unison_norm = unison_norm.max(1.0);
 
         let width = patch.width;
 
@@ -648,8 +710,12 @@ impl BrSynth {
                 let mut voice_l = 0.0f32;
                 let mut voice_r = 0.0f32;
 
-                for u in 0..unison_n {
-                    let cents = (u as f32 - (unison_n as f32 - 1.0) * 0.5) * spread_cents
+                for u in 0..BR_UNISON_MAX {
+                    let uni_mix = unison_voice_mix(u, unison_unit);
+                    if uni_mix < 1e-5 {
+                        continue;
+                    }
+                    let cents = (u as f32 - (BR_UNISON_MAX as f32 - 1.0) * 0.5) * spread_cents
                         + (u as f32 * 1.73).sin() * detune_cents;
                     let uni_mul = 2f64.powf((cents / 100.0) as f64);
                     let inc = note_hz as f64 * uni_mul * pitch_mul as f64 / sr as f64;
@@ -660,9 +726,9 @@ impl BrSynth {
                     let frac = v.phase[u] as f32;
                     let saw = 2.0 * frac - 1.0;
                     let pulse = if frac < pwm { 1.0 } else { -1.0 };
-                    let osc = (saw * 0.62 + pulse * 0.38) / unison_n as f32;
+                    let osc = (saw * 0.62 + pulse * 0.38) * uni_mix / unison_norm;
 
-                    let pan = (u as f32 / unison_n as f32 - 0.5) * 0.35;
+                    let pan = (u as f32 / (BR_UNISON_MAX as f32 - 1.0).max(1.0) - 0.5) * 0.35;
                     voice_l += osc * (1.0 - pan);
                     voice_r += osc * (1.0 + pan);
                 }
@@ -679,19 +745,18 @@ impl BrSynth {
                     voice_r += sub * sub_gain * 0.5;
                 }
 
-                // Octave stack
-                if stack > 0.2 {
-                    let stack_gain = stack * 0.35;
-                    for oct in 1..=2 {
-                        if stack < 0.33 * oct as f32 {
-                            continue;
-                        }
-                        let ph = v.phase[0] * 2f64.powi(oct);
-                        let frac = (ph - ph.floor()) as f32;
-                        let saw = (2.0 * frac - 1.0) * stack_gain / 2.0;
-                        voice_l += saw;
-                        voice_r += saw;
+                // Octave stack (+12 / +24), continuous from low STACK values
+                let stack_gain = 0.42;
+                for oct in 1..=2 {
+                    let layer = stack_octave_gain(stack, oct);
+                    if layer < 1e-5 {
+                        continue;
                     }
+                    let ph = v.phase[0] * 2f64.powi(oct as i32);
+                    let frac = (ph - ph.floor()) as f32;
+                    let saw = (2.0 * frac - 1.0) * stack_gain * layer / 2.0;
+                    voice_l += saw;
+                    voice_r += saw;
                 }
 
                 // Brilliance / light ring-mod
@@ -858,5 +923,51 @@ mod tests {
         assert!((p.param(8) - 0.77).abs() < 1e-6);
         p.set_param(99, 0.5);
         assert!((p.param(99) - 0.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn fx_page_slider_param_mapping_matches_labels() {
+        assert_eq!(br_ui_param_index(2, 0), Some(17)); // DRIVE
+        assert_eq!(br_ui_param_index(2, 1), Some(18)); // CHORUS
+        assert_eq!(br_ui_param_index(2, 2), Some(19)); // GLUE
+        assert_eq!(br_ui_param_index(2, 3), Some(20)); // VERB
+        assert_eq!(br_ui_param_index(2, 4), Some(21)); // DAMP
+        assert_eq!(br_ui_param_index(2, 5), Some(16)); // BRILL
+        assert_eq!(br_ui_param_index(2, 6), None);
+        assert_eq!(br_ui_param_index(0, 3), Some(3)); // OSC linear
+        assert_eq!(br_ui_param_index(1, 7), Some(15)); // TONE linear
+    }
+
+    #[test]
+    fn unison_thickens_from_low_slider_values() {
+        assert!(unison_voice_mix(1, 0.0) < 1e-4);
+        let low = unison_voice_mix(1, 0.05);
+        assert!(low > 0.02, "unison should thicken early, got {low}");
+        assert!(unison_voice_mix(1, 0.18) > unison_voice_mix(1, 0.05));
+        assert!(unison_voice_mix(3, 1.0) > 0.99);
+        assert!(unison_voice_mix(0, 0.02) > 0.99);
+    }
+
+    #[test]
+    fn stack_engine_preset_octave_not_dead_zone() {
+        let g = stack_octave_gain(0.25, 1);
+        assert!(
+            g > 0.35,
+            "ENGINE stack 0.25 should add +12 layer, got {g}"
+        );
+        assert!(stack_octave_gain(0.25, 2) < 1e-4);
+        assert!(stack_octave_gain(0.75, 2) > 0.15);
+        assert!(stack_octave_gain(0.55, 2) > 0.02);
+        assert!(stack_octave_gain(0.10, 1) > 0.0);
+    }
+
+    #[test]
+    fn preset_defaults_differ_for_reset() {
+        let swell = BrPatch::from_preset(0);
+        let roar = BrPatch::from_preset(1);
+        let engine = BrPatch::from_preset(2);
+        assert!((swell.drive - roar.drive).abs() > 0.1);
+        assert!((engine.stack - swell.stack).abs() > 0.05);
+        assert!((engine.stack - 0.25).abs() < 1e-6);
     }
 }
