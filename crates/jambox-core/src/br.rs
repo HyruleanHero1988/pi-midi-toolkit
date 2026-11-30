@@ -280,6 +280,11 @@ pub fn unison_voice_mix(voice_index: usize, unison: f32) -> f32 {
     }
 }
 
+#[inline]
+fn cents_to_ratio(cents: f32) -> f64 {
+    2f64.powf(cents as f64 / 1200.0)
+}
+
 /// Output fade-in after an unavoidable voice steal (~8 ms at 48 kHz).
 pub const BR_STEAL_FADE_SEC: f32 = 0.008;
 
@@ -351,6 +356,7 @@ struct BrVoice {
     vel: f32,
     phase: [f64; BR_UNISON_MAX],
     phase_sub: f64,
+    phase_stack: f64,
     phase_ring: f64,
     lp: f32,
     hp: f32,
@@ -385,6 +391,7 @@ impl BrVoice {
             vel: 0.0,
             phase: [0.0; BR_UNISON_MAX],
             phase_sub: 0.0,
+            phase_stack: 0.0,
             phase_ring: 0.0,
             lp: 0.0,
             hp: 0.0,
@@ -727,6 +734,7 @@ impl BrSynth {
         v.pitch_env = keep_pitch_env;
         v.bend_semis = 0.0;
         v.vel = vel;
+        v.phase_stack = 0.0;
         if fresh {
             for u in 0..BR_UNISON_MAX {
                 v.phase[u] = ((note as f64 * 0.113 + u as f64 * 0.271 + self.serial as f64 * 0.017)
@@ -793,6 +801,9 @@ impl BrSynth {
             unison_norm += unison_voice_mix(u, unison_unit);
         }
         let unison_scale = 1.0 / unison_norm.max(1.0).sqrt();
+        let uni_cents: [f32; BR_UNISON_MAX] = std::array::from_fn(|u| {
+            br_unison_voice_cents(u, unison_unit, patch.spread, patch.detune)
+        });
 
         let width = patch.width;
 
@@ -864,12 +875,9 @@ impl BrSynth {
                     if uni_mix < 1e-5 {
                         continue;
                     }
-                    let cents =
-                        br_unison_voice_cents(u, unison_unit, patch.spread, patch.detune);
                     v.drift_phase += dt * v.drift_rate;
                     let drift_cents = v.drift_phase.sin() * BR_ANALOG_DRIFT_CENTS;
-                    let uni_mul =
-                        2f64.powf(((cents + drift_cents) / 100.0) as f64);
+                    let uni_mul = cents_to_ratio(uni_cents[u] + drift_cents);
                     let inc = note_hz as f64 * uni_mul * pitch_mul as f64 / sr as f64;
                     v.phase[u] += inc;
                     if v.phase[u] >= 1.0 {
@@ -900,7 +908,13 @@ impl BrSynth {
                     voice_r += sub * sub_gain * 0.5;
                 }
 
-                // Octave stack (+12 / +24), continuous from low STACK values
+                // Octave stack (+12 / +24), continuous from low STACK values.
+                // Own phase at the played pitch: unison copies are detuned.
+                let inc_note = note_hz as f64 * pitch_mul as f64 / sr as f64;
+                v.phase_stack += inc_note;
+                if v.phase_stack >= 1.0 {
+                    v.phase_stack -= 1.0;
+                }
                 let stack_gain = 0.42;
                 for oct in 1..=2 {
                     let layer = stack_octave_gain(stack, oct);
@@ -908,10 +922,9 @@ impl BrSynth {
                         continue;
                     }
                     let mul = 2f64.powi(oct as i32);
-                    let ph = v.phase[0] * mul;
+                    let ph = v.phase_stack * mul;
                     let frac = (ph - ph.floor()) as f32;
-                    let inc_stack =
-                        (note_hz as f32 * mul as f32 * pitch_mul) / sr * unison_scale;
+                    let inc_stack = (inc_note * mul) as f32;
                     let saw = crate::osc::saw_polyblep(frac, inc_stack)
                         * stack_gain
                         * layer
@@ -1391,6 +1404,76 @@ mod tests {
         assert!(br_poly_gain(4.0) < 0.65);
         assert!(br_poly_gain(4.0) > 0.45);
         assert!(br_poly_gain(6.0) < br_poly_gain(4.0));
+    }
+
+    #[test]
+    fn unison_copies_stay_near_note_at_max_knobs() {
+        for u in 0..BR_UNISON_MAX {
+            let cents = br_unison_voice_cents(u, 1.0, 1.0, 1.0);
+            for drift in [-BR_ANALOG_DRIFT_CENTS, BR_ANALOG_DRIFT_CENTS] {
+                let real_cents = 1200.0 * cents_to_ratio(cents + drift).log2();
+                assert!(
+                    real_cents.abs() < 25.0,
+                    "unison copy {u} sits {real_cents:.1} cents off — chords turn into clusters"
+                );
+            }
+        }
+        assert!((cents_to_ratio(1200.0) - 2.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn br_swell_note_energy_sits_on_played_pitch() {
+        fn goertzel(x: &[f32], hz: f32, sr: f32) -> f32 {
+            let w = std::f32::consts::TAU * hz / sr;
+            let c = 2.0 * w.cos();
+            let (mut s1, mut s2) = (0.0f32, 0.0f32);
+            for &v in x {
+                let s0 = v + c * s1 - s2;
+                s2 = s1;
+                s1 = s0;
+            }
+            (s1 * s1 + s2 * s2 - c * s1 * s2).max(0.0)
+        }
+        let sr = 48_000.0;
+        let ctx = test_ctx(sr);
+        let mut br = BrSynth::new(sr);
+        br.set_preset(0);
+        br.note_on(0, 48, 100);
+        let mut warm_l = vec![0.0f32; 48_000];
+        let mut warm_r = vec![0.0f32; 48_000];
+        br.render_split_stereo(&mut warm_l, &mut warm_r, ctx);
+        // 4 s Hann window: ~0.5 Hz main lobe resolves copies a few Hz off C3.
+        let n = 192_000;
+        let mut l = vec![0.0f32; n];
+        let mut r = vec![0.0f32; n];
+        br.render_split_stereo(&mut l, &mut r, ctx);
+        for (i, s) in l.iter_mut().enumerate() {
+            let w = 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / n as f32).cos();
+            *s *= w;
+        }
+        let band = |hz: f32, lo_cents: f32, hi_cents: f32| -> f32 {
+            let lo = hz * 2f32.powf(lo_cents / 1200.0);
+            let hi = hz * 2f32.powf(hi_cents / 1200.0);
+            let mut f = lo;
+            let mut e = 0.0;
+            while f <= hi {
+                e += goertzel(&l, f, sr);
+                f += 0.1;
+            }
+            e
+        };
+        let f0 = midi_to_hz(48.0);
+        let mut on_pitch = 0.0;
+        let mut off_pitch = 0.0;
+        for h in [f0, 2.0 * f0] {
+            on_pitch += band(h, -12.0, 12.0);
+            off_pitch += band(h, -150.0, -30.0) + band(h, 30.0, 150.0);
+        }
+        // With cents/100 the unison copies smeared up to ~±70 cents off the key.
+        assert!(
+            on_pitch > off_pitch * 50.0,
+            "SWELL C3 energy should sit on C3, on={on_pitch} off={off_pitch}"
+        );
     }
 
     #[test]
