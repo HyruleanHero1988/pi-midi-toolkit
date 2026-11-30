@@ -1,7 +1,7 @@
 target=aarch64-unknown-linux-gnu
 arch=aarch64
-built_utc=2026-11-30T14:02:32Z
+built_utc=2026-11-30T15:01:32Z
 host=Linux x86_64
 host_glibc=2.35
-git_sha=4400c4c9259fcc45f2477471b3259b7cb294f64b
-crates=midi-engine,jambox-engine,pidi-native
+git_sha=unknown
+crates=jambox-engine

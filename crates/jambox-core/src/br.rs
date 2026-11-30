@@ -409,6 +409,9 @@ struct BrMasterFx {
     #[allow(dead_code)]
     drive_dc: f32,
     limit_env: f32,
+    /// Smoothed 1/sqrt-style voice-sum scale applied before the FX chain so
+    /// chords do not slam drive into harsh intermodulation.
+    poly_env: f32,
     pre_limit_peak: f32,
     out_peak: f32,
 }
@@ -429,7 +432,9 @@ impl BrMasterFx {
             comp_env: 0.0,
             drive_env: 0.01,
             drive_dc: 0.0,
-            limit_env: 0.0,
+            // Start open so the first note is not ducked by a cold limiter.
+            limit_env: 1.0,
+            poly_env: 1.0,
             pre_limit_peak: 0.0,
             out_peak: 0.0,
         }
@@ -448,10 +453,12 @@ impl BrMasterFx {
         let rev_mix = patch.reverb;
         let damp = patch.reverb_damp;
 
-        let pre_drive = 1.0 + drive.powf(1.1) * 18.0;
+        // Was ×18 — chords into that knee produced scratchy IMD even with a
+        // limiter after. Keep grit, leave headroom for poly sums.
+        let pre_drive = 1.0 + drive.powf(1.1) * 10.0;
         self.pre_limit_peak = 0.0;
         self.out_peak = 0.0;
-        let comp_thr = 0.18 + (1.0 - comp) * 0.55;
+        let comp_thr = 0.14 + (1.0 - comp) * 0.50;
         let comp_ratio = 1.0 + comp * 5.0;
         let rev_size = 0.25 + rev_mix * 0.7;
         let damp_fc = 400.0 + (1.0 - damp) * 4_500.0;
@@ -551,13 +558,18 @@ impl BrMasterFx {
                 .pre_limit_peak
                 .max(wet_l.abs().max(wet_r.abs()));
 
-            // Safety limiter
+            // Safety limiter — fast grab, slower release so chords don't pump.
             let peak = wet_l.abs().max(wet_r.abs());
-            let lim_target = if peak > 0.92 { 0.92 / peak } else { 1.0 };
-            let lim_a = 1.0 - (-1.0 / (0.0015 * sr)).exp();
+            let lim_target = if peak > 0.88 { 0.88 / peak } else { 1.0 };
+            let lim_tau = if lim_target < self.limit_env {
+                0.0012
+            } else {
+                0.080
+            };
+            let lim_a = 1.0 - (-1.0 / (lim_tau * sr)).exp();
             self.limit_env += lim_a * (lim_target - self.limit_env);
-            wet_l = (wet_l * self.limit_env).tanh() * 0.96;
-            wet_r = (wet_r * self.limit_env).tanh() * 0.96;
+            wet_l = (wet_l * self.limit_env).tanh() * 0.94;
+            wet_r = (wet_r * self.limit_env).tanh() * 0.94;
 
             self.out_peak = self
                 .out_peak
@@ -742,10 +754,15 @@ impl BrSynth {
         live[..n].fill(0.0);
         live_r[..n].fill(0.0);
 
+        // Effective held level across slots (amp×vel). Used after the voice
+        // loop for 1/sqrt poly compensation into the FX chain.
+        let mut amp_weight = 0.0f32;
+
         for v in self.voices.iter_mut() {
             if !v.active {
                 continue;
             }
+            amp_weight += (v.amp * v.vel).max(0.0);
             let (gl, gr) = width_gains(v.note, width);
             let note_hz = midi_to_hz(v.note as f32);
 
@@ -881,8 +898,27 @@ impl BrSynth {
             }
         }
 
+        // Poly headroom: N voices into drive used to explode into scratchy IMD.
+        // Soft 1/sqrt compensation, smoothed so note-ons don't duck audibly.
+        let poly_target = br_poly_gain(amp_weight);
+        let poly_a = 1.0 - (-1.0 / (0.012 * sr)).exp();
+        for i in 0..n {
+            self.fx.poly_env += poly_a * (poly_target - self.fx.poly_env);
+            let g = self.fx.poly_env;
+            live[i] *= g;
+            live_r[i] *= g;
+        }
+
         self.fx.process_stereo(&mut live[..n], &mut live_r[..n], &patch);
     }
+}
+
+/// Map summed amp×vel weight → pre-FX scale. One full voice ≈ 1.0.
+#[inline]
+pub fn br_poly_gain(amp_weight: f32) -> f32 {
+    let w = amp_weight.max(1.0);
+    // Milder than pure 1/sqrt so a single note stays loud; 4 equal voices ≈ 0.58.
+    (1.0 / w.sqrt()).clamp(0.35, 1.0)
 }
 
 #[inline]
@@ -1242,5 +1278,71 @@ mod tests {
         let (slot, pick) = br_pick_voice_slot(&voices);
         assert_eq!(pick, BrVoicePick::StealReleasing);
         assert_eq!(slot, 4);
+    }
+
+    #[test]
+    fn br_poly_gain_curves_down_for_chords() {
+        assert!((br_poly_gain(1.0) - 1.0).abs() < 1e-6);
+        assert!(br_poly_gain(4.0) < 0.65);
+        assert!(br_poly_gain(4.0) > 0.45);
+        assert!(br_poly_gain(6.0) < br_poly_gain(4.0));
+    }
+
+    #[test]
+    fn br_four_note_chord_stays_sane_vs_mono() {
+        fn peak(l: &[f32], r: &[f32]) -> f32 {
+            l.iter()
+                .chain(r.iter())
+                .fold(0.0f32, |a, &v| a.max(v.abs()))
+        }
+        fn rough(l: &[f32]) -> f32 {
+            l.windows(2).map(|w| (w[1] - w[0]).abs()).sum::<f32>() / l.len() as f32
+        }
+        let ctx = test_ctx(48_000.0);
+        for preset in 0..BR_PRESET_COUNT {
+            let mut one = BrSynth::new(48_000.0);
+            one.set_preset(preset);
+            one.note_on(0, 48, 110);
+            let mut l1 = vec![0.0f32; 24_000];
+            let mut r1 = vec![0.0f32; 24_000];
+            for _ in 0..4 {
+                one.render_split_stereo(&mut l1, &mut r1, ctx);
+            }
+            let (pre1, _) = one.meter_peaks();
+            let ro1 = rough(&l1);
+
+            let mut four = BrSynth::new(48_000.0);
+            four.set_preset(preset);
+            for n in [48u8, 52, 55, 60] {
+                four.note_on(0, n, 110);
+            }
+            let mut l4 = vec![0.0f32; 24_000];
+            let mut r4 = vec![0.0f32; 24_000];
+            for _ in 0..4 {
+                four.render_split_stereo(&mut l4, &mut r4, ctx);
+            }
+            let (pre4, out4) = four.meter_peaks();
+            let p4 = peak(&l4, &r4);
+            let ro4 = rough(&l4);
+
+            assert!(
+                p4 < 1.0,
+                "preset {preset} chord output peak {p4} should stay under full scale"
+            );
+            assert!(
+                out4 < 0.98,
+                "preset {preset} limited peak {out4} should leave headroom"
+            );
+            // Pre-limit energy may grow with notes, but not explode 4×+.
+            assert!(
+                pre4 < pre1 * 2.6 + 0.15,
+                "preset {preset} pre-limit {pre4} vs mono {pre1} — poly gain should hold chords down"
+            );
+            // Roughness (proxy for scratchy IMD) must not explode with polyphony.
+            assert!(
+                ro4 < ro1 * 2.8 + 0.01,
+                "preset {preset} chord roughness {ro4} vs mono {ro1}"
+            );
+        }
     }
 }
