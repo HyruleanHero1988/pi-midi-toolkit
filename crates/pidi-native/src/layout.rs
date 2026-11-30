@@ -14,10 +14,10 @@ pub const STATUS_H: i32 = 24;
 pub const HUD_H: i32 = NAV_BAR_H + STATUS_H;
 
 /// Jam-mode tabs on the right of the top chrome (Tk order + chords + FM).
-pub const JAM_MODES: [UiMode; 7] = [
+/// BR is home-grid only — not here — so REC and the jam row stay clear on 800×480.
+pub const JAM_MODES: [UiMode; 6] = [
     UiMode::Synth,
     UiMode::Fm,
-    UiMode::Br,
     UiMode::Seq,
     UiMode::Pads,
     UiMode::Kaoss,
