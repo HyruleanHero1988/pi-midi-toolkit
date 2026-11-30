@@ -253,6 +253,9 @@ pub fn unison_voice_mix(voice_index: usize, unison: f32) -> f32 {
     }
 }
 
+/// Output fade-in after an unavoidable voice steal (~8 ms at 48 kHz).
+pub const BR_STEAL_FADE_SEC: f32 = 0.008;
+
 /// Octave stack layer gain: `oct` 1 = +12 st, 2 = +24 st; no sub-0.33 dead zone.
 pub fn stack_octave_gain(stack: f32, octave: usize) -> f32 {
     let stack = stack.clamp(0.0, 1.0);
@@ -316,6 +319,8 @@ struct BrVoice {
     lp_state: [f32; 2],
     hp_state: f32,
     pedal: bool,
+    /// Ramps 0→1 after steal to avoid a click when pitch/envelope restart.
+    steal_fade: f32,
 }
 
 impl BrVoice {
@@ -342,8 +347,42 @@ impl BrVoice {
             lp_state: [0.0, 0.0],
             hp_state: 0.0,
             pedal: false,
+            steal_fade: 1.0,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BrVoicePick {
+    Free,
+    StealReleasing,
+    StealHeld,
+}
+
+/// Choose a voice slot: inactive first, else oldest release tail, else oldest held note.
+fn br_pick_voice_slot(voices: &[BrVoice]) -> (usize, BrVoicePick) {
+    if let Some(i) = voices.iter().position(|v| !v.active) {
+        return (i, BrVoicePick::Free);
+    }
+    let mut rel: Option<(usize, f32)> = None;
+    for (i, v) in voices.iter().enumerate() {
+        if !v.releasing {
+            continue;
+        }
+        if rel.map_or(true, |(_, age)| v.release_age >= age) {
+            rel = Some((i, v.release_age));
+        }
+    }
+    if let Some((i, _)) = rel {
+        return (i, BrVoicePick::StealReleasing);
+    }
+    let mut held: Option<(usize, f32)> = None;
+    for (i, v) in voices.iter().enumerate() {
+        if held.map_or(true, |(_, age)| v.age >= age) {
+            held = Some((i, v.age));
+        }
+    }
+    (held.map(|(i, _)| i).unwrap_or(0), BrVoicePick::StealHeld)
 }
 
 struct BrMasterFx {
@@ -561,27 +600,15 @@ impl BrSynth {
         let vel = (velocity as f32 / 127.0).clamp(0.05, 1.0);
         self.serial = self.serial.wrapping_add(1);
 
-        let mut stolen: Option<usize> = None;
-        let mut free: Option<usize> = None;
-        let mut oldest_age = f32::MIN;
-        let mut oldest: Option<usize> = None;
-
-        for (i, v) in self.voices.iter().enumerate() {
-            if !v.active {
-                free = Some(i);
-                break;
-            }
-            if v.releasing {
-                stolen = Some(i);
-                break;
-            }
-            if v.age >= oldest_age {
-                oldest_age = v.age;
-                oldest = Some(i);
-            }
-        }
-        let slot = free.or(stolen).or(oldest).unwrap_or(0);
+        let (slot, pick) = br_pick_voice_slot(&self.voices);
+        let fresh = pick == BrVoicePick::Free;
         let v = &mut self.voices[slot];
+        let keep_amp = if fresh { 0.0 } else { v.amp };
+        let keep_filter = if fresh { 0.0 } else { v.filter_env };
+        let keep_pitch_env = if fresh { 1.0 } else { v.pitch_env };
+        let keep_lp = if fresh { [0.0; 2] } else { v.lp_state };
+        let keep_hp = if fresh { 0.0 } else { v.hp_state };
+
         v.active = true;
         v.channel = channel;
         v.note = note;
@@ -589,10 +616,10 @@ impl BrSynth {
         v.releasing = false;
         v.age = 0.0;
         v.release_age = 0.0;
-        v.amp = 0.0;
+        v.amp = keep_amp;
         v.amp_target = vel;
-        v.filter_env = 0.0;
-        v.pitch_env = 1.0;
+        v.filter_env = keep_filter;
+        v.pitch_env = keep_pitch_env;
         v.bend_semis = 0.0;
         v.vel = vel;
         v.phase = [0.0; BR_UNISON_MAX];
@@ -600,9 +627,10 @@ impl BrSynth {
         v.phase_ring = 0.0;
         v.lp = 0.0;
         v.hp = 0.0;
-        v.lp_state = [0.0, 0.0];
-        v.hp_state = 0.0;
+        v.lp_state = keep_lp;
+        v.hp_state = keep_hp;
         v.pedal = false;
+        v.steal_fade = if fresh { 1.0 } else { 0.0 };
     }
 
     fn release_note(&mut self, channel: u8, note: u8, bend_semis: f32) {
@@ -614,6 +642,7 @@ impl BrSynth {
                     v.releasing = true;
                     v.amp_target = 0.0;
                     v.bend_semis = bend_semis;
+                    v.release_age = 0.0;
                 }
             }
         }
@@ -783,8 +812,12 @@ impl BrSynth {
                 v.lp = v.lp_state[1];
                 v.hp = hp_out;
 
-                let out = v.lp * gl;
-                let out_r = v.lp * gr;
+                if v.steal_fade < 1.0 {
+                    v.steal_fade = (v.steal_fade + dt / BR_STEAL_FADE_SEC).min(1.0);
+                }
+                let steal_mul = v.steal_fade * v.steal_fade * (3.0 - 2.0 * v.steal_fade);
+                let out = v.lp * gl * steal_mul;
+                let out_r = v.lp * gr * steal_mul;
                 live[i] += out;
                 live_r[i] += out_r;
             }
@@ -969,5 +1002,114 @@ mod tests {
         assert!((swell.drive - roar.drive).abs() > 0.1);
         assert!((engine.stack - swell.stack).abs() > 0.05);
         assert!((engine.stack - 0.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn br_pick_prefers_free_slot_over_releasing_tail() {
+        let mut voices = [BrVoice::silent(); MAX_BR_VOICES];
+        voices[0].active = true;
+        voices[0].releasing = true;
+        voices[0].note = 60;
+        for v in voices.iter_mut().skip(1) {
+            v.active = true;
+            v.releasing = false;
+        }
+        voices[2].active = false;
+        let (slot, pick) = br_pick_voice_slot(&voices);
+        assert_eq!(pick, BrVoicePick::Free);
+        assert_eq!(slot, 2);
+    }
+
+    #[test]
+    fn br_release_tail_survives_new_note_when_voice_free() {
+        let mut br = BrSynth::new(48_000.0);
+        br.note_on(0, 60, 100);
+        br.note_off_latched(0, 60, 0.0);
+        assert!(
+            br.voices[0].releasing,
+            "first voice should ring after note off"
+        );
+        let amp_mid_release = br.voices[0].amp;
+
+        br.note_on(0, 62, 100);
+        assert_eq!(
+            br.voices[1].note, 62,
+            "new note should use a second slot"
+        );
+        assert!(
+            br.voices[0].releasing && br.voices[0].note == 60,
+            "release tail must not be stolen"
+        );
+        assert!(br.voices[1].steal_fade > 0.99);
+
+        let mut l = vec![0.0f32; 512];
+        let mut r = vec![0.0f32; 512];
+        let ctx = test_ctx(48_000.0);
+        br.render_split_stereo(&mut l, &mut r, ctx);
+        assert!(
+            br.voices[0].amp <= amp_mid_release + 0.05,
+            "releasing voice should keep decaying, amp={}",
+            br.voices[0].amp
+        );
+        let tail_energy: f32 = l.iter().chain(r.iter()).map(|s| s * s).sum();
+        assert!(
+            tail_energy > 1e-8,
+            "releasing voice should still be audible alongside the new note"
+        );
+    }
+
+    #[test]
+    fn br_steal_applies_fade_not_hard_amp_zero() {
+        let mut br = BrSynth::new(48_000.0);
+        for note in 48u8..54 {
+            br.note_on(0, note, 100);
+        }
+        assert_eq!(br.active_count(), MAX_BR_VOICES);
+        let mut l = vec![0.0f32; 2048];
+        let mut r = vec![0.0f32; 2048];
+        let ctx = test_ctx(48_000.0);
+        br.render_split_stereo(&mut l, &mut r, ctx);
+        let (_, pick) = br_pick_voice_slot(&br.voices);
+        assert_eq!(pick, BrVoicePick::StealHeld);
+
+        br.note_on(0, 72, 110);
+        let slot = br
+            .voices
+            .iter()
+            .position(|v| v.note == 72)
+            .expect("seventh note should allocate");
+        assert!(
+            br.voices[slot].steal_fade < 1.0,
+            "stolen slot should start steal_fade ramp"
+        );
+        assert!(
+            br.voices[slot].amp > 0.02,
+            "steal should preserve amp until fade/attack, got {}",
+            br.voices[slot].amp
+        );
+    }
+
+    #[test]
+    fn br_full_poly_steals_oldest_releasing_before_held() {
+        let mut voices = [BrVoice::silent(); MAX_BR_VOICES];
+        for (i, v) in voices.iter_mut().enumerate() {
+            v.active = true;
+            v.releasing = i < 3;
+            v.release_age = if i < 3 { 1.0 + i as f32 } else { 0.0 };
+            v.age = 5.0 + i as f32;
+        }
+        let (slot, pick) = br_pick_voice_slot(&voices);
+        assert_eq!(pick, BrVoicePick::StealReleasing);
+        assert_eq!(slot, 2, "oldest release tail (highest release_age)");
+
+        for v in voices.iter_mut() {
+            v.active = true;
+            v.releasing = true;
+            v.release_age = 1.0;
+        }
+        voices[4].release_age = 3.5;
+        let (slot, pick) = br_pick_voice_slot(&voices);
+        assert_eq!(pick, BrVoicePick::StealReleasing);
+        assert_eq!(slot, 4);
     }
 }

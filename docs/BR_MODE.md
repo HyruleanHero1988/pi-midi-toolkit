@@ -190,7 +190,7 @@ Start from **ENGINE** or widen **ROAR**.
 
 ## Known limits
 
-- **6** sounding notes at once. Steal releases first, then oldest. Long **AMP R** fills slots quickly.
+- **6** sounding notes at once. A new note takes any **inactive** slot first so a releasing tail keeps ringing; when all six are busy, allocation steals the **oldest release** (highest `release_age`), then the oldest held note. Unavoidable steals ramp output over **8 ms** (`BR_STEAL_FADE_SEC`) and keep the current amp level instead of snapping to zero. Long **AMP R** fills slots quickly.
 - Up to **4** unison copies per note, blended continuously — still the main CPU cost. Drop **UNISON** first if the Pi glitches.
 - Not a dual-layer CS-80: one voice slot per note plus unison, sub, and stack layers.
 - **DETUNE** / **SPREAD** matter most when multiple unison copies are audible.
