@@ -3038,11 +3038,7 @@ fn draw_br(scene: &mut Scene, model: &NativeModel) {
     scene.fill_rect(layout.synth_oct_up, 0x504945);
     scene.text_centered(layout.synth_oct_up, "OCT+", 0xffffff, 2);
 
-    let scope = layout.br_scope_rect();
-    scene.fill_rect(scope, 0x1d2021);
-    scene.text(scope.x + 8, scope.y + 6, "BR", 0xfe8019);
-    let active = jambox_core::BR_PRESETS[model.br_preset % jambox_core::BR_PRESET_COUNT].label;
-    scene.text(scope.x + 48, scope.y + 6, active, 0xa89984);
+    draw_br_scope(scene, model);
 
     let page = model.br_page % Layout::BR_PAGE_COUNT;
     let labels = jambox_core::BR_SLIDER_LABELS[page];
@@ -3239,6 +3235,44 @@ fn stroke_fm_link(
         prev_y = y;
     }
     scene.fill(ex - 3.0, ey - 3.0, 7.0, 7.0, color);
+}
+
+fn draw_br_scope(scene: &mut Scene, model: &NativeModel) {
+    let rect = model.layout.br_scope_rect();
+    if model.scope_live {
+        paint_scope_grid(scene, rect);
+        draw_live_stereo_scope(scene, rect, model, 0xfe8019);
+    } else {
+        paint_scope_grid(scene, rect);
+        draw_span_scope(
+            scene,
+            rect,
+            &model.scope_min,
+            &model.scope_max,
+            0xfe8019,
+        );
+    }
+    scene.text_scaled(
+        rect.x + 6,
+        rect.y + 4,
+        if model.scope_live { "LIVE" } else { "WAVE" },
+        0xa89984,
+        1,
+    );
+    let pre = model.status.br_pre_limit_peak;
+    let out = model.status.br_out_peak;
+    let clip = pre > 0.99 || out > 0.99;
+    if clip {
+        let flash = (model.frame / 12) % 2 == 0;
+        if flash {
+            let label = if pre > 0.99 && out <= 0.99 {
+                "CLIP+"
+            } else {
+                "CLIP"
+            };
+            scene.text_scaled(rect.x + rect.w - 52, rect.y + 4, label, 0x9d0006, 1);
+        }
+    }
 }
 
 fn draw_fm_scope(scene: &mut Scene, model: &NativeModel) {

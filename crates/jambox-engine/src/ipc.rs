@@ -133,6 +133,8 @@ impl StatusCache {
             arp_step: s.arp_step,
             arp_len: s.arp_len,
             arp_steps: s.arp_steps,
+            br_pre_limit_peak: s.br_pre_limit_peak,
+            br_out_peak: s.br_out_peak,
         }
     }
 }

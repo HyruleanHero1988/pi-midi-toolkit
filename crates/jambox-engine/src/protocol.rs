@@ -556,6 +556,10 @@ pub struct StatusReply {
     pub arp_len: u8,
     #[serde(default)]
     pub arp_steps: [i8; 16],
+    #[serde(default)]
+    pub br_pre_limit_peak: f32,
+    #[serde(default)]
+    pub br_out_peak: f32,
 }
 
 /// What the control thread decides to do with a request.

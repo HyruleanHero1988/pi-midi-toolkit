@@ -256,6 +256,17 @@ pub fn unison_voice_mix(voice_index: usize, unison: f32) -> f32 {
 /// Output fade-in after an unavoidable voice steal (~8 ms at 48 kHz).
 pub const BR_STEAL_FADE_SEC: f32 = 0.008;
 
+/// Chorus delay line (matches insert FX ensemble sizing).
+const BR_CHORUS_BUF_SEC: f32 = 0.050;
+const BR_CHORUS_BASE_SEC: f32 = 0.022;
+const BR_CHORUS_VOICE_OFFSET_SEC: f32 = 0.004;
+/// Shallow LFO travel at full CHORUS — Juno-class, not flange-depth.
+const BR_CHORUS_DEPTH_SEC: f32 = 0.0010;
+const BR_CHORUS_VOICES: usize = 3;
+const BR_CHORUS_ENSEMBLE_GAIN: f32 = 0.62;
+const BR_CHORUS_RATE_HZ_MIN: f32 = 0.12;
+const BR_CHORUS_RATE_HZ_SPAN: f32 = 0.38;
+
 /// Octave stack layer gain: `oct` 1 = +12 st, 2 = +24 st; no sub-0.33 dead zone.
 pub fn stack_octave_gain(stack: f32, octave: usize) -> f32 {
     let stack = stack.clamp(0.0, 1.0);
@@ -398,12 +409,14 @@ struct BrMasterFx {
     #[allow(dead_code)]
     drive_dc: f32,
     limit_env: f32,
+    pre_limit_peak: f32,
+    out_peak: f32,
 }
 
 impl BrMasterFx {
     fn new(sample_rate: f32) -> Self {
         let sr = sample_rate.max(8_000.0);
-        let clen = (sr * 0.05) as usize + 64;
+        let clen = (sr * BR_CHORUS_BUF_SEC) as usize + 64;
         let rlen = (sr * 1.8) as usize + 128;
         Self {
             sample_rate: sr,
@@ -417,7 +430,13 @@ impl BrMasterFx {
             drive_env: 0.01,
             drive_dc: 0.0,
             limit_env: 0.0,
+            pre_limit_peak: 0.0,
+            out_peak: 0.0,
         }
+    }
+
+    fn meter_peaks(&self) -> (f32, f32) {
+        (self.pre_limit_peak, self.out_peak)
     }
 
     fn process_stereo(&mut self, l: &mut [f32], r: &mut [f32], patch: &BrPatch) {
@@ -430,7 +449,8 @@ impl BrMasterFx {
         let damp = patch.reverb_damp;
 
         let pre_drive = 1.0 + drive.powf(1.1) * 18.0;
-        let chorus_rate = 0.15 + chorus_amt * 0.35;
+        self.pre_limit_peak = 0.0;
+        self.out_peak = 0.0;
         let comp_thr = 0.18 + (1.0 - comp) * 0.55;
         let comp_ratio = 1.0 + comp * 5.0;
         let rev_size = 0.25 + rev_mix * 0.7;
@@ -454,22 +474,47 @@ impl BrMasterFx {
             let clipped = soft_saturate(hot, drive);
             let restored = clipped / norm.max(0.5);
 
-            // Chorus (mono-in, stereo-out widener)
+            // Chorus: BBD ensemble (no feedback comb), stereo via staggered taps.
             let mut wet_l = restored;
             let mut wet_r = restored;
-            if chorus_amt > 0.01 {
-                self.chorus_phase += chorus_rate * dt * std::f32::consts::TAU;
-                if self.chorus_phase > std::f32::consts::TAU {
-                    self.chorus_phase -= std::f32::consts::TAU;
+            if chorus_amt > 0.001 {
+                let mix = br_chorus_wet_mix(chorus_amt);
+                let dry = 1.0 - mix;
+                let rate_hz =
+                    BR_CHORUS_RATE_HZ_MIN + chorus_amt * BR_CHORUS_RATE_HZ_SPAN;
+                self.chorus_phase += rate_hz * dt;
+                if self.chorus_phase >= 1.0 {
+                    self.chorus_phase -= 1.0;
                 }
-                let mod_ms = 0.003 + chorus_amt * 0.012;
-                let delay_samp = mod_ms * sr * (1.0 + self.chorus_phase.sin() * 0.5);
-                let read = read_delay(&self.chorus_buf, self.chorus_pos, delay_samp);
-                self.chorus_buf[self.chorus_pos] =
-                    restored * 0.7 + read * 0.25;
+                let center0 = BR_CHORUS_BASE_SEC * sr;
+                let voice_step = BR_CHORUS_VOICE_OFFSET_SEC * sr;
+                let travel = BR_CHORUS_DEPTH_SEC * sr * chorus_amt;
+                let two_pi = std::f32::consts::TAU;
+                let mut ens_l = 0.0f32;
+                let mut ens_r = 0.0f32;
+                for v in 0..BR_CHORUS_VOICES {
+                    let phase_off = v as f32 * two_pi / BR_CHORUS_VOICES as f32;
+                    let lfo = (self.chorus_phase * two_pi + phase_off).sin();
+                    let base = center0 + v as f32 * voice_step;
+                    let delay_samp =
+                        (base + travel * lfo).clamp(1.0, (clen.saturating_sub(2)) as f32);
+                    let tap = read_delay(&self.chorus_buf, self.chorus_pos, delay_samp);
+                    let pan = match v {
+                        1 => -0.55,
+                        2 => 0.55,
+                        _ => 0.0,
+                    };
+                    ens_l += tap * (1.0 - pan * 0.5);
+                    ens_r += tap * (1.0 + pan * 0.5);
+                }
+                ens_l /= BR_CHORUS_VOICES as f32;
+                ens_r /= BR_CHORUS_VOICES as f32;
+                self.chorus_buf[self.chorus_pos] = restored.clamp(-1.5, 1.5);
                 self.chorus_pos = (self.chorus_pos + 1) % clen;
-                wet_l = restored * (1.0 - chorus_amt * 0.35) + read * chorus_amt * 0.55;
-                wet_r = restored * (1.0 - chorus_amt * 0.35) - read * chorus_amt * 0.55;
+                let thick_l = restored + ens_l * BR_CHORUS_ENSEMBLE_GAIN;
+                let thick_r = restored + ens_r * BR_CHORUS_ENSEMBLE_GAIN;
+                wet_l = restored * dry + thick_l * mix;
+                wet_r = restored * dry + thick_r * mix;
             }
 
             // Glue compressor
@@ -502,6 +547,10 @@ impl BrMasterFx {
                 wet_r = wet_r * (1.0 - rev_mix * 0.55) + damped * rev_mix * 0.85;
             }
 
+            self.pre_limit_peak = self
+                .pre_limit_peak
+                .max(wet_l.abs().max(wet_r.abs()));
+
             // Safety limiter
             let peak = wet_l.abs().max(wet_r.abs());
             let lim_target = if peak > 0.92 { 0.92 / peak } else { 1.0 };
@@ -509,6 +558,10 @@ impl BrMasterFx {
             self.limit_env += lim_a * (lim_target - self.limit_env);
             wet_l = (wet_l * self.limit_env).tanh() * 0.96;
             wet_r = (wet_r * self.limit_env).tanh() * 0.96;
+
+            self.out_peak = self
+                .out_peak
+                .max(wet_l.abs().max(wet_r.abs()));
 
             l[i] = wet_l;
             r[i] = wet_r;
@@ -545,6 +598,11 @@ impl BrSynth {
 
     pub fn active_count(&self) -> usize {
         self.voices.iter().filter(|v| v.active).count()
+    }
+
+    /// Block peaks from the last `render_split_stereo` (pre- and post-limiter).
+    pub fn meter_peaks(&self) -> (f32, f32) {
+        self.fx.meter_peaks()
     }
 
     pub fn patch(&self) -> BrPatch {
@@ -855,6 +913,12 @@ fn soft_saturate(x: f32, drive: f32) -> f32 {
 }
 
 #[inline]
+fn br_chorus_wet_mix(unit: f32) -> f32 {
+    let unit = unit.clamp(0.0, 1.0);
+    1.0 - (1.0 - unit).powf(1.65)
+}
+
+#[inline]
 fn read_delay(buf: &[f32], write_pos: usize, delay_samp: f32) -> f32 {
     let len = buf.len();
     let delay_i = delay_samp.floor() as usize;
@@ -1087,6 +1151,73 @@ mod tests {
             "steal should preserve amp until fade/attack, got {}",
             br.voices[slot].amp
         );
+    }
+
+    #[test]
+    fn br_chorus_wet_mix_is_monotonic() {
+        let a = br_chorus_wet_mix(0.08);
+        let b = br_chorus_wet_mix(0.09);
+        assert!(a > 0.0 && b > a);
+        assert!(br_chorus_wet_mix(1.0) <= 1.0);
+    }
+
+    #[test]
+    fn br_chorus_output_stays_bounded_at_high_mix() {
+        let mut br = BrSynth::new(48_000.0);
+        br.set_preset(0);
+        br.set_param(18, 1.0);
+        br.note_on(0, 50, 100);
+        let mut l = vec![0.0f32; 8192];
+        let mut r = vec![0.0f32; 8192];
+        br.render_split_stereo(&mut l, &mut r, test_ctx(48_000.0));
+        let peak = l
+            .iter()
+            .chain(r.iter())
+            .fold(0.0f32, |m, &v| m.max(v.abs()));
+        assert!(
+            peak < 1.05,
+            "chorus + limiter should cap output, peak={peak}"
+        );
+        let (_, out_meter) = br.meter_peaks();
+        assert!(out_meter <= 1.05);
+    }
+
+    #[test]
+    fn br_chorus_low_slider_not_harsher_than_silence_baseline() {
+        let mut dry = BrSynth::new(48_000.0);
+        dry.set_param(18, 0.0);
+        dry.note_on(0, 55, 100);
+        let mut wet = BrSynth::new(48_000.0);
+        wet.set_param(18, 0.08);
+        wet.note_on(0, 55, 100);
+        let mut buf_d = vec![0.0f32; 4096];
+        let mut buf_dr = vec![0.0f32; 4096];
+        let mut buf_w = vec![0.0f32; 4096];
+        let mut buf_wr = vec![0.0f32; 4096];
+        let ctx = test_ctx(48_000.0);
+        dry.render_split_stereo(&mut buf_d, &mut buf_dr, ctx);
+        wet.render_split_stereo(&mut buf_w, &mut buf_wr, ctx);
+        fn roughness(buf: &[f32]) -> f32 {
+            let mut acc = 0.0f32;
+            for w in buf.windows(2) {
+                acc += (w[1] - w[0]).abs();
+            }
+            acc / buf.len() as f32
+        }
+        let r_d = roughness(&buf_d);
+        let r_w = roughness(&buf_w);
+        assert!(
+            r_w < r_d * 4.0 + 0.02,
+            "low chorus should not explode zipper energy (dry={r_d}, wet={r_w})"
+        );
+    }
+
+    #[test]
+    fn br_delay_read_is_continuous_under_fractional_delay() {
+        let buf = [0.0f32, 1.0, 0.0, -1.0, 0.0, 0.5];
+        let a = read_delay(&buf, 5, 1.25);
+        let b = read_delay(&buf, 5, 1.35);
+        assert!((a - b).abs() < 0.2, "fractional reads should move smoothly");
     }
 
     #[test]
