@@ -77,10 +77,10 @@ Hint in the code: "Distant motorway pad — wide, filtered, saturated." This is 
 
 | Slider | SWELL | ROAR | ENGINE |
 | --- | --- | --- | --- |
-| DETUNE | 0.42 (12.2 cents) | 0.28 (9.2 cents) | 0.55 (15.1 cents) |
+| DETUNE | 0.28 | 0.22 | 0.35 |
 | PWM | 0.38 (width 0.41) | 0.55 (width 0.55) | 0.42 (width 0.44) |
 | UNISON | 0.72 (target 3.16 voices) | 0.88 (target 3.64) | 0.62 (target 2.86) |
-| SPREAD | 0.55 (24.8 cents) | 0.72 (32.4 cents) | 0.85 (38.3 cents) |
+| SPREAD | 0.38 | 0.48 | 0.52 |
 | WIDTH | 0.82 | 0.65 | 0.92 |
 | SUB | 0.22 | 0.72 | 0.45 |
 | STACK | 0.35 (+12 at 78%) | 0.55 (+12 full, +24 ~3%) | 0.25 (+12 at 50%) |
@@ -106,10 +106,10 @@ On-screen labels, in order: DETUNE, PWM, UNISON, SPREAD, WIDTH, SUB, STACK, LEVE
 
 | Label | Range | What it does | Up / down | For big sounds |
 | --- | --- | --- | --- | --- |
-| DETUNE | 0–1 maps to 3–25 cents of extra offset (100 cents = one piano key). Always at least 3 cents in the formula. Applied per unison copy on top of SPREAD. | Adds a wavy pitch offset to each unison copy so the copies do not sit in a perfectly even grid. | Up: thicker, more out-of-tune. Down: tighter. | Leave it well above 0 when UNISON is high. The first copy gets no DETUNE scatter, so at UNISON 0 the note is on pitch. |
+| DETUNE | 0–1 (squared in engine). With UNISON and SPREAD sets unison width via `br_unison_spread_half_cents` (max **14 cents** outer spacing at full). | Widens the symmetric unison spread slightly; no per-voice sine wobble. | Up: wider ensemble. Down: tighter. | Factory values ~0.22–0.35. |
 | PWM | 0–1 maps to pulse width 0.10–0.92. Only the 38% pulse part of the mix changes. | Sets how wide the pulse wave's “on” portion is. Near 0.50 it is closer to a square (hollow). | Up or down away from the middle: thinner, reedier. Toward the middle: rounder and hollower. | Presets sit around 0.38–0.55. |
 | UNISON | 0–1 continuous. Engine uses `unison_voice_mix`: **target = 1 + knob × 3** (1.0–4.0). Each of the 4 copies gets gain = smoothstep(target − voice_index), then the sum is normalized. | Voices fade in smoothly from the bottom of the knob — at 0.05 the second copy is already ~7% in; no step at ~0.17. Fourth copy reaches full mix only near the top. | Up: thicker, more CPU. Down: thinner. Cap remains 4 copies. | 0.72–0.88 on the presets is already “big.” 4 copies × 6 notes is the budget cap. |
-| SPREAD | 0–1 maps to 0–45 cents of spacing between copies, centered on the copies UNISON actually sounds (`unison_cents`). | How far apart in pitch the unison copies are placed. | Up: wider chorused smear. Down: copies huddle. | Use with UNISON high. ENGINE uses 38.3 cents. |
+| SPREAD | 0–1 (squared). Same spread law as DETUNE; voices sit at symmetric slots with small fixed irrational ratios (`0.997…1.006`) so beating is not one steady wobble. | Primary width control paired with UNISON². | Up: wider. Down: near-unison thickening only. | SWELL **0.38**, ENGINE **0.52**. |
 | WIDTH | 0–1. Keyboard pan, not a generic widener. | Low notes lean left, high notes lean right; 0 = centered (`width_gains`). | Up: landscape stereo. Down: mono center. | ENGINE is 0.92. |
 | SUB | 0–1 maps to gain `knob × 0.55`. Off below ~0.02 (`sub_gain > 0.01`). | Square one octave below the note. | Up: chest rumble. Down: lighter. | ROAR 0.72. |
 | STACK | 0–1 continuous via `stack_octave_gain`. **+12 st:** knob 0.0–0.5 smoothstepped; **+24 st:** 0.5–1.0 smoothstepped. Layer level × **0.42** before mix. No 0.20 / 0.33 cutoff. Octaves track the played pitch, not a detuned unison copy. | One finger stacks higher octave saws. At 0.25 you get half-strength +12; at 0.35 ~78% +12; +24 only grows above 0.5. | Up: brighter, bigger. Down: thinner. | SWELL 0.35 adds strong +12 only; ROAR 0.55 is full +12. |

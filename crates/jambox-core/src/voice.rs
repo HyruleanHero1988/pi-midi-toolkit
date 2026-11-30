@@ -25,6 +25,7 @@ struct Voice {
     tone: f32,
     tone_lp: f32,
     tone_bp: f32,
+    aa_lp: f32,
     phase: f64,
     amp: f32,
     target_amp: f32,
@@ -58,6 +59,7 @@ impl Voice {
             tone: 1.0,
             tone_lp: 0.0,
             tone_bp: 0.0,
+            aa_lp: 0.0,
             phase: 0.0,
             amp: 0.0,
             target_amp: 0.0,
@@ -255,6 +257,7 @@ impl VoicePool {
             tone: tone.clamp(0.0, 1.0),
             tone_lp: 0.0,
             tone_bp: 0.0,
+            aa_lp: 0.0,
             phase: 0.0,
             amp: 0.0,
             target_amp: target,
@@ -540,6 +543,7 @@ impl VoicePool {
             let filter_tone = !use_lfo && static_tone < 0.985;
             let mut tone_lp = v.tone_lp;
             let mut tone_bp = v.tone_bp;
+            let mut aa_lp = v.aa_lp;
             let mut lfo_phase = ctx.tone_lfo_phase;
             let lfo_inc = std::f64::consts::TAU * ctx.tone_lfo_rate_hz.max(0.01) as f64
                 / ctx.sample_rate.max(8000.0) as f64;
@@ -563,6 +567,7 @@ impl VoicePool {
                 let i1 = (i0 + 1) & TABLE_MASK;
                 let frac = (v.phase - v.phase.floor()) as f32;
                 let mut s = mid[i0] * (1.0 - frac) + mid[i1] * frac;
+                s = crate::osc::wavetable_alias_smooth(s, phase_inc, ctx.sample_rate, &mut aa_lp);
                 if use_lfo {
                     lfo_phase += lfo_inc;
                     if lfo_phase > std::f64::consts::TAU {
@@ -602,6 +607,7 @@ impl VoicePool {
             }
             v.tone_lp = tone_lp;
             v.tone_bp = tone_bp;
+            v.aa_lp = aa_lp;
 
             if v.releasing && v.amp < 0.0005 {
                 *v = Voice::silent();
@@ -663,6 +669,7 @@ impl VoicePool {
             let filter_tone = !use_lfo && static_tone < 0.985;
             let mut tone_lp = v.tone_lp;
             let mut tone_bp = v.tone_bp;
+            let mut aa_lp = v.aa_lp;
             let mut lfo_phase = ctx.tone_lfo_phase;
             let lfo_inc = std::f64::consts::TAU * ctx.tone_lfo_rate_hz.max(0.01) as f64
                 / ctx.sample_rate.max(8000.0) as f64;
@@ -685,6 +692,7 @@ impl VoicePool {
                 let i1 = (i0 + 1) & TABLE_MASK;
                 let frac = (v.phase - v.phase.floor()) as f32;
                 let mut s = table[i0] * (1.0 - frac) + table[i1] * frac;
+                s = crate::osc::wavetable_alias_smooth(s, phase_inc, ctx.sample_rate, &mut aa_lp);
                 if use_lfo {
                     lfo_phase += lfo_inc;
                     if lfo_phase > std::f64::consts::TAU {
@@ -715,6 +723,7 @@ impl VoicePool {
             }
             v.tone_lp = tone_lp;
             v.tone_bp = tone_bp;
+            v.aa_lp = aa_lp;
 
             if v.releasing && v.amp < 0.0005 {
                 *v = Voice::silent();
@@ -787,6 +796,7 @@ impl VoicePool {
             let filter_tone = !use_lfo && static_tone < 0.985;
             let mut tone_lp = v.tone_lp;
             let mut tone_bp = v.tone_bp;
+            let mut aa_lp = v.aa_lp;
             let mut lfo_phase = ctx.tone_lfo_phase;
             let lfo_inc = std::f64::consts::TAU * ctx.tone_lfo_rate_hz.max(0.01) as f64
                 / ctx.sample_rate.max(8000.0) as f64;
@@ -809,6 +819,7 @@ impl VoicePool {
                 let i1 = (i0 + 1) & TABLE_MASK;
                 let frac = (v.phase - v.phase.floor()) as f32;
                 let mut s = table[i0] * (1.0 - frac) + table[i1] * frac;
+                s = crate::osc::wavetable_alias_smooth(s, phase_inc, ctx.sample_rate, &mut aa_lp);
                 if use_lfo {
                     lfo_phase += lfo_inc;
                     if lfo_phase > std::f64::consts::TAU {
@@ -839,6 +850,7 @@ impl VoicePool {
             }
             v.tone_lp = tone_lp;
             v.tone_bp = tone_bp;
+            v.aa_lp = aa_lp;
 
             if v.releasing && v.amp < 0.0005 {
                 *v = Voice::silent();
@@ -1276,6 +1288,25 @@ mod tests {
         assert!(
             z1 > z0 + z0 / 3,
             "a pad should glide on its saved drift while the slider sits at center, crossings {z0} → {z1}"
+        );
+    }
+
+    #[test]
+    fn high_note_alias_smooth_lowers_hf_energy() {
+        let bank = WaveBank::with_builtins();
+        let mut pool = VoicePool::new();
+        pool.note_on(0, 90, 127, 0);
+        let mut ctx = ctx();
+        ctx.attack_sec = 0.001;
+        let mut buf = vec![0.0f32; 8192];
+        pool.render_group(0, bank.table(1), &mut buf, ctx);
+        let sr = ctx.sample_rate;
+        let fund = crate::osc::goertzel_mag(&buf, sr, midi_to_hz(90) as f32).max(1e-8);
+        let hiss = crate::osc::goertzel_mag(&buf, sr, 10_500.0);
+        assert!(
+            hiss / fund < 0.45,
+            "SYN high-note HF/fund {}",
+            hiss / fund
         );
     }
 }

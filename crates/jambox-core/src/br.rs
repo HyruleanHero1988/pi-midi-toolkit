@@ -11,9 +11,6 @@ pub const MAX_BR_VOICES: usize = 6;
 pub const BR_UNISON_MAX: usize = 4;
 pub const BR_PRESET_COUNT: usize = 3;
 
-const TABLE_SIZE: usize = 2048;
-const TABLE_MASK: usize = TABLE_SIZE - 1;
-
 /// Factory starting points (not extra sliders — selected on the BR UI).
 #[derive(Debug, Clone, Copy)]
 pub struct BrPreset {
@@ -27,10 +24,10 @@ pub static BR_PRESETS: [BrPreset; BR_PRESET_COUNT] = [
         label: "SWELL",
         hint: "Slow brass — hold chords, ride filter",
         patch: BrPatch {
-            detune: 0.42,
+            detune: 0.28,
             pwm: 0.38,
             unison: 0.72,
-            spread: 0.55,
+            spread: 0.38,
             width: 0.82,
             sub: 0.22,
             stack: 0.35,
@@ -55,10 +52,10 @@ pub static BR_PRESETS: [BrPreset; BR_PRESET_COUNT] = [
         label: "ROAR",
         hint: "Low oppressive drone — few notes, long release",
         patch: BrPatch {
-            detune: 0.28,
+            detune: 0.22,
             pwm: 0.55,
             unison: 0.88,
-            spread: 0.72,
+            spread: 0.48,
             width: 0.65,
             sub: 0.72,
             stack: 0.55,
@@ -83,10 +80,10 @@ pub static BR_PRESETS: [BrPreset; BR_PRESET_COUNT] = [
         label: "ENGINE",
         hint: "Distant motorway pad — wide, filtered, saturated",
         patch: BrPatch {
-            detune: 0.55,
+            detune: 0.35,
             pwm: 0.42,
             unison: 0.62,
-            spread: 0.85,
+            spread: 0.52,
             width: 0.92,
             sub: 0.45,
             stack: 0.25,
@@ -236,6 +233,36 @@ pub fn br_slider_index(page: usize, col: usize) -> usize {
     base + (col % BR_SLIDERS_PER_PAGE)
 }
 
+/// Max cents between the outermost unison copies (symmetric about the played note).
+pub const BR_UNISON_SPREAD_MAX_CENTS: f32 = 14.0;
+
+/// Slight fixed ratios so stacked copies do not share one beat frequency.
+const BR_UNISON_VOICE_RATIO: [f32; BR_UNISON_MAX] = [0.997, 1.002, 0.994, 1.006];
+
+/// Half-width of the symmetric unison spread in cents (UNISON knob is primary).
+pub fn br_unison_spread_half_cents(unison: f32, spread: f32, detune: f32) -> f32 {
+    let u = unison.clamp(0.0, 1.0);
+    let s = spread.clamp(0.0, 1.0);
+    let d = detune.clamp(0.0, 1.0);
+  // Squared knobs: subtle at the bottom; SPREAD / DETUNE add width on top of UNISON.
+    let blend = u * u * (0.50 + 0.25 * s * s + 0.25 * d * d);
+    (BR_UNISON_SPREAD_MAX_CENTS * 0.5) * blend.sqrt().min(1.0)
+}
+
+/// Detune for one unison copy; mean pitch stays on the key (slots −1.5…+1.5).
+pub fn br_unison_voice_cents(voice_index: usize, unison: f32, spread: f32, detune: f32) -> f32 {
+    if voice_index >= BR_UNISON_MAX {
+        return 0.0;
+    }
+    let half = br_unison_spread_half_cents(unison, spread, detune);
+    if half < 1e-6 {
+        return 0.0;
+    }
+    let slot = voice_index as f32 - (BR_UNISON_MAX as f32 - 1.0) * 0.5;
+    let scale = half / ((BR_UNISON_MAX as f32 - 1.0) * 0.5);
+    slot * scale * BR_UNISON_VOICE_RATIO[voice_index]
+}
+
 /// Continuous unison: voice `u` mix gain from the UNISON slider (1..4 cap).
 pub fn unison_voice_mix(voice_index: usize, unison: f32) -> f32 {
     if voice_index >= BR_UNISON_MAX {
@@ -251,15 +278,6 @@ pub fn unison_voice_mix(voice_index: usize, unison: f32) -> f32 {
     } else {
         t * t * (3.0 - 2.0 * t)
     }
-}
-
-/// Pitch offset (cents) of unison copy `u`: SPREAD fan centred on the copies
-/// UNISON actually sounds, plus a fixed irregular DETUNE scatter so copies
-/// never beat in lockstep.
-pub fn unison_cents(voice_index: usize, unison: f32, spread_cents: f32, detune_cents: f32) -> f32 {
-    let u = voice_index as f32;
-    let centre = unison.clamp(0.0, 1.0) * (BR_UNISON_MAX as f32 - 1.0) * 0.5;
-    (u - centre) * spread_cents + (u * 1.73).sin() * detune_cents
 }
 
 #[inline]
@@ -347,7 +365,13 @@ struct BrVoice {
     pedal: bool,
     /// Ramps 0→1 after steal to avoid a click when pitch/envelope restart.
     steal_fade: f32,
+    /// Slow analog-style pitch wobble (radians).
+    drift_phase: f32,
+    drift_rate: f32,
 }
+
+/// Max slow drift applied on top of unison detune (cents peak).
+const BR_ANALOG_DRIFT_CENTS: f32 = 2.2;
 
 impl BrVoice {
     const fn silent() -> Self {
@@ -375,6 +399,8 @@ impl BrVoice {
             hp_state: 0.0,
             pedal: false,
             steal_fade: 1.0,
+            drift_phase: 0.0,
+            drift_rate: 0.35,
         }
     }
 }
@@ -708,9 +734,21 @@ impl BrSynth {
         v.pitch_env = keep_pitch_env;
         v.bend_semis = 0.0;
         v.vel = vel;
-        v.phase = [0.0; BR_UNISON_MAX];
-        v.phase_sub = 0.0;
         v.phase_stack = 0.0;
+        if fresh {
+            for u in 0..BR_UNISON_MAX {
+                v.phase[u] = ((note as f64 * 0.113 + u as f64 * 0.271 + self.serial as f64 * 0.017)
+                    % 1.0)
+                    .max(0.0);
+            }
+            v.phase_sub = (note as f64 * 0.053) % 1.0;
+            v.drift_phase = (note as f32 * 0.31 + self.serial as f32 * 0.019).fract()
+                * std::f32::consts::TAU;
+            v.drift_rate = 0.22 + (note as f32 * 0.013).fract() * 0.28;
+        } else {
+            v.phase = [0.0; BR_UNISON_MAX];
+            v.phase_sub = 0.0;
+        }
         v.phase_ring = 0.0;
         v.lp = 0.0;
         v.hp = 0.0;
@@ -755,8 +793,6 @@ impl BrSynth {
         let brilliance = patch.brilliance;
 
         let unison_unit = patch.unison;
-        let spread_cents = patch.spread * 45.0;
-        let detune_cents = 3.0 + patch.detune * 22.0;
         let pwm = 0.1 + patch.pwm * 0.82;
         let sub_gain = patch.sub * 0.55;
         let stack = patch.stack;
@@ -764,9 +800,9 @@ impl BrSynth {
         for u in 0..BR_UNISON_MAX {
             unison_norm += unison_voice_mix(u, unison_unit);
         }
-        unison_norm = unison_norm.max(1.0);
-        let uni_ratio: [f64; BR_UNISON_MAX] = std::array::from_fn(|u| {
-            cents_to_ratio(unison_cents(u, unison_unit, spread_cents, detune_cents))
+        let unison_scale = 1.0 / unison_norm.max(1.0).sqrt();
+        let uni_cents: [f32; BR_UNISON_MAX] = std::array::from_fn(|u| {
+            br_unison_voice_cents(u, unison_unit, patch.spread, patch.detune)
         });
 
         let width = patch.width;
@@ -839,15 +875,19 @@ impl BrSynth {
                     if uni_mix < 1e-5 {
                         continue;
                     }
-                    let inc = note_hz as f64 * uni_ratio[u] * pitch_mul as f64 / sr as f64;
+                    v.drift_phase += dt * v.drift_rate;
+                    let drift_cents = v.drift_phase.sin() * BR_ANALOG_DRIFT_CENTS;
+                    let uni_mul = cents_to_ratio(uni_cents[u] + drift_cents);
+                    let inc = note_hz as f64 * uni_mul * pitch_mul as f64 / sr as f64;
                     v.phase[u] += inc;
                     if v.phase[u] >= 1.0 {
                         v.phase[u] -= 1.0;
                     }
                     let frac = v.phase[u] as f32;
-                    let saw = 2.0 * frac - 1.0;
-                    let pulse = if frac < pwm { 1.0 } else { -1.0 };
-                    let osc = (saw * 0.62 + pulse * 0.38) * uni_mix / unison_norm;
+                    let inc_f = inc as f32;
+                    let osc = crate::osc::br_saw_pulse_mix(frac, inc_f, pwm)
+                        * uni_mix
+                        * unison_scale;
 
                     let pan = (u as f32 / (BR_UNISON_MAX as f32 - 1.0).max(1.0) - 0.5) * 0.35;
                     voice_l += osc * (1.0 - pan);
@@ -861,15 +901,17 @@ impl BrSynth {
                     if v.phase_sub >= 1.0 {
                         v.phase_sub -= 1.0;
                     }
-                    let sub = if (v.phase_sub as f32) < 0.5 { 1.0 } else { -1.0 };
+                    let psub = v.phase_sub as f32;
+                    let inc_sub_f = inc_sub as f32;
+                    let sub = crate::osc::pulse_polyblep(psub, inc_sub_f, 0.5);
                     voice_l += sub * sub_gain * 0.5;
                     voice_r += sub * sub_gain * 0.5;
                 }
 
                 // Octave stack (+12 / +24), continuous from low STACK values.
                 // Own phase at the played pitch: unison copies are detuned.
-                let inc_stack = note_hz as f64 * pitch_mul as f64 / sr as f64;
-                v.phase_stack += inc_stack;
+                let inc_note = note_hz as f64 * pitch_mul as f64 / sr as f64;
+                v.phase_stack += inc_note;
                 if v.phase_stack >= 1.0 {
                     v.phase_stack -= 1.0;
                 }
@@ -879,9 +921,14 @@ impl BrSynth {
                     if layer < 1e-5 {
                         continue;
                     }
-                    let ph = v.phase_stack * 2f64.powi(oct as i32);
+                    let mul = 2f64.powi(oct as i32);
+                    let ph = v.phase_stack * mul;
                     let frac = (ph - ph.floor()) as f32;
-                    let saw = (2.0 * frac - 1.0) * stack_gain * layer / 2.0;
+                    let inc_stack = (inc_note * mul) as f32;
+                    let saw = crate::osc::saw_polyblep(frac, inc_stack)
+                        * stack_gain
+                        * layer
+                        / 2.0;
                     voice_l += saw;
                     voice_r += saw;
                 }
@@ -904,7 +951,7 @@ impl BrSynth {
                 let in_s = (voice_l + voice_r) * 0.5 * v.amp * v.vel * level;
                 v.hp_state += hp_a * (in_s - v.hp_state);
                 let hp_out = in_s - v.hp_state;
-                let lp_in = hp_out + fb * (v.lp - v.lp_state[0]);
+                let lp_in = hp_out + fb * (v.lp - v.lp_state[0]).tanh();
                 v.lp_state[0] += lp_a * (lp_in - v.lp_state[0]);
                 v.lp_state[1] += lp_a * (v.lp_state[0] - v.lp_state[1]);
                 v.lp = v.lp_state[1];
@@ -1092,6 +1139,54 @@ mod tests {
         assert_eq!(br_ui_param_index(2, 6), None);
         assert_eq!(br_ui_param_index(0, 3), Some(3)); // OSC linear
         assert_eq!(br_ui_param_index(1, 7), Some(15)); // TONE linear
+    }
+
+    #[test]
+    fn unison_spread_half_cents_curve() {
+        let at_01 = br_unison_spread_half_cents(0.1, 0.5, 0.5);
+        let at_025 = br_unison_spread_half_cents(0.25, 0.5, 0.5);
+        let at_05 = br_unison_spread_half_cents(0.5, 0.5, 0.5);
+        let at_10 = br_unison_spread_half_cents(1.0, 0.5, 0.5);
+        assert!(at_01 < 1.0, "low UNISON should stay under ~1c half-width, got {at_01}");
+        assert!(at_025 < at_05 && at_05 < at_10);
+        assert!(at_10 <= BR_UNISON_SPREAD_MAX_CENTS * 0.5 + 1e-3);
+        assert!(at_10 >= 5.0);
+    }
+
+    #[test]
+    fn unison_voice_cents_centered_and_bounded() {
+        for &(u, s, d) in &[(0.1, 0.5, 0.5), (0.72, 0.38, 0.28), (1.0, 1.0, 1.0)] {
+            let half = br_unison_spread_half_cents(u, s, d);
+            let outer = br_unison_voice_cents(BR_UNISON_MAX - 1, u, s, d).abs();
+            assert!(outer <= half * 1.01 + 1e-3);
+            let mut weighted = 0.0f32;
+            let mut mass = 0.0f32;
+            for vi in 0..BR_UNISON_MAX {
+                let mix = unison_voice_mix(vi, u);
+                let c = br_unison_voice_cents(vi, u, s, d);
+                weighted += c * mix;
+                mass += mix;
+            }
+            if mass > 0.01 {
+                assert!(
+                    (weighted / mass).abs() < 1.5,
+                    "pitch centroid should stay near 0, got {}",
+                    weighted / mass
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn unison_spread_not_legacy_37_cent_ghost() {
+        // Old law: spread 0.55 → voice 3 at +0.55*45*1.5 ≈ +37.1 cents.
+        let legacy = 0.55 * 45.0 * 1.5;
+        assert!((legacy - 37.125_f32).abs() < 0.01);
+        let modern = br_unison_voice_cents(3, 0.72, 0.55, 0.42).abs();
+        assert!(
+            modern < 12.0,
+            "preset-class spread should not recreate +37c copy, got {modern}"
+        );
     }
 
     #[test]
@@ -1312,28 +1407,18 @@ mod tests {
     }
 
     #[test]
-    fn unison_copies_stay_within_a_semitone_at_max_spread() {
-        let spread_cents = 45.0;
-        let detune_cents = 25.0;
+    fn unison_copies_stay_near_note_at_max_knobs() {
         for u in 0..BR_UNISON_MAX {
-            let ratio = cents_to_ratio(unison_cents(u, 1.0, spread_cents, detune_cents));
-            let semis = 12.0 * ratio.log2();
-            assert!(
-                semis.abs() < 1.0,
-                "unison copy {u} sits {semis:.2} st off the note — chords turn into clusters"
-            );
+            let cents = br_unison_voice_cents(u, 1.0, 1.0, 1.0);
+            for drift in [-BR_ANALOG_DRIFT_CENTS, BR_ANALOG_DRIFT_CENTS] {
+                let real_cents = 1200.0 * cents_to_ratio(cents + drift).log2();
+                assert!(
+                    real_cents.abs() < 25.0,
+                    "unison copy {u} sits {real_cents:.1} cents off — chords turn into clusters"
+                );
+            }
         }
         assert!((cents_to_ratio(1200.0) - 2.0).abs() < 1e-9);
-    }
-
-    #[test]
-    fn unison_fan_centres_on_sounding_copies() {
-        // UNISON 0 leaves one copy; it must sit on the note, not a fan edge.
-        assert!(unison_cents(0, 0.0, 45.0, 25.0).abs() < 1e-4);
-        // Full UNISON: SPREAD fan is symmetric (DETUNE scatter aside).
-        let lo = unison_cents(0, 1.0, 40.0, 0.0);
-        let hi = unison_cents(BR_UNISON_MAX - 1, 1.0, 40.0, 0.0);
-        assert!((lo + hi).abs() < 1e-4, "fan edges {lo} / {hi}");
     }
 
     #[test]
@@ -1354,19 +1439,65 @@ mod tests {
         let mut br = BrSynth::new(sr);
         br.set_preset(0);
         br.note_on(0, 48, 100);
-        let mut l = vec![0.0f32; 48_000];
-        let mut r = vec![0.0f32; 48_000];
-        for _ in 0..2 {
-            br.render_split_stereo(&mut l, &mut r, ctx);
+        let mut warm_l = vec![0.0f32; 48_000];
+        let mut warm_r = vec![0.0f32; 48_000];
+        br.render_split_stereo(&mut warm_l, &mut warm_r, ctx);
+        // 4 s Hann window: ~0.5 Hz main lobe resolves copies a few Hz off C3.
+        let n = 192_000;
+        let mut l = vec![0.0f32; n];
+        let mut r = vec![0.0f32; n];
+        br.render_split_stereo(&mut l, &mut r, ctx);
+        for (i, s) in l.iter_mut().enumerate() {
+            let w = 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / n as f32).cos();
+            *s *= w;
         }
+        let band = |hz: f32, lo_cents: f32, hi_cents: f32| -> f32 {
+            let lo = hz * 2f32.powf(lo_cents / 1200.0);
+            let hi = hz * 2f32.powf(hi_cents / 1200.0);
+            let mut f = lo;
+            let mut e = 0.0;
+            while f <= hi {
+                e += goertzel(&l, f, sr);
+                f += 0.1;
+            }
+            e
+        };
         let f0 = midi_to_hz(48.0);
-        let on_pitch = goertzel(&l, f0, sr) + goertzel(&l, 2.0 * f0, sr);
-        // Pre-fix the outer copy landed ~4.5 st flat (cents/100 ≠ cents/1200).
-        let flat = f0 * 2f32.powf(-37.0 / 100.0);
-        let stray = goertzel(&l, flat, sr) + goertzel(&l, 2.0 * flat, sr);
+        let mut on_pitch = 0.0;
+        let mut off_pitch = 0.0;
+        for h in [f0, 2.0 * f0] {
+            on_pitch += band(h, -12.0, 12.0);
+            off_pitch += band(h, -150.0, -30.0) + band(h, 30.0, 150.0);
+        }
+        // With cents/100 the unison copies smeared up to ~±70 cents off the key.
         assert!(
-            on_pitch > stray * 20.0,
-            "SWELL C3 energy should sit on C3, on={on_pitch} stray={stray}"
+            on_pitch > off_pitch * 50.0,
+            "SWELL C3 energy should sit on C3, on={on_pitch} off={off_pitch}"
+        );
+    }
+
+    #[test]
+    fn br_rendered_osc_low_alias_energy() {
+        let ctx = test_ctx(48_000.0);
+        let mut br = BrSynth::new(48_000.0);
+        br.set_preset(1);
+        br.patch.unison = 1.0;
+        br.patch.spread = 0.45;
+        br.patch.detune = 0.4;
+        br.note_on(0, 67, 110);
+        let mut l = vec![0.0f32; 12_288];
+        let mut r = vec![0.0f32; 12_288];
+        for chunk in l.chunks_mut(512) {
+            let n = chunk.len();
+            br.render_split_stereo(chunk, &mut r[..n], ctx);
+        }
+        let sr = 48_000.0;
+        let fund = crate::osc::goertzel_mag(&l, sr, 440.0).max(1e-8);
+        let alias_hi = crate::osc::goertzel_mag(&l, sr, 9_500.0);
+        assert!(
+            alias_hi / fund < 0.18,
+            "BR unison render alias/fund {}",
+            alias_hi / fund
         );
     }
 
