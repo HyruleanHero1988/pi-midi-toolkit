@@ -27,10 +27,10 @@ pub static BR_PRESETS: [BrPreset; BR_PRESET_COUNT] = [
         label: "SWELL",
         hint: "Slow brass — hold chords, ride filter",
         patch: BrPatch {
-            detune: 0.42,
+            detune: 0.28,
             pwm: 0.38,
             unison: 0.72,
-            spread: 0.55,
+            spread: 0.38,
             width: 0.82,
             sub: 0.22,
             stack: 0.35,
@@ -55,10 +55,10 @@ pub static BR_PRESETS: [BrPreset; BR_PRESET_COUNT] = [
         label: "ROAR",
         hint: "Low oppressive drone — few notes, long release",
         patch: BrPatch {
-            detune: 0.28,
+            detune: 0.22,
             pwm: 0.55,
             unison: 0.88,
-            spread: 0.72,
+            spread: 0.48,
             width: 0.65,
             sub: 0.72,
             stack: 0.55,
@@ -83,10 +83,10 @@ pub static BR_PRESETS: [BrPreset; BR_PRESET_COUNT] = [
         label: "ENGINE",
         hint: "Distant motorway pad — wide, filtered, saturated",
         patch: BrPatch {
-            detune: 0.55,
+            detune: 0.35,
             pwm: 0.42,
             unison: 0.62,
-            spread: 0.85,
+            spread: 0.52,
             width: 0.92,
             sub: 0.45,
             stack: 0.25,
@@ -234,6 +234,36 @@ pub fn br_ui_param_index(page: usize, slider: usize) -> Option<usize> {
 pub fn br_slider_index(page: usize, col: usize) -> usize {
     let base = (page % 3) * BR_SLIDERS_PER_PAGE;
     base + (col % BR_SLIDERS_PER_PAGE)
+}
+
+/// Max cents between the outermost unison copies (symmetric about the played note).
+pub const BR_UNISON_SPREAD_MAX_CENTS: f32 = 14.0;
+
+/// Slight fixed ratios so stacked copies do not share one beat frequency.
+const BR_UNISON_VOICE_RATIO: [f32; BR_UNISON_MAX] = [0.997, 1.002, 0.994, 1.006];
+
+/// Half-width of the symmetric unison spread in cents (UNISON knob is primary).
+pub fn br_unison_spread_half_cents(unison: f32, spread: f32, detune: f32) -> f32 {
+    let u = unison.clamp(0.0, 1.0);
+    let s = spread.clamp(0.0, 1.0);
+    let d = detune.clamp(0.0, 1.0);
+  // Squared knobs: subtle at the bottom; SPREAD / DETUNE add width on top of UNISON.
+    let blend = u * u * (0.50 + 0.25 * s * s + 0.25 * d * d);
+    (BR_UNISON_SPREAD_MAX_CENTS * 0.5) * blend.sqrt().min(1.0)
+}
+
+/// Detune for one unison copy; mean pitch stays on the key (slots −1.5…+1.5).
+pub fn br_unison_voice_cents(voice_index: usize, unison: f32, spread: f32, detune: f32) -> f32 {
+    if voice_index >= BR_UNISON_MAX {
+        return 0.0;
+    }
+    let half = br_unison_spread_half_cents(unison, spread, detune);
+    if half < 1e-6 {
+        return 0.0;
+    }
+    let slot = voice_index as f32 - (BR_UNISON_MAX as f32 - 1.0) * 0.5;
+    let scale = half / ((BR_UNISON_MAX as f32 - 1.0) * 0.5);
+    slot * scale * BR_UNISON_VOICE_RATIO[voice_index]
 }
 
 /// Continuous unison: voice `u` mix gain from the UNISON slider (1..4 cap).
@@ -738,8 +768,6 @@ impl BrSynth {
         let brilliance = patch.brilliance;
 
         let unison_unit = patch.unison;
-        let spread_cents = patch.spread * 45.0;
-        let detune_cents = 3.0 + patch.detune * 22.0;
         let pwm = 0.1 + patch.pwm * 0.82;
         let sub_gain = patch.sub * 0.55;
         let stack = patch.stack;
@@ -819,8 +847,8 @@ impl BrSynth {
                     if uni_mix < 1e-5 {
                         continue;
                     }
-                    let cents = (u as f32 - (BR_UNISON_MAX as f32 - 1.0) * 0.5) * spread_cents
-                        + (u as f32 * 1.73).sin() * detune_cents;
+                    let cents =
+                        br_unison_voice_cents(u, unison_unit, patch.spread, patch.detune);
                     let uni_mul = 2f64.powf((cents / 100.0) as f64);
                     let inc = note_hz as f64 * uni_mul * pitch_mul as f64 / sr as f64;
                     v.phase[u] += inc;
@@ -1069,6 +1097,54 @@ mod tests {
         assert_eq!(br_ui_param_index(2, 6), None);
         assert_eq!(br_ui_param_index(0, 3), Some(3)); // OSC linear
         assert_eq!(br_ui_param_index(1, 7), Some(15)); // TONE linear
+    }
+
+    #[test]
+    fn unison_spread_half_cents_curve() {
+        let at_01 = br_unison_spread_half_cents(0.1, 0.5, 0.5);
+        let at_025 = br_unison_spread_half_cents(0.25, 0.5, 0.5);
+        let at_05 = br_unison_spread_half_cents(0.5, 0.5, 0.5);
+        let at_10 = br_unison_spread_half_cents(1.0, 0.5, 0.5);
+        assert!(at_01 < 1.0, "low UNISON should stay under ~1c half-width, got {at_01}");
+        assert!(at_025 < at_05 && at_05 < at_10);
+        assert!(at_10 <= BR_UNISON_SPREAD_MAX_CENTS * 0.5 + 1e-3);
+        assert!(at_10 >= 5.0);
+    }
+
+    #[test]
+    fn unison_voice_cents_centered_and_bounded() {
+        for &(u, s, d) in &[(0.1, 0.5, 0.5), (0.72, 0.38, 0.28), (1.0, 1.0, 1.0)] {
+            let half = br_unison_spread_half_cents(u, s, d);
+            let outer = br_unison_voice_cents(BR_UNISON_MAX - 1, u, s, d).abs();
+            assert!(outer <= half * 1.01 + 1e-3);
+            let mut weighted = 0.0f32;
+            let mut mass = 0.0f32;
+            for vi in 0..BR_UNISON_MAX {
+                let mix = unison_voice_mix(vi, u);
+                let c = br_unison_voice_cents(vi, u, s, d);
+                weighted += c * mix;
+                mass += mix;
+            }
+            if mass > 0.01 {
+                assert!(
+                    (weighted / mass).abs() < 1.5,
+                    "pitch centroid should stay near 0, got {}",
+                    weighted / mass
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn unison_spread_not_legacy_37_cent_ghost() {
+        // Old law: spread 0.55 → voice 3 at +0.55*45*1.5 ≈ +37.1 cents.
+        let legacy = 0.55 * 45.0 * 1.5;
+        assert!((legacy - 37.125_f32).abs() < 0.01);
+        let modern = br_unison_voice_cents(3, 0.72, 0.55, 0.42).abs();
+        assert!(
+            modern < 12.0,
+            "preset-class spread should not recreate +37c copy, got {modern}"
+        );
     }
 
     #[test]
