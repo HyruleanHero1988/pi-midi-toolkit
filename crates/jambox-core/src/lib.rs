@@ -38,7 +38,8 @@ pub use arp::{
 };
 pub use br::{
     br_slider_index, br_ui_param_index, pack_br_param, stack_octave_gain, unpack_br_param,
-    unison_voice_mix, BrPatch, BrPreset, BrSynth, BR_PAGE_LABELS,
+    br_unison_spread_half_cents, br_unison_voice_cents, unison_voice_mix, BrPatch, BrPreset,
+    BrSynth, BR_PAGE_LABELS, BR_UNISON_SPREAD_MAX_CENTS,
     BR_PARAM_COUNT, BR_PRESET_COUNT, BR_PRESETS, BR_SLIDER_LABELS, BR_SLIDERS_PER_PAGE,
     BR_UNISON_MAX, MAX_BR_VOICES,
 };
