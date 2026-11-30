@@ -25,6 +25,7 @@ mod fx;
 mod kaoss;
 mod tempo_fx;
 mod mix;
+mod osc;
 mod punch;
 mod repeat;
 mod seq_cue;
@@ -38,8 +39,8 @@ pub use arp::{
 };
 pub use br::{
     br_slider_index, br_ui_param_index, pack_br_param, stack_octave_gain, unpack_br_param,
-    br_unison_spread_half_cents, br_unison_voice_cents, unison_voice_mix, BrPatch, BrPreset,
-    BrSynth, BR_PAGE_LABELS, BR_UNISON_SPREAD_MAX_CENTS,
+    br_poly_gain, br_unison_spread_half_cents, br_unison_voice_cents, unison_voice_mix,
+    BrPatch, BrPreset, BrSynth, BR_PAGE_LABELS, BR_UNISON_SPREAD_MAX_CENTS,
     BR_PARAM_COUNT, BR_PRESET_COUNT, BR_PRESETS, BR_SLIDER_LABELS, BR_SLIDERS_PER_PAGE,
     BR_UNISON_MAX, MAX_BR_VOICES,
 };
@@ -48,6 +49,7 @@ pub use clip::{
     MAX_CLIPS, SEQ_CLIP_SLOT, SEQ_DRUM_MIX_SLOT, SEQ_KAOSS_MIX_SLOT,
 };
 pub use mix::{morph_side, note_presence, note_sweep, sweep_gains, width_gains, MixSource};
+pub use osc::{br_saw_pulse_mix, goertzel_mag, poly_blep, pulse_polyblep, saw_polyblep};
 pub use command::{
     Command, EmitMode, FxParam, FxTarget, ScheduledCommand, SynthParam, MAX_BLOCK_COMMANDS,
 };
