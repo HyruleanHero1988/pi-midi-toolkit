@@ -374,13 +374,6 @@ impl Sequence {
         layer.events = keep;
     }
 
-    fn backbone_event_on_row_step(&self, e: &RecEvent, step: usize, row: usize, step_dt: f64) -> bool {
-        e.on
-            && e.channel == DRUM_CHANNEL
-            && drum_model_for_note(e.note) == backbone_grid_row_drum_model(row)
-            && quantize_step(e.t, step_dt, self.cycle_len) == step
-    }
-
     fn backbone_grid_cell_on(&self, step: usize, row: usize, _midi: u8) -> bool {
         let Some(layer) = self.layers.first() else {
             return false;
@@ -389,30 +382,27 @@ impl Sequence {
             return false;
         }
         let step_dt = self.cycle_len / BACKBONE_GRID_STEPS as f64;
-        layer
-            .events
-            .iter()
-            .any(|e| self.backbone_event_on_row_step(e, step, row, step_dt))
+        layer.events.iter().any(|e| {
+            backbone_event_on_row_step(e, step, row, step_dt, self.cycle_len)
+        })
     }
 
     fn toggle_backbone_grid_cell(&mut self, step: usize, row: usize, midi: u8) -> bool {
-        let Some(layer) = self.layers.first_mut() else {
-            return false;
-        };
         if self.cycle_len <= 0.0 || step >= BACKBONE_GRID_STEPS {
             return false;
         }
-        let step_dt = self.cycle_len / BACKBONE_GRID_STEPS as f64;
+        let cycle_len = self.cycle_len;
+        let step_dt = cycle_len / BACKBONE_GRID_STEPS as f64;
         let t_hit = step as f64 * step_dt;
-        let on_now = layer
-            .events
-            .iter()
-            .any(|e| self.backbone_event_on_row_step(e, step, row, step_dt));
+        let Some(layer) = self.layers.first_mut() else {
+            return false;
+        };
+        let on_now = layer.events.iter().any(|e| {
+            backbone_event_on_row_step(e, step, row, step_dt, cycle_len)
+        });
         if on_now {
             layer.events.retain(|e| {
-                !(e.channel == DRUM_CHANNEL
-                    && drum_model_for_note(e.note) == backbone_grid_row_drum_model(row)
-                    && quantize_step(e.t, step_dt, self.cycle_len) == step)
+                !backbone_event_matches_row_step(e, row, step, step_dt, cycle_len)
             });
         } else {
             layer.events.push(RecEvent {
@@ -514,6 +504,31 @@ fn collapse_drum_repeat_bursts(events: &mut Vec<RecEvent>, bpm: f32) {
     }
     other.sort_by(event_order);
     *events = other;
+}
+
+fn backbone_event_on_row_step(
+    e: &RecEvent,
+    step: usize,
+    row: usize,
+    step_dt: f64,
+    cycle_len: f64,
+) -> bool {
+    e.on
+        && e.channel == DRUM_CHANNEL
+        && drum_model_for_note(e.note) == backbone_grid_row_drum_model(row)
+        && quantize_step(e.t, step_dt, cycle_len) == step
+}
+
+fn backbone_event_matches_row_step(
+    e: &RecEvent,
+    row: usize,
+    step: usize,
+    step_dt: f64,
+    cycle_len: f64,
+) -> bool {
+    e.channel == DRUM_CHANNEL
+        && drum_model_for_note(e.note) == backbone_grid_row_drum_model(row)
+        && quantize_step(e.t, step_dt, cycle_len) == step
 }
 
 /// Bucket a timestamp into a backbone grid step. Uses floor so late hits inside
