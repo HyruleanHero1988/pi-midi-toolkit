@@ -438,6 +438,38 @@ fn br_pick_voice_slot(voices: &[BrVoice]) -> (usize, BrVoicePick) {
     (held.map(|(i, _)| i).unwrap_or(0), BrVoicePick::StealHeld)
 }
 
+struct BrDriveCoeffs {
+    drive: f32,
+    pre_drive: f32,
+    /// Saturator input at the auto-level target, and its output.
+    hot_ref: f32,
+    sat_ref: f32,
+    poly_target: f32,
+    poly_a: f32,
+    env_atk: f32,
+    env_rel: f32,
+}
+
+impl BrDriveCoeffs {
+    fn new(sr: f32, drive: f32, poly_target: f32) -> Self {
+        // Was ×18 — chords into that knee produced scratchy IMD even with a
+        // limiter after. Keep grit, leave headroom for poly sums.
+        let pre_drive = 1.0 + drive.powf(1.1) * 10.0;
+        let hot_ref = 0.22 * pre_drive;
+        Self {
+            drive,
+            pre_drive,
+            hot_ref,
+            sat_ref: soft_saturate(hot_ref, drive),
+            poly_target,
+            // Smoothed so note-ons don't duck audibly.
+            poly_a: 1.0 - (-1.0 / (0.012 * sr)).exp(),
+            env_atk: 1.0 - (-1.0 / (0.008 * sr)).exp(),
+            env_rel: 1.0 - (-1.0 / (0.12 * sr)).exp(),
+        }
+    }
+}
+
 struct BrMasterFx {
     sample_rate: f32,
     chorus_buf: Vec<f32>,
@@ -451,7 +483,7 @@ struct BrMasterFx {
     #[allow(dead_code)]
     drive_dc: f32,
     limit_env: f32,
-    /// Smoothed 1/sqrt-style voice-sum scale applied before the FX chain so
+    /// Smoothed 1/sqrt-style voice-sum scale applied at the saturator input so
     /// chords do not slam drive into harsh intermodulation.
     poly_env: f32,
     pre_limit_peak: f32,
@@ -486,7 +518,38 @@ impl BrMasterFx {
         (self.pre_limit_peak, self.out_peak)
     }
 
-    fn process_stereo(&mut self, l: &mut [f32], r: &mut [f32], patch: &BrPatch) {
+    /// Stereo-linked drive so WIDTH survives. The auto-level envelope follows
+    /// the sum *before* poly headroom; following it after would renormalize
+    /// chords back up to single-note drive and cancel the headroom.
+    #[inline]
+    fn drive_sample(&mut self, l: f32, r: f32, c: &BrDriveCoeffs) -> (f32, f32) {
+        self.poly_env += c.poly_a * (c.poly_target - self.poly_env);
+        let link = l.abs().max(r.abs());
+        let env_coeff = if link > self.drive_env { c.env_atk } else { c.env_rel };
+        self.drive_env += env_coeff * (link - self.drive_env);
+        let poly = self.poly_env;
+        let norm = (0.22 / self.drive_env.max(0.01)).clamp(0.2, 8.0);
+        // A less-driven chord is also less compressed; scale back to the level a
+        // fully normalized chord would leave so the limiter does not take over.
+        let makeup = poly * c.sat_ref / soft_saturate(poly * c.hot_ref, c.drive).max(1e-6);
+        let restore = makeup / norm.max(0.5);
+        let in_gain = poly * norm * c.pre_drive;
+        (
+            soft_saturate(l * in_gain, c.drive) * restore,
+            soft_saturate(r * in_gain, c.drive) * restore,
+        )
+    }
+
+    /// `poly_target` is the voice-sum headroom from [`br_poly_gain`]; it is
+    /// smoothed and applied here so drive auto-levels on the pre-headroom sum
+    /// and the headroom actually lowers how hard chords hit the saturator.
+    fn process_stereo(
+        &mut self,
+        l: &mut [f32],
+        r: &mut [f32],
+        patch: &BrPatch,
+        poly_target: f32,
+    ) {
         let sr = self.sample_rate;
         let dt = 1.0 / sr;
         let drive = patch.drive;
@@ -495,9 +558,6 @@ impl BrMasterFx {
         let rev_mix = patch.reverb;
         let damp = patch.reverb_damp;
 
-        // Was ×18 — chords into that knee produced scratchy IMD even with a
-        // limiter after. Keep grit, leave headroom for poly sums.
-        let pre_drive = 1.0 + drive.powf(1.1) * 10.0;
         self.pre_limit_peak = 0.0;
         self.out_peak = 0.0;
         let comp_thr = 0.14 + (1.0 - comp) * 0.50;
@@ -508,24 +568,14 @@ impl BrMasterFx {
 
         let clen = self.chorus_buf.len();
         let rlen = self.reverb_buf.len();
+        let coeffs = BrDriveCoeffs::new(sr, drive, poly_target);
 
         for i in 0..l.len() {
-            let mono = (l[i] + r[i]) * 0.5;
-            // Drive
-            let env_coeff = if mono.abs() > self.drive_env {
-                1.0 - (-1.0 / (0.008 * sr)).exp()
-            } else {
-                1.0 - (-1.0 / (0.12 * sr)).exp()
-            };
-            self.drive_env += env_coeff * (mono.abs() - self.drive_env);
-            let norm = (0.22 / self.drive_env.max(0.01)).clamp(0.2, 8.0);
-            let hot = mono * norm * pre_drive;
-            let clipped = soft_saturate(hot, drive);
-            let restored = clipped / norm.max(0.5);
+            let (dry_l, dry_r) = self.drive_sample(l[i], r[i], &coeffs);
 
             // Chorus: BBD ensemble (no feedback comb), stereo via staggered taps.
-            let mut wet_l = restored;
-            let mut wet_r = restored;
+            let mut wet_l = dry_l;
+            let mut wet_r = dry_r;
             if chorus_amt > 0.001 {
                 let mix = br_chorus_wet_mix(chorus_amt);
                 let dry = 1.0 - mix;
@@ -558,12 +608,12 @@ impl BrMasterFx {
                 }
                 ens_l /= BR_CHORUS_VOICES as f32;
                 ens_r /= BR_CHORUS_VOICES as f32;
-                self.chorus_buf[self.chorus_pos] = restored.clamp(-1.5, 1.5);
+                self.chorus_buf[self.chorus_pos] = ((dry_l + dry_r) * 0.5).clamp(-1.5, 1.5);
                 self.chorus_pos = (self.chorus_pos + 1) % clen;
-                let thick_l = restored + ens_l * BR_CHORUS_ENSEMBLE_GAIN;
-                let thick_r = restored + ens_r * BR_CHORUS_ENSEMBLE_GAIN;
-                wet_l = restored * dry + thick_l * mix;
-                wet_r = restored * dry + thick_r * mix;
+                let thick_l = dry_l + ens_l * BR_CHORUS_ENSEMBLE_GAIN;
+                let thick_r = dry_r + ens_r * BR_CHORUS_ENSEMBLE_GAIN;
+                wet_l = dry_l * dry + thick_l * mix;
+                wet_r = dry_r * dry + thick_r * mix;
             }
 
             // Glue compressor
@@ -969,17 +1019,12 @@ impl BrSynth {
         }
 
         // Poly headroom: N voices into drive used to explode into scratchy IMD.
-        // Soft 1/sqrt compensation, smoothed so note-ons don't duck audibly.
-        let poly_target = br_poly_gain(amp_weight);
-        let poly_a = 1.0 - (-1.0 / (0.012 * sr)).exp();
-        for i in 0..n {
-            self.fx.poly_env += poly_a * (poly_target - self.fx.poly_env);
-            let g = self.fx.poly_env;
-            live[i] *= g;
-            live_r[i] *= g;
-        }
-
-        self.fx.process_stereo(&mut live[..n], &mut live_r[..n], &patch);
+        self.fx.process_stereo(
+            &mut live[..n],
+            &mut live_r[..n],
+            &patch,
+            br_poly_gain(amp_weight),
+        );
     }
 }
 
@@ -1498,6 +1543,79 @@ mod tests {
             alias_hi / fund < 0.18,
             "BR unison render alias/fund {}",
             alias_hi / fund
+        );
+    }
+
+    fn side_to_mid(l: &[f32], r: &[f32]) -> f32 {
+        let (mut mid, mut side) = (0.0f64, 0.0f64);
+        for (&a, &b) in l.iter().zip(r) {
+            mid += (((a + b) * 0.5) as f64).powi(2);
+            side += (((a - b) * 0.5) as f64).powi(2);
+        }
+        (side / mid.max(1e-12)).sqrt() as f32
+    }
+
+    #[test]
+    fn br_drive_keeps_width_stereo() {
+        let ctx = test_ctx(48_000.0);
+        for preset in 0..BR_PRESET_COUNT {
+            let mut br = BrSynth::new(48_000.0);
+            br.set_preset(preset);
+            br.set_param(4, 1.0); // WIDTH
+            br.set_param(18, 0.0); // CHORUS
+            br.set_param(20, 0.0); // VERB
+            for n in [36u8, 48, 67, 84] {
+                br.note_on(0, n, 110);
+            }
+            let mut l = vec![0.0f32; 24_000];
+            let mut r = vec![0.0f32; 24_000];
+            for _ in 0..2 {
+                br.render_split_stereo(&mut l, &mut r, ctx);
+            }
+            let sm = side_to_mid(&l, &r);
+            assert!(
+                sm > 0.15,
+                "preset {preset}: WIDTH should survive drive with chorus/verb off, side/mid={sm}"
+            );
+        }
+    }
+
+    /// Two-tone IMD at the saturator: 2·f1−f2 relative to f1.
+    fn drive_imd(amp: f32, poly: f32) -> f32 {
+        let sr = 48_000.0;
+        let mut fx = BrMasterFx::new(sr);
+        fx.poly_env = poly;
+        let c = BrDriveCoeffs::new(sr, 0.78, poly);
+        let (f1, f2) = (440.0f32, 554.37f32);
+        let n = 24_000;
+        let mut out = vec![0.0f32; n];
+        for i in 0..2 * n {
+            let t = i as f32 / sr;
+            let x = amp
+                * ((std::f32::consts::TAU * f1 * t).sin() + (std::f32::consts::TAU * f2 * t).sin());
+            let (y, _) = fx.drive_sample(x, x, &c);
+            if i >= n {
+                out[i - n] = y;
+            }
+        }
+        let fund = crate::osc::goertzel_mag(&out, sr, f1).max(1e-9);
+        crate::osc::goertzel_mag(&out, sr, 2.0 * f1 - f2) / fund
+    }
+
+    #[test]
+    fn br_poly_headroom_reaches_saturator() {
+        let full = drive_imd(0.2, 1.0);
+        // Old path: headroom applied before the auto-level envelope, which
+        // renormalized it straight back to the same drive depth.
+        let pre_scaled = drive_imd(0.2 * 0.5, 1.0);
+        let headroom = drive_imd(0.2, 0.5);
+        assert!(
+            (pre_scaled / full - 1.0).abs() < 0.15,
+            "auto-level should make pre-scaled input drive identically ({pre_scaled} vs {full})"
+        );
+        assert!(
+            headroom < full * 0.6,
+            "poly headroom should cut chord IMD in the saturator ({headroom} vs {full})"
         );
     }
 
