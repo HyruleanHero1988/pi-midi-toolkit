@@ -17,3 +17,7 @@ path = "examples/phaser_render.rs"
 [[example]]
 name = "drive_render"
 path = "examples/drive_render.rs"
+
+[[example]]
+name = "br_layer_render"
+path = "examples/br_layer_render.rs"

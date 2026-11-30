@@ -78,6 +78,10 @@ def enable_br(j: Jam, preset: int) -> None:
     # Soften a touch so USB capture has headroom (LEVEL is last OSC param index 7).
     # pack = index + unit*0.01 → 7.0075 ≈ LEVEL 0.75
     j.synth("br_param", 7.0 + 0.75 * 0.01)
+    # BR_PARAMS="17=0,18=0.2" → per-capture knob overrides (index=unit).
+    for item in filter(None, os.environ.get("BR_PARAMS", "").split(",")):
+        idx, unit = item.split("=")
+        j.synth("br_param", int(idx) + max(0.0, min(1.0, float(unit))) * 0.01)
 
 
 def hold_chord(j: Jam, notes: list[int], hold: float, velocity: int = 105) -> None:
@@ -119,13 +123,40 @@ def play_brass(j: Jam) -> None:
         hold_chord(j, list(notes), 3.2, 108)
 
 
+def play_layer(j: Jam) -> None:
+    """Layering diagnostic: A alone, B alone, A+B, then a triad.
+
+    Fixed timeline (seconds from gesture start) so analysis can slice it:
+    0–3 C3, 3.5–6.5 G3, 7–11 C3+G3, 11.5–16.5 C3 E3 G3.
+    """
+
+    def seg(notes: list[int], hold: float, gap: float = 0.5) -> None:
+        for n in notes:
+            j.note(True, n, 100)
+        time.sleep(hold)
+        for n in notes:
+            j.note(False, n)
+        time.sleep(gap)
+
+    seg([48], 3.0)
+    seg([55], 3.0)
+    seg([48, 55], 4.0)
+    seg([48, 52, 55], 5.0, 2.0)
+
+
 def main() -> int:
     print(f"preset={PRESET} gesture={GESTURE}", flush=True)
     j = Jam()
     try:
-        enable_br(j, PRESET)
+        if os.environ.get("BR_ENGINE", "br") == "syn":
+            j.synth("fm_enable", 0.0)
+            j.synth("br_enable", 0.0)
+        else:
+            enable_br(j, PRESET)
         time.sleep(0.25)
-        if GESTURE == "drone":
+        if GESTURE == "layer":
+            play_layer(j)
+        elif GESTURE == "drone":
             play_drone(j)
         elif GESTURE == "brass":
             play_brass(j)

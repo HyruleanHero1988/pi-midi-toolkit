@@ -50,6 +50,8 @@ def main() -> int:
     ap.add_argument("--preset", type=int, default=0)
     ap.add_argument("--gesture", default="pad")
     ap.add_argument("--device", type=int, default=-1)
+    ap.add_argument("--params", default="", help='BR knob overrides, e.g. "17=0,18=0"')
+    ap.add_argument("--engine", default="br", choices=["br", "syn"])
     args = ap.parse_args()
 
     if args.device >= 0:
@@ -91,7 +93,7 @@ def main() -> int:
     time.sleep(0.45)
     # pi_talk py does not forward env; set BR_* on the remote shell.
     remote_cmd = (
-        f"BR_PRESET={int(args.preset)} BR_GESTURE={args.gesture} "
+        f"BR_PRESET={int(args.preset)} BR_GESTURE={args.gesture} BR_PARAMS='{args.params}' BR_ENGINE={args.engine} "
         f"python3 {remote}; ec=$?; rm -f {remote}; exit $ec"
     )
     play = subprocess.run(

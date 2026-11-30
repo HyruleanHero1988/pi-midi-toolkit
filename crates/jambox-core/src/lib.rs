@@ -93,7 +93,7 @@ pub use repeat::{
 };
 pub use seq_cue::SeqCueClick;
 pub use transport::{Quantize, Transport, PPQ};
-pub use voice::{release_drift_semis, VoicePool, MAX_VOICES};
+pub use voice::{release_drift_semis, VoiceContext, VoicePool, MAX_VOICES};
 pub use wavetable::{WaveBank, TABLE_MASK, TABLE_PEAK, TABLE_SIZE};
 
 /// MIDI channel used for drum voices (channel 10, zero-based).
