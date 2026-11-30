@@ -116,6 +116,13 @@ pub enum SynthParam {
     FmMono,
     /// 0..1 portamento time while mono (0 = instant).
     FmGlide,
+    /// 0 = wavetable melody, 1 = BR (Blade Runner) engine.
+    BrEnable,
+    /// Preset index as a raw number. See `br::BR_PRESETS`.
+    BrPreset,
+    /// Packed BR knob: index 0..21 in the integer part, 0..1 unit ×0.01 in the fraction.
+    /// See `br::pack_br_param`.
+    BrParam,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

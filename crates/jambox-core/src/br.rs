@@ -1,0 +1,862 @@
+//! Blade Runner–styled polyphonic voice: CS-80 heritage oscillators, brass
+//! swell envelopes, and a dedicated loud FX chain (drive → chorus → glue → dark verb).
+
+#![forbid(unsafe_code)]
+
+use crate::mix::{width_gains, MixSource};
+
+/// Polyphonic note slots. Six notes × four unison copies stays within Pi 4 budget.
+pub const MAX_BR_VOICES: usize = 6;
+/// Detuned copies per note (1..=MAX).
+pub const BR_UNISON_MAX: usize = 4;
+pub const BR_PRESET_COUNT: usize = 3;
+
+const TABLE_SIZE: usize = 2048;
+const TABLE_MASK: usize = TABLE_SIZE - 1;
+
+/// Factory starting points (not extra sliders — selected on the BR UI).
+#[derive(Debug, Clone, Copy)]
+pub struct BrPreset {
+    pub label: &'static str,
+    pub hint: &'static str,
+    pub patch: BrPatch,
+}
+
+pub static BR_PRESETS: [BrPreset; BR_PRESET_COUNT] = [
+    BrPreset {
+        label: "SWELL",
+        hint: "Slow brass — hold chords, ride filter",
+        patch: BrPatch {
+            detune: 0.42,
+            pwm: 0.38,
+            unison: 0.72,
+            spread: 0.55,
+            width: 0.82,
+            sub: 0.22,
+            stack: 0.35,
+            level: 0.78,
+            lp_cut: 0.35,
+            lp_res: 0.48,
+            hp_cut: 0.12,
+            filter_env: 0.72,
+            filter_atk: 0.68,
+            amp_atk: 0.62,
+            amp_rel: 0.88,
+            pitch_env: 0.45,
+            brilliance: 0.18,
+            drive: 0.52,
+            chorus: 0.48,
+            comp: 0.55,
+            reverb: 0.58,
+            reverb_damp: 0.72,
+        },
+    },
+    BrPreset {
+        label: "ROAR",
+        hint: "Low oppressive drone — few notes, long release",
+        patch: BrPatch {
+            detune: 0.28,
+            pwm: 0.55,
+            unison: 0.88,
+            spread: 0.72,
+            width: 0.65,
+            sub: 0.72,
+            stack: 0.55,
+            level: 0.85,
+            lp_cut: 0.28,
+            lp_res: 0.62,
+            hp_cut: 0.08,
+            filter_env: 0.55,
+            filter_atk: 0.35,
+            amp_atk: 0.22,
+            amp_rel: 0.95,
+            pitch_env: 0.22,
+            brilliance: 0.32,
+            drive: 0.78,
+            chorus: 0.38,
+            comp: 0.68,
+            reverb: 0.72,
+            reverb_damp: 0.82,
+        },
+    },
+    BrPreset {
+        label: "ENGINE",
+        hint: "Distant motorway pad — wide, filtered, saturated",
+        patch: BrPatch {
+            detune: 0.55,
+            pwm: 0.42,
+            unison: 0.62,
+            spread: 0.85,
+            width: 0.92,
+            sub: 0.45,
+            stack: 0.25,
+            level: 0.72,
+            lp_cut: 0.42,
+            lp_res: 0.35,
+            hp_cut: 0.22,
+            filter_env: 0.48,
+            filter_atk: 0.55,
+            amp_atk: 0.48,
+            amp_rel: 0.75,
+            pitch_env: 0.55,
+            brilliance: 0.12,
+            drive: 0.65,
+            chorus: 0.72,
+            comp: 0.52,
+            reverb: 0.82,
+            reverb_damp: 0.65,
+        },
+    },
+];
+
+/// All BR knobs are 0..1. Mapped to physical units inside the voice.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BrPatch {
+    pub detune: f32,
+    pub pwm: f32,
+    pub unison: f32,
+    pub spread: f32,
+    pub width: f32,
+    pub sub: f32,
+    pub stack: f32,
+    pub level: f32,
+    pub lp_cut: f32,
+    pub lp_res: f32,
+    pub hp_cut: f32,
+    pub filter_env: f32,
+    pub filter_atk: f32,
+    pub amp_atk: f32,
+    pub amp_rel: f32,
+    pub pitch_env: f32,
+    pub brilliance: f32,
+    pub drive: f32,
+    pub chorus: f32,
+    pub comp: f32,
+    pub reverb: f32,
+    pub reverb_damp: f32,
+}
+
+impl Default for BrPatch {
+    fn default() -> Self {
+        BR_PRESETS[0].patch
+    }
+}
+
+impl BrPatch {
+    pub fn from_preset(index: usize) -> Self {
+        BR_PRESETS[index % BR_PRESET_COUNT].patch
+    }
+
+    pub fn set_param(&mut self, index: usize, unit: f32) {
+        let unit = unit.clamp(0.0, 1.0);
+        match index {
+            0 => self.detune = unit,
+            1 => self.pwm = unit,
+            2 => self.unison = unit,
+            3 => self.spread = unit,
+            4 => self.width = unit,
+            5 => self.sub = unit,
+            6 => self.stack = unit,
+            7 => self.level = unit,
+            8 => self.lp_cut = unit,
+            9 => self.lp_res = unit,
+            10 => self.hp_cut = unit,
+            11 => self.filter_env = unit,
+            12 => self.filter_atk = unit,
+            13 => self.amp_atk = unit,
+            14 => self.amp_rel = unit,
+            15 => self.pitch_env = unit,
+            16 => self.brilliance = unit,
+            17 => self.drive = unit,
+            18 => self.chorus = unit,
+            19 => self.comp = unit,
+            20 => self.reverb = unit,
+            21 => self.reverb_damp = unit,
+            _ => {}
+        }
+    }
+
+    pub fn param(&self, index: usize) -> f32 {
+        match index {
+            0 => self.detune,
+            1 => self.pwm,
+            2 => self.unison,
+            3 => self.spread,
+            4 => self.width,
+            5 => self.sub,
+            6 => self.stack,
+            7 => self.level,
+            8 => self.lp_cut,
+            9 => self.lp_res,
+            10 => self.hp_cut,
+            11 => self.filter_env,
+            12 => self.filter_atk,
+            13 => self.amp_atk,
+            14 => self.amp_rel,
+            15 => self.pitch_env,
+            16 => self.brilliance,
+            17 => self.drive,
+            18 => self.chorus,
+            19 => self.comp,
+            20 => self.reverb,
+            21 => self.reverb_damp,
+            _ => 0.0,
+        }
+    }
+}
+
+pub const BR_PARAM_COUNT: usize = 22;
+
+/// On-screen slider index for UI page `page` (0..3) and column `col` (0..7).
+pub fn br_slider_index(page: usize, col: usize) -> usize {
+    let base = (page % 3) * BR_SLIDERS_PER_PAGE;
+    base + (col % BR_SLIDERS_PER_PAGE)
+}
+
+/// Pack knob index + unit for the wire (`BrParam`).
+pub fn pack_br_param(index: usize, unit: f32) -> f32 {
+    let index = index % BR_PARAM_COUNT;
+    index as f32 + unit.clamp(0.0, 1.0) * 0.01
+}
+
+pub fn unpack_br_param(packed: f32) -> (usize, f32) {
+    let index = (packed.floor() as usize).min(BR_PARAM_COUNT - 1);
+    let unit = ((packed - index as f32) / 0.01).clamp(0.0, 1.0);
+    (index, unit)
+}
+
+/// UI pages: 8 knobs each (pages 2–3 use 6 + spare).
+pub const BR_SLIDERS_PER_PAGE: usize = 8;
+
+pub const BR_PAGE_LABELS: [&str; 3] = ["OSC", "TONE", "FX"];
+
+pub const BR_SLIDER_LABELS: [[&str; BR_SLIDERS_PER_PAGE]; 3] = [
+    ["DETUNE", "PWM", "UNISON", "SPREAD", "WIDTH", "SUB", "STACK", "LEVEL"],
+    ["LP", "RES", "HP", "FIL ENV", "FIL A", "AMP A", "AMP R", "PITCH"],
+    ["DRIVE", "CHORUS", "GLUE", "VERB", "DAMP", "BRILL", "", ""],
+];
+
+#[derive(Debug, Clone, Copy)]
+struct BrVoice {
+    active: bool,
+    channel: u8,
+    note: u8,
+    mix: MixSource,
+    releasing: bool,
+    age: f32,
+    release_age: f32,
+    amp: f32,
+    amp_target: f32,
+    filter_env: f32,
+    pitch_env: f32,
+    bend_semis: f32,
+    vel: f32,
+    phase: [f64; BR_UNISON_MAX],
+    phase_sub: f64,
+    phase_ring: f64,
+    lp: f32,
+    hp: f32,
+    lp_state: [f32; 2],
+    hp_state: f32,
+    pedal: bool,
+}
+
+impl BrVoice {
+    const fn silent() -> Self {
+        Self {
+            active: false,
+            channel: 0,
+            note: 0,
+            mix: MixSource::Live,
+            releasing: false,
+            age: 0.0,
+            release_age: 0.0,
+            amp: 0.0,
+            amp_target: 0.0,
+            filter_env: 0.0,
+            pitch_env: 0.0,
+            bend_semis: 0.0,
+            vel: 0.0,
+            phase: [0.0; BR_UNISON_MAX],
+            phase_sub: 0.0,
+            phase_ring: 0.0,
+            lp: 0.0,
+            hp: 0.0,
+            lp_state: [0.0, 0.0],
+            hp_state: 0.0,
+            pedal: false,
+        }
+    }
+}
+
+struct BrMasterFx {
+    sample_rate: f32,
+    chorus_buf: Vec<f32>,
+    chorus_pos: usize,
+    chorus_phase: f32,
+    reverb_buf: Vec<f32>,
+    reverb_pos: usize,
+    reverb_lp: f32,
+    comp_env: f32,
+    drive_env: f32,
+    #[allow(dead_code)]
+    drive_dc: f32,
+    limit_env: f32,
+}
+
+impl BrMasterFx {
+    fn new(sample_rate: f32) -> Self {
+        let sr = sample_rate.max(8_000.0);
+        let clen = (sr * 0.05) as usize + 64;
+        let rlen = (sr * 1.8) as usize + 128;
+        Self {
+            sample_rate: sr,
+            chorus_buf: vec![0.0; clen],
+            chorus_pos: 0,
+            chorus_phase: 0.0,
+            reverb_buf: vec![0.0; rlen],
+            reverb_pos: 0,
+            reverb_lp: 0.0,
+            comp_env: 0.0,
+            drive_env: 0.01,
+            drive_dc: 0.0,
+            limit_env: 0.0,
+        }
+    }
+
+    fn process_stereo(&mut self, l: &mut [f32], r: &mut [f32], patch: &BrPatch) {
+        let sr = self.sample_rate;
+        let dt = 1.0 / sr;
+        let drive = patch.drive;
+        let chorus_amt = patch.chorus;
+        let comp = patch.comp;
+        let rev_mix = patch.reverb;
+        let damp = patch.reverb_damp;
+
+        let pre_drive = 1.0 + drive.powf(1.1) * 18.0;
+        let chorus_rate = 0.15 + chorus_amt * 0.35;
+        let comp_thr = 0.18 + (1.0 - comp) * 0.55;
+        let comp_ratio = 1.0 + comp * 5.0;
+        let rev_size = 0.25 + rev_mix * 0.7;
+        let damp_fc = 400.0 + (1.0 - damp) * 4_500.0;
+        let damp_a = one_pole_alpha(damp_fc, sr);
+
+        let clen = self.chorus_buf.len();
+        let rlen = self.reverb_buf.len();
+
+        for i in 0..l.len() {
+            let mono = (l[i] + r[i]) * 0.5;
+            // Drive
+            let env_coeff = if mono.abs() > self.drive_env {
+                1.0 - (-1.0 / (0.008 * sr)).exp()
+            } else {
+                1.0 - (-1.0 / (0.12 * sr)).exp()
+            };
+            self.drive_env += env_coeff * (mono.abs() - self.drive_env);
+            let norm = (0.22 / self.drive_env.max(0.01)).clamp(0.2, 8.0);
+            let hot = mono * norm * pre_drive;
+            let clipped = soft_saturate(hot, drive);
+            let restored = clipped / norm.max(0.5);
+
+            // Chorus (mono-in, stereo-out widener)
+            let mut wet_l = restored;
+            let mut wet_r = restored;
+            if chorus_amt > 0.01 {
+                self.chorus_phase += chorus_rate * dt * std::f32::consts::TAU;
+                if self.chorus_phase > std::f32::consts::TAU {
+                    self.chorus_phase -= std::f32::consts::TAU;
+                }
+                let mod_ms = 0.003 + chorus_amt * 0.012;
+                let delay_samp = mod_ms * sr * (1.0 + self.chorus_phase.sin() * 0.5);
+                let read = read_delay(&self.chorus_buf, self.chorus_pos, delay_samp);
+                self.chorus_buf[self.chorus_pos] =
+                    restored * 0.7 + read * 0.25;
+                self.chorus_pos = (self.chorus_pos + 1) % clen;
+                wet_l = restored * (1.0 - chorus_amt * 0.35) + read * chorus_amt * 0.55;
+                wet_r = restored * (1.0 - chorus_amt * 0.35) - read * chorus_amt * 0.55;
+            }
+
+            // Glue compressor
+            let mag = (wet_l.abs() + wet_r.abs()) * 0.5;
+            let c_coeff = if mag > self.comp_env {
+                1.0 - (-1.0 / (0.004 * sr)).exp()
+            } else {
+                1.0 - (-1.0 / (0.065 * sr)).exp()
+            };
+            self.comp_env += c_coeff * (mag - self.comp_env);
+            let over = (self.comp_env / comp_thr).max(1.0);
+            let gain_red = if over > 1.0 {
+                over.powf(1.0 / comp_ratio).recip()
+            } else {
+                1.0
+            };
+            wet_l *= gain_red;
+            wet_r *= gain_red;
+
+            // Dark reverb
+            if rev_mix > 0.01 {
+                let fb = 0.55 + rev_size * 0.35;
+                let tap = read_delay(&self.reverb_buf, self.reverb_pos, rev_size * sr * 0.92);
+                self.reverb_lp += damp_a * (tap - self.reverb_lp);
+                let damped = self.reverb_lp;
+                self.reverb_buf[self.reverb_pos] =
+                    (wet_l + wet_r) * 0.5 * 0.65 + damped * fb;
+                self.reverb_pos = (self.reverb_pos + 1) % rlen;
+                wet_l = wet_l * (1.0 - rev_mix * 0.55) + damped * rev_mix * 0.85;
+                wet_r = wet_r * (1.0 - rev_mix * 0.55) + damped * rev_mix * 0.85;
+            }
+
+            // Safety limiter
+            let peak = wet_l.abs().max(wet_r.abs());
+            let lim_target = if peak > 0.92 { 0.92 / peak } else { 1.0 };
+            let lim_a = 1.0 - (-1.0 / (0.0015 * sr)).exp();
+            self.limit_env += lim_a * (lim_target - self.limit_env);
+            wet_l = (wet_l * self.limit_env).tanh() * 0.96;
+            wet_r = (wet_r * self.limit_env).tanh() * 0.96;
+
+            l[i] = wet_l;
+            r[i] = wet_r;
+        }
+    }
+}
+
+pub struct BrSynth {
+    voices: [BrVoice; MAX_BR_VOICES],
+    serial: u64,
+    patch: BrPatch,
+    preset: usize,
+    sustain: bool,
+    fx: BrMasterFx,
+}
+
+impl Default for BrSynth {
+    fn default() -> Self {
+        Self::new(48_000.0)
+    }
+}
+
+impl BrSynth {
+    pub fn new(sample_rate: f32) -> Self {
+        Self {
+            voices: [BrVoice::silent(); MAX_BR_VOICES],
+            serial: 0,
+            patch: BrPatch::default(),
+            preset: 0,
+            sustain: false,
+            fx: BrMasterFx::new(sample_rate),
+        }
+    }
+
+    pub fn active_count(&self) -> usize {
+        self.voices.iter().filter(|v| v.active).count()
+    }
+
+    pub fn patch(&self) -> BrPatch {
+        self.patch
+    }
+
+    pub fn preset(&self) -> usize {
+        self.preset
+    }
+
+    pub fn set_param(&mut self, index: usize, unit: f32) {
+        self.patch.set_param(index, unit);
+    }
+
+    pub fn set_preset(&mut self, index: usize) {
+        let index = index % BR_PRESET_COUNT;
+        self.preset = index;
+        self.patch = BrPatch::from_preset(index);
+    }
+
+    pub fn set_sustain(&mut self, on: bool) {
+        self.sustain = on;
+        if !on {
+            for v in self.voices.iter_mut() {
+                if v.active && v.pedal && !v.releasing {
+                    v.pedal = false;
+                    v.releasing = true;
+                    v.amp_target = 0.0;
+                }
+            }
+        }
+    }
+
+    pub fn all_notes_off(&mut self) {
+        for v in self.voices.iter_mut() {
+            v.active = false;
+        }
+    }
+
+    pub fn note_on(&mut self, channel: u8, note: u8, velocity: u8) {
+        self.start_note(channel, note, velocity, MixSource::Live);
+    }
+
+    pub fn note_off_latched(&mut self, channel: u8, note: u8, bend_semis: f32) {
+        self.release_note(channel, note, bend_semis);
+    }
+
+    fn start_note(&mut self, channel: u8, note: u8, velocity: u8, mix: MixSource) {
+        if velocity == 0 {
+            self.release_note(channel, note, 0.0);
+            return;
+        }
+        let vel = (velocity as f32 / 127.0).clamp(0.05, 1.0);
+        self.serial = self.serial.wrapping_add(1);
+
+        let mut stolen: Option<usize> = None;
+        let mut free: Option<usize> = None;
+        let mut oldest_age = f32::MIN;
+        let mut oldest: Option<usize> = None;
+
+        for (i, v) in self.voices.iter().enumerate() {
+            if !v.active {
+                free = Some(i);
+                break;
+            }
+            if v.releasing {
+                stolen = Some(i);
+                break;
+            }
+            if v.age >= oldest_age {
+                oldest_age = v.age;
+                oldest = Some(i);
+            }
+        }
+        let slot = free.or(stolen).or(oldest).unwrap_or(0);
+        let v = &mut self.voices[slot];
+        v.active = true;
+        v.channel = channel;
+        v.note = note;
+        v.mix = mix;
+        v.releasing = false;
+        v.age = 0.0;
+        v.release_age = 0.0;
+        v.amp = 0.0;
+        v.amp_target = vel;
+        v.filter_env = 0.0;
+        v.pitch_env = 1.0;
+        v.bend_semis = 0.0;
+        v.vel = vel;
+        v.phase = [0.0; BR_UNISON_MAX];
+        v.phase_sub = 0.0;
+        v.phase_ring = 0.0;
+        v.lp = 0.0;
+        v.hp = 0.0;
+        v.lp_state = [0.0, 0.0];
+        v.hp_state = 0.0;
+        v.pedal = false;
+    }
+
+    fn release_note(&mut self, channel: u8, note: u8, bend_semis: f32) {
+        for v in self.voices.iter_mut() {
+            if v.active && v.channel == channel && v.note == note {
+                if self.sustain {
+                    v.pedal = true;
+                } else {
+                    v.releasing = true;
+                    v.amp_target = 0.0;
+                    v.bend_semis = bend_semis;
+                }
+            }
+        }
+    }
+
+    pub fn render_split_stereo(&mut self, live: &mut [f32], live_r: &mut [f32], ctx: crate::voice::VoiceContext) {
+        let sr = ctx.sample_rate.max(8_000.0);
+        let dt = 1.0 / sr;
+        let n = live.len();
+        let patch = self.patch;
+        let level = 0.35 + patch.level * 0.55;
+
+        let amp_atk = exp_time(patch.amp_atk, 0.008, 4.5);
+        let amp_rel = exp_time(patch.amp_rel, 0.05, 12.0);
+        let filter_atk = exp_time(patch.filter_atk, 0.02, 8.0);
+        let pitch_drift = patch.pitch_env * 0.55;
+        let pitch_atk = 0.08 + pitch_drift * 0.6;
+
+        let base_cut = 80.0 + patch.lp_cut.powf(1.4) * 10_500.0;
+        let res = patch.lp_res * 3.2;
+        let hp_hz = 20.0 + patch.hp_cut * 320.0;
+        let fil_depth = patch.filter_env;
+        let brilliance = patch.brilliance;
+
+        let unison_n = 1 + ((patch.unison * (BR_UNISON_MAX as f32 - 1.0)).round() as usize);
+        let spread_cents = patch.spread * 45.0;
+        let detune_cents = 3.0 + patch.detune * 22.0;
+        let pwm = 0.1 + patch.pwm * 0.82;
+        let sub_gain = patch.sub * 0.55;
+        let stack = patch.stack;
+
+        let width = patch.width;
+
+        live[..n].fill(0.0);
+        live_r[..n].fill(0.0);
+
+        for v in self.voices.iter_mut() {
+            if !v.active {
+                continue;
+            }
+            let (gl, gr) = width_gains(v.note, width);
+            let note_hz = midi_to_hz(v.note as f32);
+
+            let amp_step_atk = dt / amp_atk.max(1e-4);
+            let amp_step_rel = dt / amp_rel.max(1e-4);
+            let fil_step_atk = dt / filter_atk.max(1e-4);
+            let fil_step_rel = dt / amp_rel.max(1e-4);
+
+            for i in 0..n {
+                v.age += dt;
+                if v.releasing {
+                    v.release_age += dt;
+                }
+                // Amp envelope
+                let amp_tgt = v.amp_target;
+                let amp_step = if v.releasing { amp_step_rel } else { amp_step_atk };
+                if v.amp < amp_tgt {
+                    v.amp = (v.amp + amp_step).min(amp_tgt);
+                } else {
+                    v.amp = (v.amp - amp_step).max(amp_tgt);
+                }
+                // Filter envelope
+                let fil_tgt = if v.releasing { 0.0 } else { 1.0 };
+                let fil_step = if v.releasing { fil_step_rel } else { fil_step_atk };
+                if v.filter_env < fil_tgt {
+                    v.filter_env = (v.filter_env + fil_step).min(fil_tgt);
+                } else {
+                    v.filter_env = (v.filter_env - fil_step).max(fil_tgt);
+                }
+                // Pitch swoop (drift into the note from above)
+                let pitch_tgt = if v.releasing { 1.0 } else { 0.0 };
+                let p_step = dt / pitch_atk.max(1e-4);
+                if v.pitch_env > pitch_tgt {
+                    v.pitch_env = (v.pitch_env - p_step).max(pitch_tgt);
+                }
+
+                if v.releasing && v.amp < 1e-5 {
+                    v.active = false;
+                    break;
+                }
+
+                let pitch_mul = ctx.pitch_mul
+                    * crate::voice::semis_to_ratio(pitch_drift * v.pitch_env + v.bend_semis);
+                let fil_hz = (base_cut * (1.0 + fil_depth * v.filter_env * 2.5)).clamp(40.0, 16_000.0);
+                let lp_a = one_pole_alpha(fil_hz, sr);
+                let hp_a = one_pole_alpha(hp_hz, sr);
+                let fb = res * 0.35;
+
+                let mut voice_l = 0.0f32;
+                let mut voice_r = 0.0f32;
+
+                for u in 0..unison_n {
+                    let cents = (u as f32 - (unison_n as f32 - 1.0) * 0.5) * spread_cents
+                        + (u as f32 * 1.73).sin() * detune_cents;
+                    let uni_mul = 2f64.powf((cents / 100.0) as f64);
+                    let inc = note_hz as f64 * uni_mul * pitch_mul as f64 / sr as f64;
+                    v.phase[u] += inc;
+                    if v.phase[u] >= 1.0 {
+                        v.phase[u] -= 1.0;
+                    }
+                    let frac = v.phase[u] as f32;
+                    let saw = 2.0 * frac - 1.0;
+                    let pulse = if frac < pwm { 1.0 } else { -1.0 };
+                    let osc = (saw * 0.62 + pulse * 0.38) / unison_n as f32;
+
+                    let pan = (u as f32 / unison_n as f32 - 0.5) * 0.35;
+                    voice_l += osc * (1.0 - pan);
+                    voice_r += osc * (1.0 + pan);
+                }
+
+                // Sub
+                if sub_gain > 0.01 {
+                    let inc_sub = note_hz as f64 * 0.5 * pitch_mul as f64 / sr as f64;
+                    v.phase_sub += inc_sub;
+                    if v.phase_sub >= 1.0 {
+                        v.phase_sub -= 1.0;
+                    }
+                    let sub = if (v.phase_sub as f32) < 0.5 { 1.0 } else { -1.0 };
+                    voice_l += sub * sub_gain * 0.5;
+                    voice_r += sub * sub_gain * 0.5;
+                }
+
+                // Octave stack
+                if stack > 0.2 {
+                    let stack_gain = stack * 0.35;
+                    for oct in 1..=2 {
+                        if stack < 0.33 * oct as f32 {
+                            continue;
+                        }
+                        let ph = v.phase[0] * 2f64.powi(oct);
+                        let frac = (ph - ph.floor()) as f32;
+                        let saw = (2.0 * frac - 1.0) * stack_gain / 2.0;
+                        voice_l += saw;
+                        voice_r += saw;
+                    }
+                }
+
+                // Brilliance / light ring-mod
+                if brilliance > 0.05 {
+                    let inc_ring = note_hz as f64 * 2.02 * pitch_mul as f64 / sr as f64;
+                    v.phase_ring += inc_ring;
+                    if v.phase_ring >= 1.0 {
+                        v.phase_ring -= 1.0;
+                    }
+                    let ring = ((v.phase_ring * std::f64::consts::TAU).sin() as f32)
+                        * brilliance
+                        * 0.28;
+                    voice_l += voice_l * ring;
+                    voice_r += voice_r * ring;
+                }
+
+                // Resonant low-pass (2-pole with feedback)
+                let in_s = (voice_l + voice_r) * 0.5 * v.amp * v.vel * level;
+                v.hp_state += hp_a * (in_s - v.hp_state);
+                let hp_out = in_s - v.hp_state;
+                let lp_in = hp_out + fb * (v.lp - v.lp_state[0]);
+                v.lp_state[0] += lp_a * (lp_in - v.lp_state[0]);
+                v.lp_state[1] += lp_a * (v.lp_state[0] - v.lp_state[1]);
+                v.lp = v.lp_state[1];
+                v.hp = hp_out;
+
+                let out = v.lp * gl;
+                let out_r = v.lp * gr;
+                live[i] += out;
+                live_r[i] += out_r;
+            }
+        }
+
+        self.fx.process_stereo(&mut live[..n], &mut live_r[..n], &patch);
+    }
+}
+
+#[inline]
+fn one_pole_alpha(freq_hz: f32, sample_rate: f32) -> f32 {
+    let sr = sample_rate.max(8_000.0);
+    1.0 - (-std::f32::consts::TAU * freq_hz / sr).exp()
+}
+
+#[inline]
+fn midi_to_hz(note: f32) -> f32 {
+    440.0 * 2f32.powf((note - 69.0) / 12.0)
+}
+
+#[inline]
+fn exp_time(unit: f32, min_sec: f32, max_sec: f32) -> f32 {
+    min_sec * (max_sec / min_sec).powf(unit.clamp(0.0, 1.0))
+}
+
+#[inline]
+fn soft_saturate(x: f32, drive: f32) -> f32 {
+    let knee = 0.35 + drive * 0.45;
+    if x.abs() <= knee {
+        x
+    } else {
+        x.signum() * (knee + (x.abs() - knee) / (1.0 + (x.abs() - knee) * (2.0 + drive * 6.0)))
+    }
+    .tanh()
+}
+
+#[inline]
+fn read_delay(buf: &[f32], write_pos: usize, delay_samp: f32) -> f32 {
+    let len = buf.len();
+    let delay_i = delay_samp.floor() as usize;
+    let frac = delay_samp - delay_i as f32;
+    let i0 = (write_pos + len - delay_i.min(len.saturating_sub(1))) % len;
+    let i1 = (i0 + len - 1) % len;
+    buf[i0] * (1.0 - frac) + buf[i1] * frac
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::voice::VoiceContext;
+
+    fn test_ctx(sr: f32) -> VoiceContext {
+        VoiceContext {
+            sample_rate: sr,
+            pitch_mul: 1.0,
+            wheel_mul: 1.0,
+            release_drift_semis: 0.0,
+            bend_slew_dt: 0.0,
+            attack_sec: 0.01,
+            decay_sec: 0.2,
+            sustain_level: 1.0,
+            release_sec: 0.5,
+            live_gain: 1.0,
+            clip_gains: [1.0; crate::clip::MAX_CLIPS],
+            live_tone: 1.0,
+            tone_lfo_amount: 0.0,
+            tone_lfo_rate_hz: 1.0,
+            tone_lfo_phase: 0.0,
+            stereo_width: 0.0,
+            morph: 0.5,
+        }
+    }
+
+    #[test]
+    fn br_presets_apply() {
+        let mut br = BrSynth::new(48_000.0);
+        br.set_preset(1);
+        assert!((br.patch().drive - BR_PRESETS[1].patch.drive).abs() < 1e-6);
+        br.set_preset(99);
+        assert_eq!(br.preset(), 99 % BR_PRESET_COUNT);
+    }
+
+    #[test]
+    fn br_note_produces_non_silent_output() {
+        let mut br = BrSynth::new(48_000.0);
+        br.set_preset(0);
+        br.note_on(0, 60, 100);
+        let mut l = vec![0.0f32; 4096];
+        let mut r = vec![0.0f32; 4096];
+        br.render_split_stereo(&mut l, &mut r, test_ctx(48_000.0));
+        let peak = l
+            .iter()
+            .chain(r.iter())
+            .fold(0.0f32, |a, &v| a.max(v.abs()));
+        assert!(peak > 0.02, "BR voice should be audible, peak={peak}");
+        assert!(peak < 1.05, "limiter should cap hot signal, peak={peak}");
+    }
+
+    #[test]
+    fn br_drive_increases_harmonic_energy() {
+        let mut quiet = BrSynth::new(48_000.0);
+        quiet.set_preset(0);
+        quiet.set_param(17, 0.1);
+        quiet.note_on(0, 48, 110);
+
+        let mut loud = BrSynth::new(48_000.0);
+        loud.set_preset(0);
+        loud.set_param(17, 0.95);
+        loud.note_on(0, 48, 110);
+
+        let mut buf_q = vec![0.0f32; 8192];
+        let mut buf_q_r = vec![0.0f32; 8192];
+        let mut buf_l = vec![0.0f32; 8192];
+        let mut buf_l_r = vec![0.0f32; 8192];
+        let ctx = test_ctx(48_000.0);
+        quiet.render_split_stereo(&mut buf_q, &mut buf_q_r, ctx);
+        loud.render_split_stereo(&mut buf_l, &mut buf_l_r, ctx);
+
+        fn roughness(buf: &[f32]) -> f32 {
+            let mut acc = 0.0f32;
+            for w in buf.windows(2) {
+                acc += (w[1] - w[0]).abs();
+            }
+            acc / buf.len() as f32
+        }
+        assert!(
+            roughness(&buf_l) > roughness(&buf_q) * 1.08,
+            "heavy drive should add edge"
+        );
+    }
+
+    #[test]
+    fn br_param_round_trip() {
+        let mut p = BrPatch::default();
+        p.set_param(8, 0.77);
+        assert!((p.param(8) - 0.77).abs() < 1e-6);
+        p.set_param(99, 0.5);
+        assert!((p.param(99) - 0.0).abs() < 1e-6);
+    }
+}

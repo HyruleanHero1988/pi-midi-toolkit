@@ -5,6 +5,7 @@ pub enum UiMode {
     Home,
     Synth,
     Fm,
+    Br,
     Drums,
     Seq,
     /// Backbone drum-grid editor — full page linked from SEQ (not an overlay).
@@ -27,10 +28,11 @@ pub enum UiMode {
 }
 
 impl UiMode {
-    pub const ALL: [UiMode; 21] = [
+    pub const ALL: [UiMode; 22] = [
         UiMode::Home,
         UiMode::Synth,
         UiMode::Fm,
+        UiMode::Br,
         UiMode::Drums,
         UiMode::Seq,
         UiMode::SeqGrid,
@@ -56,6 +58,7 @@ impl UiMode {
             Self::Home => "HOME",
             Self::Synth => "SYN",
             Self::Fm => "FM",
+            Self::Br => "BR",
             Self::Drums => "KIT",
             Self::Seq => "SEQ",
             Self::SeqGrid => "GRD",
@@ -82,6 +85,7 @@ impl UiMode {
             Self::Home => "HOME",
             Self::Synth => "SYNTH",
             Self::Fm => "FM",
+            Self::Br => "BR",
             Self::Drums => "DRUMS",
             Self::Seq => "SEQ",
             Self::SeqGrid => "BACKBONE GRID",
@@ -118,7 +122,7 @@ mod tests {
 
     #[test]
     fn all_modes_round_trip() {
-        assert_eq!(UiMode::ALL.len(), 21);
+        assert_eq!(UiMode::ALL.len(), 22);
         for (i, mode) in UiMode::ALL.iter().enumerate() {
             assert_eq!(UiMode::from_index(i), Some(*mode));
             assert_eq!(mode.index(), i);

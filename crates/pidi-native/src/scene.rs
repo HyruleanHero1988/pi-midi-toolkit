@@ -540,6 +540,7 @@ pub fn build(model: &NativeModel) -> Scene {
             UiMode::Home => draw_home(&mut scene, model),
             UiMode::Synth => draw_synth(&mut scene, model),
             UiMode::Fm => draw_fm(&mut scene, model),
+            UiMode::Br => draw_br(&mut scene, model),
             UiMode::Drums => draw_drums(&mut scene, model),
             UiMode::Seq => draw_seq(&mut scene, model),
             UiMode::SeqGrid => draw_seq_backbone_grid_page(&mut scene, model),
@@ -3015,6 +3016,51 @@ fn draw_fm_name(scene: &mut Scene, model: &NativeModel) {
     scene.text_centered(layout.fm_name_ok(), "OK", 0x1d2021, 2);
     scene.fill_rect(layout.fm_name_cancel(), 0x504945);
     scene.text_centered(layout.fm_name_cancel(), "CANCEL", 0xfbf1c7, 2);
+}
+
+fn draw_br(scene: &mut Scene, model: &NativeModel) {
+    let layout = model.layout;
+    for i in 0..jambox_core::BR_PRESET_COUNT {
+        let btn = layout.br_preset_button(i);
+        let preset = jambox_core::BR_PRESETS[i];
+        let on = model.br_preset == i;
+        scene.fill_rect(btn, if on { 0x458588 } else { 0x504945 });
+        scene.text_centered(btn, preset.label, 0xffffff, 2);
+    }
+    for i in 0..Layout::BR_PAGE_COUNT {
+        let btn = layout.br_page_button(i);
+        let on = model.br_page == i;
+        scene.fill_rect(btn, if on { 0xb16286 } else { 0x3c3836 });
+        scene.text_centered(btn, jambox_core::BR_PAGE_LABELS[i], 0xfbf1c7, 2);
+    }
+    scene.fill_rect(layout.synth_oct_down, 0x504945);
+    scene.text_centered(layout.synth_oct_down, "OCT-", 0xffffff, 2);
+    scene.fill_rect(layout.synth_oct_up, 0x504945);
+    scene.text_centered(layout.synth_oct_up, "OCT+", 0xffffff, 2);
+
+    let scope = layout.br_scope_rect();
+    scene.fill_rect(scope, 0x1d2021);
+    scene.text(scope.x + 8, scope.y + 6, "BR", 0xfe8019);
+    let active = jambox_core::BR_PRESETS[model.br_preset % jambox_core::BR_PRESET_COUNT].label;
+    scene.text(scope.x + 48, scope.y + 6, active, 0xa89984);
+
+    let page = model.br_page % Layout::BR_PAGE_COUNT;
+    let labels = jambox_core::BR_SLIDER_LABELS[page];
+    for index in 0..Layout::BR_SLIDER_COUNT {
+        let label = labels.get(index).copied().unwrap_or("");
+        if label.is_empty() {
+            continue;
+        }
+        let row = layout.br_slider(index);
+        let value = model.br_slider_value(index);
+        let color = match page {
+            0 => 0x458588,
+            1 => 0xd79921,
+            _ => 0x9d0006,
+        };
+        draw_row_slider(scene, row, label, value, color, None);
+    }
+    draw_on_screen_keyboard(scene, &layout, model);
 }
 
 fn draw_fm(scene: &mut Scene, model: &NativeModel) {

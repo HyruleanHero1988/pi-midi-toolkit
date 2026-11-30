@@ -435,6 +435,12 @@ pub struct NativeModel {
     /// Live melody on keys / Kaoss: FM when true, morph synth when false.
     /// Set only when entering SYN or FM pages; leaving those pages does not flip it.
     pub melody_fm: bool,
+    /// Blade Runner engine — mutually exclusive with `melody_fm` and wavetable.
+    pub melody_br: bool,
+    pub br_page: usize,
+    pub br_preset: usize,
+    pub br_params: [f32; jambox_core::BR_PARAM_COUNT],
+    br_slider_tap: Option<(usize, Instant)>,
     pub fm_user_index: Option<usize>,
     /// Name shown on the play-screen patch button.
     pub fm_patch_name: String,
@@ -906,6 +912,11 @@ impl NativeModel {
             ],
             fm_user_live: false,
             melody_fm: false,
+            melody_br: false,
+            br_page: 0,
+            br_preset: 0,
+            br_params: Self::br_params_from_preset(0),
+            br_slider_tap: None,
             fm_user_index: None,
             fm_patch_name: "BELL".into(),
             fm_patches: Vec::new(),
@@ -1283,14 +1294,22 @@ impl NativeModel {
     }
 
     fn sync_melody_engine(&mut self, outbox: &mut Outbox) {
-        if self.melody_fm {
+        if self.melody_br {
+            self.push_br_params(outbox);
+            outbox.synth("br_enable", 1.0);
+            outbox.synth("fm_enable", 0.0);
+        } else if self.melody_fm {
             self.push_fm_params(outbox);
             outbox.synth("fm_enable", 1.0);
+            outbox.synth("br_enable", 0.0);
         } else {
             outbox.synth("fm_enable", 0.0);
+            outbox.synth("br_enable", 0.0);
         }
         if self.mode == UiMode::Fm {
             outbox.knob_map("fm");
+        } else if self.mode == UiMode::Br {
+            outbox.knob_map("br");
         } else if self.mode == UiMode::Drums {
             outbox.knob_map("drums");
         } else if self.mode == UiMode::Fx {
@@ -1313,8 +1332,13 @@ impl NativeModel {
         let leaving_fx = self.mode == UiMode::Fx && mode != UiMode::Fx;
         if mode == UiMode::Fm {
             self.melody_fm = true;
+            self.melody_br = false;
+        } else if mode == UiMode::Br {
+            self.melody_br = true;
+            self.melody_fm = false;
         } else if mode == UiMode::Synth {
             self.melody_fm = false;
+            self.melody_br = false;
         }
         self.set_mode(mode);
         self.sync_melody_engine(outbox);
@@ -1337,6 +1361,10 @@ impl NativeModel {
             } else {
                 jambox_core::fm_recipe(self.fm_recipe).hint.into()
             };
+        }
+        if mode == UiMode::Br {
+            let preset = jambox_core::BR_PRESETS[self.br_preset % jambox_core::BR_PRESET_COUNT];
+            self.status_line = format!("{} — {}", preset.label, preset.hint);
         }
         if mode == UiMode::Ports {
             outbox.midi_ports();
@@ -1373,6 +1401,7 @@ impl NativeModel {
             UiMode::Home
                 | UiMode::Synth
                 | UiMode::Fm
+                | UiMode::Br
                 | UiMode::Seq
                 | UiMode::SeqGrid
                 | UiMode::Pads
@@ -2428,6 +2457,7 @@ impl NativeModel {
             "home" => UiMode::Home,
             "syn" | "synth" => UiMode::Synth,
             "fm" => UiMode::Fm,
+            "br" => UiMode::Br,
             "kit" | "drums" => UiMode::Drums,
             "seq" => UiMode::Seq,
             "grd" | "seqgrid" | "seq_grid" | "backbone_grid" => UiMode::SeqGrid,
@@ -5226,6 +5256,42 @@ impl NativeModel {
                     self.apply_fm_slider(index, py, outbox);
                 }
             }
+            Hit::BrPreset(index) => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.select_br_preset(index, outbox);
+            }
+            Hit::BrPage(index) => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.br_page = index % Layout::BR_PAGE_COUNT;
+                self.status_line = jambox_core::BR_PAGE_LABELS[self.br_page].into();
+                self.mark_dirty();
+            }
+            Hit::BrSlider(index) => {
+                let now = Instant::now();
+                let double = matches!(
+                    self.br_slider_tap,
+                    Some((prev, at)) if prev == index && now.duration_since(at) <= Self::SLIDER_DOUBLE_TAP
+                );
+                if double {
+                    self.br_slider_tap = None;
+                    self.tap_ui(slot, id, gesture, px, py);
+                    self.set_br_slider_unit(index, self.br_slider_default(index), outbox);
+                } else {
+                    self.br_slider_tap = Some((index, now));
+                    self.fingers[slot] = Finger {
+                        active: true,
+                        id,
+                        gesture,
+                        x: 0.0,
+                        y: 0.0,
+                        px,
+                        py,
+                        surface: Surface::BrSlider { index },
+                        gate_on: false,
+                    };
+                    self.apply_br_slider(index, px, py, outbox);
+                }
+            }
             Hit::SynthKey { note } => {
                 if self.hardware_keybed_connected() {
                     return;
@@ -6683,6 +6749,10 @@ impl NativeModel {
             Surface::FmSlider { index } => {
                 self.apply_fm_slider(index, py, outbox);
             }
+            Surface::BrSlider { index } => {
+                let px = self.fingers[slot].px;
+                self.apply_br_slider(index, px, py, outbox);
+            }
             Surface::FmGraph { .. } => {}
             Surface::KitSlider { index, drum } => {
                 self.apply_kit_slider(index, py, true, drum, outbox);
@@ -6901,6 +6971,7 @@ impl NativeModel {
             Surface::Phrase { .. }
             | Surface::SynthSlider { .. }
             | Surface::FmSlider { .. }
+            | Surface::BrSlider { .. }
             | Surface::KitSlider { .. }
             | Surface::FxSlider { .. }
             | Surface::EffectDetailSlider { .. }
@@ -7422,6 +7493,18 @@ impl NativeModel {
                 self.set_fm_slider_unit(knob, unit, outbox);
                 true
             }
+            UiMode::Br => {
+                if knob >= Layout::BR_SLIDER_COUNT {
+                    return false;
+                }
+                if self.br_slider_param_index(knob).is_none() {
+                    return false;
+                }
+                let cur = self.br_slider_value(knob);
+                let unit = midi_core::apply_knob_cc(profile.knob_encoding, cur, raw);
+                self.set_br_slider_unit(knob, unit, outbox);
+                true
+            }
             UiMode::Env => {
                 if knob >= Layout::ENV_SLIDER_COUNT {
                     return false;
@@ -7592,6 +7675,85 @@ impl NativeModel {
         if self.fm_undo.len() > 24 {
             self.fm_undo.remove(0);
         }
+    }
+
+    fn br_params_from_preset(index: usize) -> [f32; jambox_core::BR_PARAM_COUNT] {
+        let patch = jambox_core::BrPatch::from_preset(index);
+        let mut out = [0.0f32; jambox_core::BR_PARAM_COUNT];
+        for (i, slot) in out.iter_mut().enumerate() {
+            *slot = patch.param(i);
+        }
+        out
+    }
+
+    fn push_br_params(&self, outbox: &mut Outbox) {
+        outbox.synth("br_preset", self.br_preset as f32);
+        for (i, &unit) in self.br_params.iter().enumerate() {
+            outbox.synth(
+                "br_param",
+                jambox_core::pack_br_param(i, unit),
+            );
+        }
+    }
+
+    fn select_br_preset(&mut self, index: usize, outbox: &mut Outbox) {
+        self.br_preset = index % jambox_core::BR_PRESET_COUNT;
+        self.br_params = Self::br_params_from_preset(self.br_preset);
+        self.push_br_params(outbox);
+        let preset = jambox_core::BR_PRESETS[self.br_preset];
+        self.status_line = format!("{} — {}", preset.label, preset.hint);
+        self.mark_dirty();
+    }
+
+    fn br_slider_param_index(&self, slider: usize) -> Option<usize> {
+        let page = self.br_page % jambox_core::BR_PAGE_LABELS.len();
+        let label = jambox_core::BR_SLIDER_LABELS[page]
+            .get(slider)
+            .copied()
+            .unwrap_or("");
+        if label.is_empty() {
+            return None;
+        }
+        Some(jambox_core::br_slider_index(page, slider))
+    }
+
+    pub fn br_slider_value(&self, slider: usize) -> f32 {
+        let Some(param) = self.br_slider_param_index(slider) else {
+            return 0.0;
+        };
+        self.br_params[param]
+    }
+
+    fn br_slider_default(&self, slider: usize) -> f32 {
+        let Some(param) = self.br_slider_param_index(slider) else {
+            return 0.0;
+        };
+        jambox_core::BrPatch::default().param(param)
+    }
+
+    fn apply_br_slider(&mut self, slider: usize, px: i32, py: i32, outbox: &mut Outbox) {
+        let Some(param) = self.br_slider_param_index(slider) else {
+            return;
+        };
+        let track = self.layout.br_slider(slider);
+        let Some(value) = Self::horizontal_slider_t(track, px, py) else {
+            return;
+        };
+        self.set_br_slider_unit(slider, value, outbox);
+        let _ = param;
+    }
+
+    fn set_br_slider_unit(&mut self, slider: usize, value: f32, outbox: &mut Outbox) {
+        let Some(param) = self.br_slider_param_index(slider) else {
+            return;
+        };
+        let value = value.clamp(0.0, 1.0);
+        self.br_params[param] = value;
+        outbox.synth("br_param", jambox_core::pack_br_param(param, value));
+        let page = self.br_page % jambox_core::BR_PAGE_LABELS.len();
+        let label = jambox_core::BR_SLIDER_LABELS[page][slider];
+        self.status_line = format!("{label} {:.2}", value);
+        self.mark_dirty();
     }
 
     fn push_fm_params(&self, outbox: &mut Outbox) {

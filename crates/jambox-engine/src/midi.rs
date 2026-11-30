@@ -44,6 +44,7 @@ pub const MODE_KEYS: u8 = 0;
 pub const MODE_DRUMS: u8 = 1;
 pub const MODE_FX: u8 = 2;
 pub const MODE_FM: u8 = 3;
+pub const MODE_BR: u8 = 4;
 pub const MODE_PUNCH: u8 = 4;
 
 pub const FX_VOICE: u8 = 0;
@@ -140,6 +141,10 @@ impl MidiMap {
 
     pub fn set_fm(&self) {
         self.mode.store(MODE_FM, Ordering::Relaxed);
+    }
+
+    pub fn set_br(&self) {
+        self.mode.store(MODE_BR, Ordering::Relaxed);
     }
 
     pub fn set_punch(&self) {
@@ -376,6 +381,7 @@ impl MidiMap {
         match mode {
             "drums" => self.set_drums(),
             "fm" => self.set_fm(),
+            "br" => self.set_br(),
             "punch" => self.set_punch(),
             "fx" => {
                 let kind = match fx_kind.unwrap_or("voice") {
@@ -654,7 +660,7 @@ impl MidiMap {
             };
             return drum_express(param, unit, self.last_drum_note());
         }
-        if mode == MODE_FM {
+        if mode == MODE_FM || mode == MODE_BR {
             // Operator / width / glide live in the kiosk (like punch amounts) so
             // hardware knobs move the on-screen FM sliders and session state.
             return None;
