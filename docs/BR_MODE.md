@@ -96,7 +96,7 @@ Hint in the code: "Distant motorway pad — wide, filtered, saturated." This is 
 | BRILL | 0.18 | 0.32 | 0.12 |
 | DRIVE | 0.52 (pre 9.8) | 0.78 (pre 14.7) | 0.65 (pre 12.2) |
 | CHORUS | 0.48 (0.32 Hz, 8.8 ms) | 0.38 (0.28 Hz, 7.6 ms) | 0.72 (0.40 Hz, 11.6 ms) |
-| GLUE | 0.55 (3.75:1) | 0.68 (4.40:1) | 0.52 (3.60:1) |
+| GLUE | 0.55 (3.75:1) | 0.32 (2.60:1) | 0.52 (3.60:1) |
 | VERB | 0.58 | 0.72 | 0.82 |
 | DAMP | 0.72 (1660 Hz) | 0.82 (1210 Hz) | 0.65 (1975 Hz) |
 
@@ -140,7 +140,7 @@ Chain after the voice: **drive → chorus → glue (compressor) → dark reverb 
 | --- | --- | --- | --- | --- | --- |
 | DRIVE | 17 | 0–1 → pre-gain **1 + knob^1.1 × 18**, then `soft_saturate`. | Saturation / heat. | Up: rasp. Down: clean. | ROAR 0.78 (~14.7× pre). |
 | CHORUS | 18 | Off &lt; 0.001. **0.12–0.50 Hz** LFO; **22 ms** base delay plus shallow **1 ms** modulation; three staggered BBD-style taps (no comb feedback). Wet mix uses the same perceptual curve as SYN insert chorus; stereo width from panning the taps, not wet+dry polarity flip. | Slow ensemble thickening. | Up: lush width. Down: dry. Gentle from the bottom of the slider. | ENGINE 0.72. |
-| GLUE | 19 | Threshold **0.18–0.73**; ratio **1:1–6:1** (`1 + knob×5`). | Compressor “glue.” | Up: denser, less peak. Down: more dynamic. | Presets 0.52–0.68. |
+| GLUE | 19 | Threshold **0.64–0.14**; ratio **1:1–6:1** (`1 + knob×5`); static makeup holds level at envelope 0.4. 0 = bypass. | Compressor “glue.” | Up: denser, less peak. Down: more dynamic. | Presets 0.32–0.55. |
 | VERB | 20 | Off &lt; 0.01. Size **0.25–0.95**; **1.8 s** delay line. | Dark reverb mix. | Up: farther. Down: close. | ENGINE 0.82. |
 | DAMP | 21 | Maps to LP on reverb wet only: **400 Hz–4900 Hz** (`400 + (1−knob)×4500`). | Dark tail. | Up: gloomier tail. Down: brighter tail. | ROAR 0.82 → 1210 Hz. |
 | BRILL | 16 | Off ≤ **0.05**. Ring-mod via **2.02×** note frequency. | Metallic edge on the voice. | Up: razor. Down: off. | ROAR 0.32; keep low for distance. |
