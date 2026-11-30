@@ -11,9 +11,6 @@ pub const MAX_BR_VOICES: usize = 6;
 pub const BR_UNISON_MAX: usize = 4;
 pub const BR_PRESET_COUNT: usize = 3;
 
-const TABLE_SIZE: usize = 2048;
-const TABLE_MASK: usize = TABLE_SIZE - 1;
-
 /// Factory starting points (not extra sliders — selected on the BR UI).
 #[derive(Debug, Clone, Copy)]
 pub struct BrPreset {
@@ -362,7 +359,13 @@ struct BrVoice {
     pedal: bool,
     /// Ramps 0→1 after steal to avoid a click when pitch/envelope restart.
     steal_fade: f32,
+    /// Slow analog-style pitch wobble (radians).
+    drift_phase: f32,
+    drift_rate: f32,
 }
+
+/// Max slow drift applied on top of unison detune (cents peak).
+const BR_ANALOG_DRIFT_CENTS: f32 = 2.2;
 
 impl BrVoice {
     const fn silent() -> Self {
@@ -389,6 +392,8 @@ impl BrVoice {
             hp_state: 0.0,
             pedal: false,
             steal_fade: 1.0,
+            drift_phase: 0.0,
+            drift_rate: 0.35,
         }
     }
 }
@@ -722,8 +727,20 @@ impl BrSynth {
         v.pitch_env = keep_pitch_env;
         v.bend_semis = 0.0;
         v.vel = vel;
-        v.phase = [0.0; BR_UNISON_MAX];
-        v.phase_sub = 0.0;
+        if fresh {
+            for u in 0..BR_UNISON_MAX {
+                v.phase[u] = ((note as f64 * 0.113 + u as f64 * 0.271 + self.serial as f64 * 0.017)
+                    % 1.0)
+                    .max(0.0);
+            }
+            v.phase_sub = (note as f64 * 0.053) % 1.0;
+            v.drift_phase = (note as f32 * 0.31 + self.serial as f32 * 0.019).fract()
+                * std::f32::consts::TAU;
+            v.drift_rate = 0.22 + (note as f32 * 0.013).fract() * 0.28;
+        } else {
+            v.phase = [0.0; BR_UNISON_MAX];
+            v.phase_sub = 0.0;
+        }
         v.phase_ring = 0.0;
         v.lp = 0.0;
         v.hp = 0.0;
@@ -775,7 +792,7 @@ impl BrSynth {
         for u in 0..BR_UNISON_MAX {
             unison_norm += unison_voice_mix(u, unison_unit);
         }
-        unison_norm = unison_norm.max(1.0);
+        let unison_scale = 1.0 / unison_norm.max(1.0).sqrt();
 
         let width = patch.width;
 
@@ -849,16 +866,20 @@ impl BrSynth {
                     }
                     let cents =
                         br_unison_voice_cents(u, unison_unit, patch.spread, patch.detune);
-                    let uni_mul = 2f64.powf((cents / 100.0) as f64);
+                    v.drift_phase += dt * v.drift_rate;
+                    let drift_cents = v.drift_phase.sin() * BR_ANALOG_DRIFT_CENTS;
+                    let uni_mul =
+                        2f64.powf(((cents + drift_cents) / 100.0) as f64);
                     let inc = note_hz as f64 * uni_mul * pitch_mul as f64 / sr as f64;
                     v.phase[u] += inc;
                     if v.phase[u] >= 1.0 {
                         v.phase[u] -= 1.0;
                     }
                     let frac = v.phase[u] as f32;
-                    let saw = 2.0 * frac - 1.0;
-                    let pulse = if frac < pwm { 1.0 } else { -1.0 };
-                    let osc = (saw * 0.62 + pulse * 0.38) * uni_mix / unison_norm;
+                    let inc_f = inc as f32;
+                    let osc = crate::osc::br_saw_pulse_mix(frac, inc_f, pwm)
+                        * uni_mix
+                        * unison_scale;
 
                     let pan = (u as f32 / (BR_UNISON_MAX as f32 - 1.0).max(1.0) - 0.5) * 0.35;
                     voice_l += osc * (1.0 - pan);
@@ -872,7 +893,9 @@ impl BrSynth {
                     if v.phase_sub >= 1.0 {
                         v.phase_sub -= 1.0;
                     }
-                    let sub = if (v.phase_sub as f32) < 0.5 { 1.0 } else { -1.0 };
+                    let psub = v.phase_sub as f32;
+                    let inc_sub_f = inc_sub as f32;
+                    let sub = crate::osc::pulse_polyblep(psub, inc_sub_f, 0.5);
                     voice_l += sub * sub_gain * 0.5;
                     voice_r += sub * sub_gain * 0.5;
                 }
@@ -884,9 +907,15 @@ impl BrSynth {
                     if layer < 1e-5 {
                         continue;
                     }
-                    let ph = v.phase[0] * 2f64.powi(oct as i32);
+                    let mul = 2f64.powi(oct as i32);
+                    let ph = v.phase[0] * mul;
                     let frac = (ph - ph.floor()) as f32;
-                    let saw = (2.0 * frac - 1.0) * stack_gain * layer / 2.0;
+                    let inc_stack =
+                        (note_hz as f32 * mul as f32 * pitch_mul) / sr * unison_scale;
+                    let saw = crate::osc::saw_polyblep(frac, inc_stack)
+                        * stack_gain
+                        * layer
+                        / 2.0;
                     voice_l += saw;
                     voice_r += saw;
                 }
@@ -909,7 +938,7 @@ impl BrSynth {
                 let in_s = (voice_l + voice_r) * 0.5 * v.amp * v.vel * level;
                 v.hp_state += hp_a * (in_s - v.hp_state);
                 let hp_out = in_s - v.hp_state;
-                let lp_in = hp_out + fb * (v.lp - v.lp_state[0]);
+                let lp_in = hp_out + fb * (v.lp - v.lp_state[0]).tanh();
                 v.lp_state[0] += lp_a * (lp_in - v.lp_state[0]);
                 v.lp_state[1] += lp_a * (v.lp_state[0] - v.lp_state[1]);
                 v.lp = v.lp_state[1];
@@ -1362,6 +1391,31 @@ mod tests {
         assert!(br_poly_gain(4.0) < 0.65);
         assert!(br_poly_gain(4.0) > 0.45);
         assert!(br_poly_gain(6.0) < br_poly_gain(4.0));
+    }
+
+    #[test]
+    fn br_rendered_osc_low_alias_energy() {
+        let ctx = test_ctx(48_000.0);
+        let mut br = BrSynth::new(48_000.0);
+        br.set_preset(1);
+        br.patch.unison = 1.0;
+        br.patch.spread = 0.45;
+        br.patch.detune = 0.4;
+        br.note_on(0, 67, 110);
+        let mut l = vec![0.0f32; 12_288];
+        let mut r = vec![0.0f32; 12_288];
+        for chunk in l.chunks_mut(512) {
+            let n = chunk.len();
+            br.render_split_stereo(chunk, &mut r[..n], ctx);
+        }
+        let sr = 48_000.0;
+        let fund = crate::osc::goertzel_mag(&l, sr, 440.0).max(1e-8);
+        let alias_hi = crate::osc::goertzel_mag(&l, sr, 9_500.0);
+        assert!(
+            alias_hi / fund < 0.18,
+            "BR unison render alias/fund {}",
+            alias_hi / fund
+        );
     }
 
     #[test]
