@@ -173,6 +173,7 @@ fn main() {
                 pidi_native::mode::UiMode::Wave
                     | pidi_native::mode::UiMode::Synth
                     | pidi_native::mode::UiMode::Fm
+                    | pidi_native::mode::UiMode::Br
             );
             // Stereo traces are 256 points each. 30 Hz is enough to look live
             // and leaves the audio callback its period.

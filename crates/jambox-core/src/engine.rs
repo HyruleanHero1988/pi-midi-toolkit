@@ -18,6 +18,7 @@ use crate::command::{
 use crate::drums::{
     drum_model_for_note, DrumKit, DrumMacros, DrumModel, DRUM_MODEL_COUNT, MAX_DRUM_HITS,
 };
+use crate::br::BrSynth;
 use crate::fm::FmSynth;
 use crate::fx::{FxParams, FxUnit};
 use crate::kaoss::{unpack_xy, KaossMapper, LatestTouch, TouchDelta};
@@ -228,6 +229,8 @@ pub struct JamboxEngine {
     voices: VoicePool,
     fm: FmSynth,
     fm_enabled: bool,
+    br: BrSynth,
+    br_enabled: bool,
     drums: DrumKit,
     sequencer: Sequencer,
     repeats: RepeatRack,
@@ -427,6 +430,8 @@ impl JamboxEngine {
             voices: VoicePool::new(),
             fm: FmSynth::new(),
             fm_enabled: false,
+            br: BrSynth::new(sr),
+            br_enabled: false,
             drums: DrumKit::new(sr),
             sequencer: Sequencer::new(),
             repeats: RepeatRack::new(),
@@ -907,7 +912,9 @@ impl JamboxEngine {
         self.status = EngineStatus {
             position: self.transport.position(),
             bpm: self.transport.bpm() as f32,
-            active_voices: (self.voices.active_count() + self.fm.active_count()) as u16,
+            active_voices: (self.voices.active_count()
+                + self.fm.active_count()
+                + self.br.active_count()) as u16,
             active_drums: self.drums.active_count() as u16,
             active_repeats: self.repeats.active_count() as u16,
             playing_clips: self.sequencer.playing_count() as u16,
@@ -1153,6 +1160,17 @@ impl JamboxEngine {
             group_buf[..n].iter_mut().for_each(|s| *s = 0.0);
             group_buf_r[..n].iter_mut().for_each(|s| *s = 0.0);
             fm.render_split_stereo(&mut group_buf[..n], &mut group_buf_r[..n], &mut [], ctx);
+            for i in 0..n {
+                key_bus[i] += group_buf[i];
+                key_bus_r[i] += group_buf_r[i];
+            }
+        }
+
+        if self.br_enabled || self.br.active_count() > 0 {
+            group_buf[..n].iter_mut().for_each(|s| *s = 0.0);
+            group_buf_r[..n].iter_mut().for_each(|s| *s = 0.0);
+            self.br
+                .render_split_stereo(&mut group_buf[..n], &mut group_buf_r[..n], ctx);
             for i in 0..n {
                 key_bus[i] += group_buf[i];
                 key_bus_r[i] += group_buf_r[i];
@@ -1735,6 +1753,7 @@ impl JamboxEngine {
         let bend = self.bend_semis;
         self.voices.note_off_latched(channel, note, bend);
         self.fm.note_off_latched(channel, note, bend);
+        self.br.note_off_latched(channel, note, bend);
     }
 
     fn sound_on(&mut self, channel: u8, note: u8, velocity: u8, mix: MixSource) {
@@ -1745,6 +1764,8 @@ impl JamboxEngine {
         if channel == DRUM_CHANNEL {
             self.drums
                 .trigger_mix(drum_model_for_note(note), velocity, mix);
+        } else if self.br_enabled {
+            self.br.note_on(channel, note, velocity);
         } else if self.fm_enabled {
             self.fm.note_on(channel, note, velocity);
         } else {
@@ -1980,17 +2001,45 @@ impl JamboxEngine {
                 let on = unit >= 0.5;
                 self.voices.set_sustain(on);
                 self.fm.set_sustain(on);
+                self.br.set_sustain(on);
             }
             SynthParam::FmEnable => {
                 let enable = value > 0.5;
                 if enable != self.fm_enabled {
                     if enable {
                         self.voices.all_notes_off_live();
+                        self.br.all_notes_off();
+                        self.br_enabled = false;
                     } else {
                         self.fm.all_notes_off();
                     }
                     self.fm_enabled = enable;
                 }
+            }
+            SynthParam::BrEnable => {
+                let enable = value > 0.5;
+                if enable != self.br_enabled {
+                    if enable {
+                        self.voices.all_notes_off_live();
+                        self.fm.all_notes_off();
+                        self.fm_enabled = false;
+                    } else {
+                        self.br.all_notes_off();
+                    }
+                    self.br_enabled = enable;
+                }
+            }
+            SynthParam::BrPreset => {
+                self.br.set_preset(
+                    value
+                        .round()
+                        .clamp(0.0, (crate::br::BR_PRESET_COUNT - 1) as f32)
+                        as usize,
+                );
+            }
+            SynthParam::BrParam => {
+                let (index, unit) = crate::br::unpack_br_param(value);
+                self.br.set_param(index, unit);
             }
             SynthParam::FmRecipe => {
                 self.fm.set_recipe(

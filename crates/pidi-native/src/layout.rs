@@ -14,9 +14,10 @@ pub const STATUS_H: i32 = 24;
 pub const HUD_H: i32 = NAV_BAR_H + STATUS_H;
 
 /// Jam-mode tabs on the right of the top chrome (Tk order + chords + FM).
-pub const JAM_MODES: [UiMode; 6] = [
+pub const JAM_MODES: [UiMode; 7] = [
     UiMode::Synth,
     UiMode::Fm,
+    UiMode::Br,
     UiMode::Seq,
     UiMode::Pads,
     UiMode::Kaoss,
@@ -25,9 +26,10 @@ pub const JAM_MODES: [UiMode; 6] = [
 
 /// Home grid entries (5-col). LOG / PORTS live under Settings.
 /// Shipping order is the default; users can reorder via Home EDIT.
-pub const HOME_TILES: [(UiMode, &'static str, u32); 17] = [
+pub const HOME_TILES: [(UiMode, &'static str, u32); 18] = [
     (UiMode::Synth, "SYNTH", 0x458588),
     (UiMode::Fm, "FM", 0x8ec07c),
+    (UiMode::Br, "BR", 0x7c6f64),
     (UiMode::Drums, "DRUMS", 0x98971a),
     (UiMode::Seq, "SEQ", 0xb16286),
     (UiMode::Pads, "PADS", 0xd79921),
@@ -175,6 +177,9 @@ pub enum Hit {
     FmRecipe(usize),
     FmOp(usize),
     FmSlider(usize),
+    BrSlider(usize),
+    BrPage(usize),
+    BrPreset(usize),
     FmClear,
     FmUndo,
     FmSave,
@@ -2655,6 +2660,92 @@ impl Layout {
         }
     }
 
+    pub const BR_SLIDER_COUNT: usize = jambox_core::BR_SLIDERS_PER_PAGE;
+    pub const BR_PAGE_COUNT: usize = 3;
+
+    pub fn br_preset_button(&self, index: usize) -> Rect {
+        let w = 118;
+        let gap = 8;
+        Rect {
+            x: 12 + (index as i32) * (w + gap),
+            y: self.content.y + 8,
+            w,
+            h: 40,
+        }
+    }
+
+    pub fn br_page_button(&self, index: usize) -> Rect {
+        let w = 72;
+        let gap = 6;
+        Rect {
+            x: 392 + (index as i32) * (w + gap),
+            y: self.content.y + 8,
+            w,
+            h: 40,
+        }
+    }
+
+    pub fn br_slider_area_top(&self) -> i32 {
+        self.content.y + 56
+    }
+
+    fn br_slider_cell(&self, index: usize) -> Rect {
+        let index = (index % Self::BR_SLIDER_COUNT) as i32;
+        let rows = Self::BR_SLIDER_COUNT as i32;
+        let top = self.br_slider_area_top();
+        let bottom = self.synth_keys.y;
+        let h = ((bottom - top) / rows).max(28);
+        Rect {
+            x: self.synth_sliders.x,
+            y: top + index * h,
+            w: self.synth_sliders.w,
+            h,
+        }
+    }
+
+    pub fn br_slider(&self, index: usize) -> Rect {
+        self.br_slider_cell(index)
+    }
+
+    pub fn br_scope_rect(&self) -> Rect {
+        let mut r = self.synth_scope;
+        let top = self.br_slider_area_top();
+        r.y = top;
+        r.h = (self.synth_keys.y - top).max(120);
+        r
+    }
+
+    fn hit_br(&self, px: i32, py: i32) -> Hit {
+        for i in 0..jambox_core::BR_PRESET_COUNT {
+            if self.br_preset_button(i).contains(px, py) {
+                return Hit::BrPreset(i);
+            }
+        }
+        for i in 0..Self::BR_PAGE_COUNT {
+            if self.br_page_button(i).contains(px, py) {
+                return Hit::BrPage(i);
+            }
+        }
+        if self.synth_oct_down.contains(px, py) {
+            return Hit::SynthOctDown;
+        }
+        if self.synth_oct_up.contains(px, py) {
+            return Hit::SynthOctUp;
+        }
+        for index in 0..Self::BR_SLIDER_COUNT {
+            if self.br_slider_cell(index).contains(px, py) {
+                return Hit::BrSlider(index);
+            }
+        }
+        if let Some(note) = self.synth_keyboard_note_at(px, py) {
+            return Hit::SynthKey { note };
+        }
+        if self.br_scope_rect().contains(px, py) {
+            return Hit::ScopeMode;
+        }
+        Hit::None
+    }
+
     pub fn synth_macro_cell(&self, index: usize) -> Rect {
         let n = 4i32;
         let w = self.kit_macros.w / n;
@@ -3205,6 +3296,7 @@ impl Layout {
             UiMode::Home => self.hit_home(px, py, 0),
             UiMode::Synth => self.hit_synth(px, py),
             UiMode::Fm => self.hit_fm(px, py),
+            UiMode::Br => self.hit_br(px, py),
             UiMode::Drums => self.hit_drums(px, py),
             UiMode::Seq => self.hit_seq(px, py, false),
             UiMode::SeqGrid => self.hit_seq_grid(px, py),
@@ -4983,6 +5075,9 @@ pub enum Surface {
     FmSlider {
         index: usize,
     },
+    BrSlider {
+        index: usize,
+    },
     FmGraph {
         from: usize,
     },
@@ -5924,10 +6019,12 @@ mod tests {
         assert_eq!(Layout::FX_SLIDER_COUNT, 6);
         assert_eq!(Layout::FM_SLIDER_COUNT, 6);
         assert_eq!(Layout::ENV_SLIDER_COUNT, 4);
+        assert_eq!(Layout::BR_SLIDER_COUNT, 8);
         assert!(Layout::SYNTH_SLIDER_COUNT <= 8);
         assert!(Layout::FX_SLIDER_COUNT <= 8);
         assert!(Layout::FM_SLIDER_COUNT <= 8);
         assert!(Layout::ENV_SLIDER_COUNT <= 8);
+        assert!(Layout::BR_SLIDER_COUNT <= 8);
         // Documented exceptions (not redesigned in thick-slider work):
         const MIX_TOUCH_SLIDERS: usize = Layout::MIX_BUS_COUNT + 16;
         const WAVE_SETUP_ROWS: usize = 3 * 6 + 1;
