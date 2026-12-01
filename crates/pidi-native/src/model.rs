@@ -7570,12 +7570,7 @@ impl NativeModel {
                 if index == 0 {
                     self.sync_wave_bank();
                 }
-                let label = if index == 2 {
-                    "KEYS"
-                } else {
-                    Self::SYNTH_PARAM_NAMES[index]
-                };
-                self.status_line = format!("{} {:.2}", label, value);
+                self.status_line = format!("{} {:.2}", Self::SYNTH_PARAM_NAMES[index], value);
             }
             3 => {
                 if !Self::accept_slider_value(self.release_drift, value, moving) {
@@ -8188,7 +8183,7 @@ impl NativeModel {
         "drum_decay",
         "drum_amp",
     ];
-    const DRUM_MACRO_LABELS: [&'static str; 5] = ["TONE", "SNAP", "PITCH", "DECAY", "DRUMS"];
+    const DRUM_MACRO_LABELS: [&'static str; 5] = ["TONE", "SNAP", "PITCH", "DECAY", "LEVEL"];
 
     fn selected_kit_note(&self) -> u8 {
         let cell = phrases::PHRASE_GRID_CELLS[self.kit_selected.min(15)];
@@ -9499,7 +9494,7 @@ impl NativeModel {
             Layout::MIX_KIT => {
                 self.drum_level = t;
                 outbox.synth("drum_level", t);
-                self.status_line = format!("KIT {:.2}", t);
+                self.status_line = format!("DRUMS {:.2}", t);
             }
             Layout::MIX_SEQ_DRUM => {
                 let gain = (t * 2.0).clamp(0.0, 2.0);

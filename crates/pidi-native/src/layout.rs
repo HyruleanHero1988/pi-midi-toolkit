@@ -2868,7 +2868,7 @@ impl Layout {
         (1.0 - t).clamp(0.0, 1.0)
     }
 
-    /// MIX page: LIVE / KIT / SEQ DRM / SEQ KEY / SEQ KSS / MIC, then 16 pad faders.
+    /// MIX page: KEYS / DRUMS / SEQ DRM / SEQ KEY / SEQ KSS / MIC, then 16 pad faders.
     pub const MIX_BUS_COUNT: usize = 6;
     pub const MIX_LIVE: usize = 0;
     pub const MIX_KIT: usize = 1;
@@ -5427,7 +5427,7 @@ mod tests {
             Hit::ScopeMode
         );
         const LABELS: [&str; Layout::SYNTH_SLIDER_COUNT] =
-            ["MORPH", "TONE", "KEYS", "DRIFT", "WIDTH"];
+            ["MORPH", "TONE", "LEVEL", "DRIFT", "WIDTH"];
         for (index, label) in LABELS.iter().enumerate() {
             let track = layout.synth_slider(index);
             let label_w = label.len() as i32 * 12;
