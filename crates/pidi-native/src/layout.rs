@@ -2330,8 +2330,8 @@ impl Layout {
         }
     }
 
-    /// On-screen rows only (attack/release live on ENV; flange mix on FX).
-    pub const SYNTH_SLIDER_COUNT: usize = 6;
+    /// On-screen rows only (attack/release live on ENV; flanger rate on FX).
+    pub const SYNTH_SLIDER_COUNT: usize = 5;
 
     fn synth_play_bottom(&self) -> i32 {
         self.synth_keys.y + self.synth_keys.h
@@ -5415,10 +5415,10 @@ mod tests {
             layout.synth_sliders.x + layout.synth_sliders.w <= layout.synth_scope.x,
             "sliders should not overlap the scope panel"
         );
-        let rate = layout.synth_slider(Layout::SYNTH_SLIDER_COUNT - 1);
-        assert!(rate.x + rate.w <= layout.synth_scope.x);
+        let width = layout.synth_slider(Layout::SYNTH_SLIDER_COUNT - 1);
+        assert!(width.x + width.w <= layout.synth_scope.x);
         assert_eq!(
-            layout.hit(UiMode::Synth, rate.x + 4, rate.y + rate.h / 2),
+            layout.hit(UiMode::Synth, width.x + 4, width.y + width.h / 2),
             Hit::SynthSlider(Layout::SYNTH_SLIDER_COUNT - 1)
         );
         let scope = layout.synth_scope_rect();
@@ -5427,7 +5427,7 @@ mod tests {
             Hit::ScopeMode
         );
         const LABELS: [&str; Layout::SYNTH_SLIDER_COUNT] =
-            ["MORPH", "TONE", "LEVEL", "DRIFT", "RATE", "WIDTH"];
+            ["MORPH", "TONE", "KEYS", "DRIFT", "WIDTH"];
         for (index, label) in LABELS.iter().enumerate() {
             let track = layout.synth_slider(index);
             let label_w = label.len() as i32 * 12;
@@ -6015,7 +6015,7 @@ mod tests {
     /// Touch slider rows per page for the >8 audit in the thick-slider PR.
     #[test]
     fn touch_slider_counts_per_page() {
-        assert_eq!(Layout::SYNTH_SLIDER_COUNT, 6);
+        assert_eq!(Layout::SYNTH_SLIDER_COUNT, 5);
         assert_eq!(Layout::FX_SLIDER_COUNT, 6);
         assert_eq!(Layout::FM_SLIDER_COUNT, 6);
         assert_eq!(Layout::ENV_SLIDER_COUNT, 4);

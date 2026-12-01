@@ -7424,8 +7424,7 @@ impl NativeModel {
             1 => self.synth_params[1],
             2 => self.synth_params[2],
             3 => self.release_drift,
-            4 => self.fx_flanger_rate,
-            5 => self.synth_width,
+            4 => self.synth_width,
             _ => 0.0,
         }
     }
@@ -7571,7 +7570,12 @@ impl NativeModel {
                 if index == 0 {
                     self.sync_wave_bank();
                 }
-                self.status_line = format!("{} {:.2}", Self::SYNTH_PARAM_NAMES[index], value);
+                let label = if index == 2 {
+                    "KEYS"
+                } else {
+                    Self::SYNTH_PARAM_NAMES[index]
+                };
+                self.status_line = format!("{} {:.2}", label, value);
             }
             3 => {
                 if !Self::accept_slider_value(self.release_drift, value, moving) {
@@ -7583,15 +7587,6 @@ impl NativeModel {
                 self.status_line = format!("release drift {semis:+.1} st");
             }
             4 => {
-                if !Self::accept_slider_value(self.fx_flanger_rate, value, moving) {
-                    return;
-                }
-                self.fx_flanger_rate = value;
-                self.fx_detail[FxEditTarget::Voice.index()].flanger_rate = value;
-                self.push_voice_fx("flanger_rate", value, outbox);
-                self.status_line = format!("flange rate {:.2}", value);
-            }
-            5 => {
                 if !Self::accept_slider_value(self.synth_width, value, moving) {
                     return;
                 }
@@ -8193,7 +8188,7 @@ impl NativeModel {
         "drum_decay",
         "drum_amp",
     ];
-    const DRUM_MACRO_LABELS: [&'static str; 5] = ["TONE", "SNAP", "PITCH", "DECAY", "LEVEL"];
+    const DRUM_MACRO_LABELS: [&'static str; 5] = ["TONE", "SNAP", "PITCH", "DECAY", "DRUMS"];
 
     fn selected_kit_note(&self) -> u8 {
         let cell = phrases::PHRASE_GRID_CELLS[self.kit_selected.min(15)];
@@ -9499,7 +9494,7 @@ impl NativeModel {
             Layout::MIX_LIVE => {
                 self.synth_params[2] = t;
                 outbox.synth("level", t);
-                self.status_line = format!("LIVE {:.2}", t);
+                self.status_line = format!("KEYS {:.2}", t);
             }
             Layout::MIX_KIT => {
                 self.drum_level = t;
@@ -16483,30 +16478,6 @@ mod tests {
     }
 
     #[test]
-    fn synth_rate_slider_sends_voice_flanger_rate() {
-        let mut model = NativeModel::new();
-        model.set_mode(UiMode::Synth);
-        model.morph_a = 2;
-        model.morph_b = 5;
-        let mut out = Outbox::new();
-        let track = model.layout.synth_slider(4);
-        model.finger_down(1, track.x + track.w - 6, track.y + track.h / 2, &mut out);
-        let batch = out.take();
-        assert!(
-            batch.iter().any(|r| matches!(
-                r,
-                Request::Fx {
-                    target: jambox_protocol::FxTargetSpec::Voice { index: 2 },
-                    param,
-                    ..
-                } if param == "flanger_rate"
-            )),
-            "RATE should write voice flanger_rate, got {batch:?}"
-        );
-        assert!(model.fx_flanger_rate > 0.5);
-    }
-
-    #[test]
     fn synth_width_slider_emits_width_command() {
         let mut model = NativeModel::new();
         model.set_mode(UiMode::Synth);
@@ -18431,7 +18402,7 @@ mod tests {
                 channel: 0,
                 note: None,
                 velocity: None,
-                control: Some(75),
+                control: Some(74),
                 value: Some(64),
                 controller: None,
             },

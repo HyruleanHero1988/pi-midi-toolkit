@@ -2718,7 +2718,7 @@ fn draw_synth(scene: &mut Scene, model: &NativeModel) {
     }
 
     const LABELS: [&str; Layout::SYNTH_SLIDER_COUNT] =
-        ["MORPH", "TONE", "LEVEL", "DRIFT", "RATE", "WIDTH"];
+        ["MORPH", "TONE", "KEYS", "DRIFT", "WIDTH"];
 
     let a = waves::short_label(model.wave_label(model.morph_a));
     let b = waves::short_label(model.wave_label(model.morph_b));
@@ -2779,8 +2779,7 @@ fn draw_synth(scene: &mut Scene, model: &NativeModel) {
         let color = match index {
             0 => 0xb16286,
             3 => 0x83a598,
-            4 => 0xd79921,
-            5 => 0x458588,
+            4 => 0x458588,
             _ => 0x689d6a,
         };
         let bipolar = if index == 3 { Some(0.5) } else { None };
@@ -3466,7 +3465,7 @@ fn draw_kit_edit(scene: &mut Scene, model: &NativeModel) {
 
     draw_scope_wave(scene, layout.kit_edit_scope(), &model.kit_wave);
 
-    const LABELS: [&str; 5] = ["TONE", "SNAP", "PITCH", "DECAY", "LEVEL"];
+    const LABELS: [&str; 5] = ["TONE", "SNAP", "PITCH", "DECAY", "DRUMS"];
     for index in 0..5 {
         draw_column_slider(
             scene,
@@ -5183,7 +5182,7 @@ fn draw_mix(scene: &mut Scene, model: &NativeModel) {
         2,
     );
     const BUS: [(&str, u32); 6] = [
-        ("LIVE", 0x689d6a),
+        ("KEYS", 0x689d6a),
         ("KIT", 0xd79921),
         ("DRM", 0xfb4934),
         ("KEY", 0xb16286),
