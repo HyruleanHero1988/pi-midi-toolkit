@@ -45,6 +45,7 @@ pub const MODE_DRUMS: u8 = 1;
 pub const MODE_FX: u8 = 2;
 pub const MODE_FM: u8 = 3;
 pub const MODE_BR: u8 = 4;
+pub const MODE_SPACE: u8 = 5;
 pub const MODE_PUNCH: u8 = 4;
 
 pub const FX_VOICE: u8 = 0;
@@ -145,6 +146,10 @@ impl MidiMap {
 
     pub fn set_br(&self) {
         self.mode.store(MODE_BR, Ordering::Relaxed);
+    }
+
+    pub fn set_space(&self) {
+        self.mode.store(MODE_SPACE, Ordering::Relaxed);
     }
 
     pub fn set_punch(&self) {
@@ -382,6 +387,7 @@ impl MidiMap {
             "drums" => self.set_drums(),
             "fm" => self.set_fm(),
             "br" => self.set_br(),
+            "space" => self.set_space(),
             "punch" => self.set_punch(),
             "fx" => {
                 let kind = match fx_kind.unwrap_or("voice") {
@@ -664,6 +670,37 @@ impl MidiMap {
             // Operator / width / glide live in the kiosk (like punch amounts) so
             // hardware knobs move the on-screen FM sliders and session state.
             return None;
+        }
+        if mode == MODE_SPACE {
+            let packed =
+                |index: usize, unit: f32| jambox_core::pack_space_param(index, unit);
+            return match knob {
+                0 => Some(Command::SetSynth {
+                    param: SynthParam::Level,
+                    value: unit,
+                }),
+                1 => Some(Command::SetSynth {
+                    param: SynthParam::Morph,
+                    value: unit,
+                }),
+                2 => Some(Command::SetSynth {
+                    param: SynthParam::Tone,
+                    value: unit,
+                }),
+                3 => Some(Command::SetSynth {
+                    param: SynthParam::SpaceParam,
+                    value: packed(jambox_core::SPACE_UI_ELEV, unit),
+                }),
+                4 => Some(Command::SetSynth {
+                    param: SynthParam::SpaceParam,
+                    value: packed(jambox_core::SPACE_UI_DIST, unit),
+                }),
+                5 => Some(Command::SetSynth {
+                    param: SynthParam::Attack,
+                    value: unit,
+                }),
+                _ => None,
+            };
         }
         // Bank-1 knobs on the synth page follow the slider row: morph, tone,
         // level, attack, release, drift, flange mix, flange rate. Drum / FM /

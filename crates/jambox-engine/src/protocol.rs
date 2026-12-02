@@ -734,6 +734,10 @@ fn parse_synth_param(name: &str) -> Option<SynthParam> {
         "br_enable" => SynthParam::BrEnable,
         "br_preset" => SynthParam::BrPreset,
         "br_param" => SynthParam::BrParam,
+        "space_enable" => SynthParam::SpaceEnable,
+        "space_pad_x" => SynthParam::SpacePadX,
+        "space_pad_y" => SynthParam::SpacePadY,
+        "space_param" => SynthParam::SpaceParam,
         _ => return None,
     })
 }

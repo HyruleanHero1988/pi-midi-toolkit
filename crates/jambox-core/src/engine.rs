@@ -19,6 +19,7 @@ use crate::drums::{
     drum_model_for_note, DrumKit, DrumMacros, DrumModel, DRUM_MODEL_COUNT, MAX_DRUM_HITS,
 };
 use crate::br::BrSynth;
+use crate::space::SpaceSpatializer;
 use crate::fm::FmSynth;
 use crate::fx::{FxParams, FxUnit};
 use crate::kaoss::{unpack_xy, KaossMapper, LatestTouch, TouchDelta};
@@ -235,6 +236,8 @@ pub struct JamboxEngine {
     fm_enabled: bool,
     br: BrSynth,
     br_enabled: bool,
+    space: SpaceSpatializer,
+    space_enabled: bool,
     drums: DrumKit,
     sequencer: Sequencer,
     repeats: RepeatRack,
@@ -436,6 +439,8 @@ impl JamboxEngine {
             fm_enabled: false,
             br: BrSynth::new(sr),
             br_enabled: false,
+            space: SpaceSpatializer::new(sr),
+            space_enabled: false,
             drums: DrumKit::new(sr),
             sequencer: Sequencer::new(),
             repeats: RepeatRack::new(),
@@ -694,6 +699,11 @@ impl JamboxEngine {
                 self.punch[src].set_amount(i as u8, *amount);
             }
         }
+        let space_on = self.space_enabled;
+        let space_pos = self.space.position();
+        self.space = SpaceSpatializer::new(sr);
+        self.space.set_enabled(space_on);
+        self.space.set_position(space_pos);
         self.voices.silence();
         self.fm.silence();
         self.drums.silence();
@@ -1235,6 +1245,10 @@ impl JamboxEngine {
         for i in 0..n {
             key_bus[i] += seq_key_bus[i];
             key_bus_r[i] += seq_key_bus_r[i];
+        }
+        if self.space_enabled {
+            self.space
+                .process_stereo(&mut key_bus[..n], &mut key_bus_r[..n]);
         }
         punch[PunchSource::Drums as usize].process(&mut drum_bus[..n], bpm);
         let input_gain = *input_level;
@@ -2021,6 +2035,8 @@ impl JamboxEngine {
                         self.voices.all_notes_off_live();
                         self.br.all_notes_off();
                         self.br_enabled = false;
+                        self.space_enabled = false;
+                        self.space.set_enabled(false);
                     } else {
                         self.fm.all_notes_off();
                     }
@@ -2034,11 +2050,47 @@ impl JamboxEngine {
                         self.voices.all_notes_off_live();
                         self.fm.all_notes_off();
                         self.fm_enabled = false;
+                        self.space_enabled = false;
+                        self.space.set_enabled(false);
                     } else {
                         self.br.all_notes_off();
                     }
                     self.br_enabled = enable;
                 }
+            }
+            SynthParam::SpaceEnable => {
+                let enable = value > 0.5;
+                if enable != self.space_enabled {
+                    if enable {
+                        self.voices.all_notes_off_live();
+                        self.fm.all_notes_off();
+                        self.br.all_notes_off();
+                        self.fm_enabled = false;
+                        self.br_enabled = false;
+                    }
+                    self.space_enabled = enable;
+                    self.space.set_enabled(enable);
+                }
+            }
+            SynthParam::SpacePadX => {
+                let mut pos = self.space.position();
+                pos.pad_x = unit;
+                self.space.set_position(pos);
+            }
+            SynthParam::SpacePadY => {
+                let mut pos = self.space.position();
+                pos.pad_y = unit;
+                self.space.set_position(pos);
+            }
+            SynthParam::SpaceParam => {
+                let (index, unit) = crate::space::unpack_space_param(value);
+                let mut pos = self.space.position();
+                match index {
+                    crate::space::SPACE_UI_ELEV => pos.elev = unit,
+                    crate::space::SPACE_UI_DIST => pos.distance = unit,
+                    _ => {}
+                }
+                self.space.set_position(pos);
             }
             SynthParam::BrPreset => {
                 self.br.set_preset(
