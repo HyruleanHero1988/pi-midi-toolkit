@@ -26,7 +26,7 @@ pub const JAM_MODES: [UiMode; 6] = [
 
 /// Home grid entries (5-col). LOG / PORTS live under Settings.
 /// Shipping order is the default; users can reorder via Home EDIT.
-pub const HOME_TILES: [(UiMode, &'static str, u32); 18] = [
+pub const HOME_TILES: [(UiMode, &'static str, u32); 19] = [
     (UiMode::Synth, "SYNTH", 0x458588),
     (UiMode::Fm, "FM", 0x8ec07c),
     (UiMode::Br, "BR", 0x7c6f64),

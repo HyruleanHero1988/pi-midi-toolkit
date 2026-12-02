@@ -5337,7 +5337,7 @@ impl NativeModel {
                 if double {
                     self.space_slider_tap = None;
                     self.tap_ui(slot, id, gesture, px, py);
-                    self.set_space_slider_unit(index, self.space_slider_default(index), outbox);
+                    self.set_space_slider_unit(index, Self::space_slider_default(index), outbox);
                 } else {
                     self.space_slider_tap = Some((index, now));
                     self.fingers[slot] = Finger {
