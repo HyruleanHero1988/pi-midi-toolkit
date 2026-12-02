@@ -26,10 +26,11 @@ pub const JAM_MODES: [UiMode; 6] = [
 
 /// Home grid entries (5-col). LOG / PORTS live under Settings.
 /// Shipping order is the default; users can reorder via Home EDIT.
-pub const HOME_TILES: [(UiMode, &'static str, u32); 18] = [
+pub const HOME_TILES: [(UiMode, &'static str, u32); 19] = [
     (UiMode::Synth, "SYNTH", 0x458588),
     (UiMode::Fm, "FM", 0x8ec07c),
     (UiMode::Br, "BR", 0x7c6f64),
+    (UiMode::Space, "3D SPACE", 0x076678),
     (UiMode::Drums, "DRUMS", 0x98971a),
     (UiMode::Seq, "SEQ", 0xb16286),
     (UiMode::Pads, "PADS", 0xd79921),
@@ -43,7 +44,7 @@ pub const HOME_TILES: [(UiMode, &'static str, u32); 18] = [
     (UiMode::Mix, "MIX", 0xfabd2f),
     (UiMode::Env, "ENV", 0xd3869b),
     (UiMode::Map, "MAP", 0x458588),
-    (UiMode::Wave, "WAVE", 0x076678),
+    (UiMode::Wave, "WAVE", 0x5c6a5e),
     (UiMode::Settings, "SETTINGS", 0x665c54),
 ];
 
@@ -180,6 +181,8 @@ pub enum Hit {
     BrSlider(usize),
     BrPage(usize),
     BrPreset(usize),
+    SpaceSlider(usize),
+    SpacePad,
     FmClear,
     FmUndo,
     FmSave,
@@ -2332,6 +2335,7 @@ impl Layout {
 
     /// On-screen rows only (attack/release live on ENV; flange mix on FX).
     pub const SYNTH_SLIDER_COUNT: usize = 6;
+    pub const SPACE_SLIDER_COUNT: usize = jambox_core::SPACE_SLIDER_COUNT;
 
     fn synth_play_bottom(&self) -> i32 {
         self.synth_keys.y + self.synth_keys.h
@@ -2713,6 +2717,47 @@ impl Layout {
         r.y = top;
         r.h = (self.synth_keys.y - top).max(120);
         r
+    }
+
+    pub fn space_pad_rect(&self) -> Rect {
+        self.synth_scope_rect()
+    }
+
+    fn space_slider_cell(&self, index: usize) -> Rect {
+        let index = (index % Self::SPACE_SLIDER_COUNT) as i32;
+        let rows = Self::SPACE_SLIDER_COUNT as i32;
+        let h = self.synth_play_h() / rows;
+        Rect {
+            x: self.synth_sliders.x,
+            y: self.synth_sliders.y + index * h,
+            w: self.synth_sliders.w,
+            h,
+        }
+    }
+
+    pub fn space_slider(&self, index: usize) -> Rect {
+        self.space_slider_cell(index)
+    }
+
+    fn hit_space(&self, px: i32, py: i32) -> Hit {
+        if self.synth_oct_down.contains(px, py) {
+            return Hit::SynthOctDown;
+        }
+        if self.synth_oct_up.contains(px, py) {
+            return Hit::SynthOctUp;
+        }
+        for index in 0..Self::SPACE_SLIDER_COUNT {
+            if self.space_slider_cell(index).contains(px, py) {
+                return Hit::SpaceSlider(index);
+            }
+        }
+        if self.space_pad_rect().contains(px, py) {
+            return Hit::SpacePad;
+        }
+        if let Some(note) = self.synth_keyboard_note_at(px, py) {
+            return Hit::SynthKey { note };
+        }
+        Hit::None
     }
 
     fn hit_br(&self, px: i32, py: i32) -> Hit {
@@ -3297,6 +3342,7 @@ impl Layout {
             UiMode::Synth => self.hit_synth(px, py),
             UiMode::Fm => self.hit_fm(px, py),
             UiMode::Br => self.hit_br(px, py),
+            UiMode::Space => self.hit_space(px, py),
             UiMode::Drums => self.hit_drums(px, py),
             UiMode::Seq => self.hit_seq(px, py, false),
             UiMode::SeqGrid => self.hit_seq_grid(px, py),
@@ -5078,6 +5124,10 @@ pub enum Surface {
     BrSlider {
         index: usize,
     },
+    SpaceSlider {
+        index: usize,
+    },
+    SpacePad,
     FmGraph {
         from: usize,
     },

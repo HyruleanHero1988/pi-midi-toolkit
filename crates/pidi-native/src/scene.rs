@@ -541,6 +541,7 @@ pub fn build(model: &NativeModel) -> Scene {
             UiMode::Synth => draw_synth(&mut scene, model),
             UiMode::Fm => draw_fm(&mut scene, model),
             UiMode::Br => draw_br(&mut scene, model),
+            UiMode::Space => draw_space(&mut scene, model),
             UiMode::Drums => draw_drums(&mut scene, model),
             UiMode::Seq => draw_seq(&mut scene, model),
             UiMode::SeqGrid => draw_seq_backbone_grid_page(&mut scene, model),
@@ -3016,6 +3017,85 @@ fn draw_fm_name(scene: &mut Scene, model: &NativeModel) {
     scene.text_centered(layout.fm_name_ok(), "OK", 0x1d2021, 2);
     scene.fill_rect(layout.fm_name_cancel(), 0x504945);
     scene.text_centered(layout.fm_name_cancel(), "CANCEL", 0xfbf1c7, 2);
+}
+
+fn draw_space(scene: &mut Scene, model: &NativeModel) {
+    let layout = model.layout;
+    scene.fill_rect(layout.synth_oct_down, 0x504945);
+    scene.text_centered(layout.synth_oct_down, "OCT-", 0xffffff, 2);
+    scene.fill_rect(layout.synth_oct_up, 0x504945);
+    scene.text_centered(layout.synth_oct_up, "OCT+", 0xffffff, 2);
+
+    let pad = layout.space_pad_rect();
+    scene.fill_rect(pad, 0x1a1a22);
+    scene.text(pad.x + 8, pad.y + 6, "SOURCE XY", 0xa89984);
+
+    let grid_step_x = pad.w / 8;
+    let grid_step_y = pad.h / 8;
+    for i in 1..8 {
+        let x = pad.x + i * grid_step_x;
+        scene.fill_rect(
+            Rect {
+                x,
+                y: pad.y,
+                w: 1,
+                h: pad.h,
+            },
+            0x2a2a32,
+        );
+        let y = pad.y + i * grid_step_y;
+        scene.fill_rect(
+            Rect {
+                x: pad.x,
+                y,
+                w: pad.w,
+                h: 1,
+            },
+            0x2a2a32,
+        );
+    }
+    scene.fill_rect(
+        Rect {
+            x: pad.x + pad.w / 2 - 1,
+            y: pad.y,
+            w: 2,
+            h: pad.h,
+        },
+        0x458588,
+    );
+    scene.fill_rect(
+        Rect {
+            x: pad.x,
+            y: pad.y + pad.h / 2 - 1,
+            w: pad.w,
+            h: 2,
+        },
+        0x458588,
+    );
+    let dot_x = pad.x + (model.space_pad_x.clamp(0.0, 1.0) * (pad.w - 20) as f32) as i32 + 10;
+    let dot_y = pad.y + ((1.0 - model.space_pad_y.clamp(0.0, 1.0)) * (pad.h - 20) as f32) as i32 + 10;
+    scene.fill_rect(
+        Rect {
+            x: dot_x - 8,
+            y: dot_y - 8,
+            w: 16,
+            h: 16,
+        },
+        0xfe8019,
+    );
+
+    for index in 0..Layout::SPACE_SLIDER_COUNT {
+        let row = layout.space_slider(index);
+        let value = model.space_slider_value(index);
+        let label = jambox_core::SPACE_SLIDER_LABELS[index];
+        let color = match index {
+            0 => 0x689d6a,
+            3 | 4 => 0x458588,
+            _ => 0xb16286,
+        };
+        draw_row_slider(scene, row, label, value, color, None);
+    }
+    draw_on_screen_keyboard(scene, &layout, model);
 }
 
 fn draw_br(scene: &mut Scene, model: &NativeModel) {

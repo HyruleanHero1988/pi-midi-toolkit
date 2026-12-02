@@ -16,6 +16,7 @@
 
 mod arp;
 mod br;
+mod space;
 mod clip;
 mod command;
 mod drums;
@@ -36,6 +37,11 @@ mod wavetable;
 pub use arp::{
     walk_notes, ArpDivision, ArpEvent, ArpOrder, Arpeggiator, MAX_ARP_EVENTS_PER_BLOCK,
     MAX_ARP_OCTAVES, MAX_ARP_POOL, MAX_ARP_STEPS,
+};
+pub use space::{
+    pack_space_param, space_slider_index, SpacePosition, SpaceSpatializer, SPACE_SLIDER_COUNT,
+    SPACE_SLIDER_LABELS, SPACE_UI_ATTACK, SPACE_UI_DIST, SPACE_UI_ELEV, SPACE_UI_LEVEL,
+    SPACE_UI_MORPH, SPACE_UI_TONE,
 };
 pub use br::{
     br_slider_index, br_ui_param_index, pack_br_param, stack_octave_gain, unpack_br_param,

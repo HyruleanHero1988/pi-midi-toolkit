@@ -437,6 +437,13 @@ pub struct NativeModel {
     pub melody_fm: bool,
     /// Blade Runner engine — mutually exclusive with `melody_fm` and wavetable.
     pub melody_br: bool,
+    /// Binaural SPACE engine — wavetable + KEMAR HRTF on the keys bus.
+    pub melody_space: bool,
+    pub space_pad_x: f32,
+    pub space_pad_y: f32,
+    pub space_elev: f32,
+    pub space_dist: f32,
+    space_slider_tap: Option<(usize, Instant)>,
     pub br_page: usize,
     pub br_preset: usize,
     pub br_params: [f32; jambox_core::BR_PARAM_COUNT],
@@ -913,6 +920,12 @@ impl NativeModel {
             fm_user_live: false,
             melody_fm: false,
             melody_br: false,
+            melody_space: false,
+            space_pad_x: 0.5,
+            space_pad_y: 1.0,
+            space_elev: jambox_core::SpacePosition::default().elev,
+            space_dist: jambox_core::SpacePosition::default().distance,
+            space_slider_tap: None,
             br_page: 0,
             br_preset: 0,
             br_params: Self::br_params_from_preset(0),
@@ -1298,18 +1311,28 @@ impl NativeModel {
             self.push_br_params(outbox);
             outbox.synth("br_enable", 1.0);
             outbox.synth("fm_enable", 0.0);
+            outbox.synth("space_enable", 0.0);
         } else if self.melody_fm {
             self.push_fm_params(outbox);
             outbox.synth("fm_enable", 1.0);
             outbox.synth("br_enable", 0.0);
+            outbox.synth("space_enable", 0.0);
+        } else if self.melody_space {
+            self.push_space_params(outbox);
+            outbox.synth("space_enable", 1.0);
+            outbox.synth("fm_enable", 0.0);
+            outbox.synth("br_enable", 0.0);
         } else {
             outbox.synth("fm_enable", 0.0);
             outbox.synth("br_enable", 0.0);
+            outbox.synth("space_enable", 0.0);
         }
         if self.mode == UiMode::Fm {
             outbox.knob_map("fm");
         } else if self.mode == UiMode::Br {
             outbox.knob_map("br");
+        } else if self.mode == UiMode::Space {
+            outbox.knob_map("space");
         } else if self.mode == UiMode::Drums {
             outbox.knob_map("drums");
         } else if self.mode == UiMode::Fx {
@@ -1333,12 +1356,19 @@ impl NativeModel {
         if mode == UiMode::Fm {
             self.melody_fm = true;
             self.melody_br = false;
+            self.melody_space = false;
         } else if mode == UiMode::Br {
             self.melody_br = true;
             self.melody_fm = false;
+            self.melody_space = false;
+        } else if mode == UiMode::Space {
+            self.melody_space = true;
+            self.melody_fm = false;
+            self.melody_br = false;
         } else if mode == UiMode::Synth {
             self.melody_fm = false;
             self.melody_br = false;
+            self.melody_space = false;
         }
         self.set_mode(mode);
         self.sync_melody_engine(outbox);
@@ -1365,6 +1395,10 @@ impl NativeModel {
         if mode == UiMode::Br {
             let preset = jambox_core::BR_PRESETS[self.br_preset % jambox_core::BR_PRESET_COUNT];
             self.status_line = format!("{} — {}", preset.label, preset.hint);
+        }
+        if mode == UiMode::Space {
+            self.status_line =
+                "Headphones — drag XY source; ELEV and DIST reshape the HRTF".into();
         }
         if mode == UiMode::Ports {
             outbox.midi_ports();
@@ -1402,6 +1436,7 @@ impl NativeModel {
                 | UiMode::Synth
                 | UiMode::Fm
                 | UiMode::Br
+                | UiMode::Space
                 | UiMode::Seq
                 | UiMode::SeqGrid
                 | UiMode::Pads
@@ -2458,6 +2493,7 @@ impl NativeModel {
             "syn" | "synth" => UiMode::Synth,
             "fm" => UiMode::Fm,
             "br" => UiMode::Br,
+            "3d" | "space" | "3d space" => UiMode::Space,
             "kit" | "drums" => UiMode::Drums,
             "seq" => UiMode::Seq,
             "grd" | "seqgrid" | "seq_grid" | "backbone_grid" => UiMode::SeqGrid,
@@ -5292,6 +5328,46 @@ impl NativeModel {
                     self.apply_br_slider(index, px, py, outbox);
                 }
             }
+            Hit::SpaceSlider(index) => {
+                let now = Instant::now();
+                let double = matches!(
+                    self.space_slider_tap,
+                    Some((prev, at)) if prev == index && now.duration_since(at) <= Self::SLIDER_DOUBLE_TAP
+                );
+                if double {
+                    self.space_slider_tap = None;
+                    self.tap_ui(slot, id, gesture, px, py);
+                    self.set_space_slider_unit(index, Self::space_slider_default(index), outbox);
+                } else {
+                    self.space_slider_tap = Some((index, now));
+                    self.fingers[slot] = Finger {
+                        active: true,
+                        id,
+                        gesture,
+                        x: 0.0,
+                        y: 0.0,
+                        px,
+                        py,
+                        surface: Surface::SpaceSlider { index },
+                        gate_on: false,
+                    };
+                    self.apply_space_slider(index, px, py, outbox);
+                }
+            }
+            Hit::SpacePad => {
+                self.fingers[slot] = Finger {
+                    active: true,
+                    id,
+                    gesture,
+                    x: 0.0,
+                    y: 0.0,
+                    px,
+                    py,
+                    surface: Surface::SpacePad,
+                    gate_on: false,
+                };
+                self.apply_space_pad(px, py, outbox);
+            }
             Hit::SynthKey { note } => {
                 if self.hardware_keybed_connected() {
                     return;
@@ -6753,6 +6829,14 @@ impl NativeModel {
                 let px = self.fingers[slot].px;
                 self.apply_br_slider(index, px, py, outbox);
             }
+            Surface::SpaceSlider { index } => {
+                let px = self.fingers[slot].px;
+                self.apply_space_slider(index, px, py, outbox);
+            }
+            Surface::SpacePad => {
+                let px = self.fingers[slot].px;
+                self.apply_space_pad(px, py, outbox);
+            }
             Surface::FmGraph { .. } => {}
             Surface::KitSlider { index, drum } => {
                 self.apply_kit_slider(index, py, true, drum, outbox);
@@ -6972,6 +7056,8 @@ impl NativeModel {
             | Surface::SynthSlider { .. }
             | Surface::FmSlider { .. }
             | Surface::BrSlider { .. }
+            | Surface::SpaceSlider { .. }
+            | Surface::SpacePad
             | Surface::KitSlider { .. }
             | Surface::FxSlider { .. }
             | Surface::EffectDetailSlider { .. }
@@ -7505,6 +7591,15 @@ impl NativeModel {
                 self.set_br_slider_unit(knob, unit, outbox);
                 true
             }
+            UiMode::Space => {
+                if knob >= Layout::SPACE_SLIDER_COUNT {
+                    return false;
+                }
+                let cur = self.space_slider_value(knob);
+                let unit = midi_core::apply_knob_cc(profile.knob_encoding, cur, raw);
+                self.set_space_slider_unit(knob, unit, outbox);
+                true
+            }
             UiMode::Env => {
                 if knob >= Layout::ENV_SLIDER_COUNT {
                     return false;
@@ -7694,6 +7789,121 @@ impl NativeModel {
                 jambox_core::pack_br_param(i, unit),
             );
         }
+    }
+
+    fn push_space_params(&self, outbox: &mut Outbox) {
+        outbox.synth("morph", self.synth_params[0]);
+        outbox.synth("tone", self.synth_params[1]);
+        outbox.synth("level", self.synth_params[2]);
+        outbox.synth("attack", self.synth_params[3]);
+        outbox.synth("space_pad_x", self.space_pad_x);
+        outbox.synth("space_pad_y", self.space_pad_y);
+        outbox.synth(
+            "space_param",
+            jambox_core::pack_space_param(jambox_core::SPACE_UI_ELEV, self.space_elev),
+        );
+        outbox.synth(
+            "space_param",
+            jambox_core::pack_space_param(jambox_core::SPACE_UI_DIST, self.space_dist),
+        );
+    }
+
+    pub fn space_slider_value(&self, index: usize) -> f32 {
+        match index {
+            0 => self.synth_params[2],
+            1 => self.synth_params[0],
+            2 => self.synth_params[1],
+            3 => self.space_elev,
+            4 => self.space_dist,
+            5 => self.synth_params[3],
+            _ => 0.0,
+        }
+    }
+
+    fn space_slider_default(index: usize) -> f32 {
+        match index {
+            0 => 0.82,
+            1 | 2 => 0.5,
+            3 => jambox_core::SpacePosition::default().elev,
+            4 => jambox_core::SpacePosition::default().distance,
+            5 => 0.02,
+            _ => 0.0,
+        }
+    }
+
+    fn apply_space_pad(&mut self, px: i32, py: i32, outbox: &mut Outbox) {
+        let pad = self.layout.space_pad_rect();
+        let x = ((px - pad.x) as f32 / pad.w.max(1) as f32).clamp(0.0, 1.0);
+        let y =
+            (1.0 - (py - pad.y) as f32 / pad.h.max(1) as f32).clamp(0.0, 1.0);
+        self.space_pad_x = x;
+        self.space_pad_y = y;
+        outbox.synth("space_pad_x", x);
+        outbox.synth("space_pad_y", y);
+        let pos = jambox_core::SpacePosition {
+            pad_x: x,
+            pad_y: y,
+            elev: self.space_elev,
+            distance: self.space_dist,
+        };
+        self.status_line = format!(
+            "SOURCE az {:.0}°  elev {:.0}°",
+            pos.azimuth_deg(),
+            pos.elevation_deg()
+        );
+        self.mark_dirty();
+    }
+
+    fn apply_space_slider(&mut self, index: usize, px: i32, py: i32, outbox: &mut Outbox) {
+        let track = self.layout.space_slider(index);
+        let Some(value) = Self::horizontal_slider_t(track, px, py) else {
+            return;
+        };
+        self.set_space_slider_unit(index, value, outbox);
+    }
+
+    fn set_space_slider_unit(&mut self, index: usize, value: f32, outbox: &mut Outbox) {
+        if index >= Layout::SPACE_SLIDER_COUNT {
+            return;
+        }
+        let value = value.clamp(0.0, 1.0);
+        let label = jambox_core::SPACE_SLIDER_LABELS[index];
+        match index {
+            0 => {
+                self.synth_params[2] = value;
+                outbox.synth("level", value);
+            }
+            1 => {
+                self.synth_params[0] = value;
+                outbox.synth("morph", value);
+                self.sync_wave_bank();
+            }
+            2 => {
+                self.synth_params[1] = value;
+                outbox.synth("tone", value);
+            }
+            3 => {
+                self.space_elev = value;
+                outbox.synth(
+                    "space_param",
+                    jambox_core::pack_space_param(jambox_core::SPACE_UI_ELEV, value),
+                );
+            }
+            4 => {
+                self.space_dist = value;
+                outbox.synth(
+                    "space_param",
+                    jambox_core::pack_space_param(jambox_core::SPACE_UI_DIST, value),
+                );
+            }
+            5 => {
+                self.synth_params[3] = value;
+                outbox.synth("attack", value);
+            }
+            _ => return,
+        }
+        self.status_line = format!("{label} {:.2}", value);
+        self.mark_dirty();
     }
 
     fn select_br_preset(&mut self, index: usize, outbox: &mut Outbox) {
