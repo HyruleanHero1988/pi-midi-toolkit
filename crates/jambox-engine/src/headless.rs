@@ -66,6 +66,12 @@ pub fn run(
                 let _ = audio.garbage.push(previous);
             }
         }
+        while let Ok(preview) = audio.previews.pop() {
+            match preview {
+                crate::bus::PreviewUpdate::Play(pcm) => engine.track_preview.load_and_play(pcm),
+                crate::bus::PreviewUpdate::Stop => engine.track_preview.stop(),
+            }
+        }
         while scheduled.len() < MAX_BLOCK_COMMANDS {
             match audio.midi_commands.pop() {
                 Ok(command) => scheduled.push(ScheduledCommand::now(command)),

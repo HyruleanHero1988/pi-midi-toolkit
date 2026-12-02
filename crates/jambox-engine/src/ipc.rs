@@ -425,6 +425,32 @@ pub fn handle_line(
         }) => handle_repeat(
             control, cache, session, map, gesture, phase, note, channel, velocity, division,
         ),
+        Ok(Decoded::TrackPreview { path, max_secs }) => {
+            use std::path::Path;
+            use std::sync::Arc;
+            match pidi_tracks::decode_to_pcm_limited(
+                Path::new(&path),
+                pidi_tracks::ENGINE_SAMPLE_RATE,
+                Some(max_secs),
+            ) {
+                Ok(decoded) => {
+                    if control.send_preview(crate::bus::PreviewUpdate::Play(Arc::new(
+                        decoded.samples,
+                    ))) {
+                        Response::Ok
+                    } else {
+                        Response::Error {
+                            message: "preview ring full".to_string(),
+                        }
+                    }
+                }
+                Err(message) => Response::Error { message },
+            }
+        }
+        Ok(Decoded::TrackPreviewStop) => {
+            let _ = control.send_preview(crate::bus::PreviewUpdate::Stop);
+            Response::Ok
+        }
         Ok(Decoded::AudioReopen) => {
             info!("control: audio reopen requested");
             health.request_reopen();

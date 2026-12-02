@@ -125,6 +125,12 @@ pub enum Request {
         slot: u8,
         value: f32,
     },
+    TrackPreview {
+        path: String,
+        #[serde(default = "default_preview_secs")]
+        max_secs: f32,
+    },
+    TrackPreviewStop,
     Status,
     /// Inject MIDI as if it arrived on the hardware input (touch/KAOSS, tests).
     Midi {
@@ -288,6 +294,10 @@ pub enum Request {
     Ui {
         action: String,
     },
+}
+
+fn default_preview_secs() -> f32 {
+    30.0
 }
 
 const fn default_velocity() -> u8 {
@@ -648,6 +658,11 @@ pub enum Decoded {
     PunchPads {
         armed: bool,
     },
+    TrackPreview {
+        path: String,
+        max_secs: f32,
+    },
+    TrackPreviewStop,
     DrumRepeat {
         slots: [u8; 16],
         latch: bool,
@@ -955,6 +970,11 @@ pub fn decode(request: Request) -> Result<Decoded, String> {
         }),
         Request::StopAllClips => Decoded::Command(Command::StopAllClips),
         Request::ClipGain { slot, value } => Decoded::Command(Command::SetClipGain { slot, value }),
+        Request::TrackPreview { path, max_secs } => Decoded::TrackPreview {
+            path,
+            max_secs: max_secs.clamp(1.0, 120.0),
+        },
+        Request::TrackPreviewStop => Decoded::TrackPreviewStop,
         Request::Status => Decoded::StatusRequest,
         Request::Scope { wave, sub_hz } => Decoded::Scope { wave, sub_hz },
         Request::KaossScale {

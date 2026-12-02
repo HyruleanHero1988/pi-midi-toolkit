@@ -528,6 +528,7 @@ pub struct NativeModel {
     pub song_files: Vec<PathBuf>,
     pub song_selected: usize,
     pub song_scroll: usize,
+    pub library: crate::library::LibraryState,
     pub song_playing: bool,
     pub song_loop: bool,
     pub song_viz_open: bool,
@@ -994,6 +995,7 @@ impl NativeModel {
             song_files: Vec::new(),
             song_selected: 0,
             song_scroll: 0,
+            library: crate::library::LibraryState::new(crate::paths::track_library_dir()),
             song_playing: false,
             song_loop: false,
             song_viz_open: false,
@@ -1411,6 +1413,10 @@ impl NativeModel {
                 format!("{} songs", self.song_files.len())
             };
         }
+        if mode == UiMode::Library {
+            self.library.on_enter();
+            self.status_line = self.library.status_line.clone();
+        }
         if mode == UiMode::Presets {
             let dir = presets::presets_dir_from_env();
             self.preset_occupied = presets::list_occupied(&dir);
@@ -1444,6 +1450,7 @@ impl NativeModel {
                 | UiMode::Chords
                 | UiMode::Arp
                 | UiMode::Songs
+                | UiMode::Library
                 | UiMode::Presets
                 | UiMode::Fx
                 | UiMode::Effects
@@ -2502,6 +2509,7 @@ impl NativeModel {
             "chd" | "chords" => UiMode::Chords,
             "arp" => UiMode::Arp,
             "sng" | "songs" => UiMode::Songs,
+            "lib" | "library" => UiMode::Library,
             "pre" | "presets" => UiMode::Presets,
             "fx" => UiMode::Fx,
             "efx" | "effects" => UiMode::Effects,
@@ -2644,6 +2652,9 @@ impl NativeModel {
             self.tick_kaoss_full_exit();
         }
         self.tick_song_playhead(dt);
+        if self.mode == UiMode::Library {
+            self.library.tick_usb();
+        }
         self.tick_kaoss_gate(outbox);
         // Finger-down/move is not enough: the engine snaps bend home on a
         // near-zero target, and nothing else refreshes it while the contact
@@ -4668,7 +4679,9 @@ impl NativeModel {
             }
         } else if self.mode == UiMode::Songs && self.song_viz_open {
             Layout::hit_song_viz(px, py)
-        } else if self.mode == UiMode::Songs && self.layout.song_list.contains(px, py) {
+        } else if (self.mode == UiMode::Songs || self.mode == UiMode::Library)
+            && self.layout.song_list.contains(px, py)
+        {
             Hit::ScrollArea(ScrollKind::SongList)
         } else if self.mode == UiMode::Log {
             let log_top = crate::layout::HUD_H + 70;
@@ -5955,9 +5968,14 @@ impl NativeModel {
                     surface: Surface::UiTap,
                     gate_on: false,
                 };
-                let idx = self.song_scroll + row;
-                if idx < self.song_files.len() {
-                    self.select_song(idx, outbox);
+                if self.mode == UiMode::Library {
+                    self.library.select_row(row);
+                    self.status_line = self.library.status_line.clone();
+                } else {
+                    let idx = self.song_scroll + row;
+                    if idx < self.song_files.len() {
+                        self.select_song(idx, outbox);
+                    }
                 }
             }
             Hit::SongPlay => {
@@ -5972,7 +5990,12 @@ impl NativeModel {
                     surface: Surface::UiTap,
                     gate_on: false,
                 };
-                self.play_selected_song(outbox);
+                if self.mode == UiMode::Library {
+                    self.library.preview_selected(outbox);
+                    self.status_line = self.library.status_line.clone();
+                } else {
+                    self.play_selected_song(outbox);
+                }
             }
             Hit::SongStop => {
                 self.fingers[slot] = Finger {
@@ -5986,13 +6009,23 @@ impl NativeModel {
                     surface: Surface::UiTap,
                     gate_on: false,
                 };
-                outbox.clip_stop(SONG_CLIP_SLOT, "off");
-                self.stop_song_clock();
-                self.status_line = "song stop".into();
+                if self.mode == UiMode::Library {
+                    self.library.stop_preview(outbox);
+                    self.status_line = self.library.status_line.clone();
+                } else {
+                    outbox.clip_stop(SONG_CLIP_SLOT, "off");
+                    self.stop_song_clock();
+                    self.status_line = "song stop".into();
+                }
             }
             Hit::SongViz => {
                 self.tap_ui(slot, id, gesture, px, py);
-                self.toggle_song_viz();
+                if self.mode == UiMode::Library {
+                    self.library.load_selected_to_ram();
+                    self.status_line = self.library.status_line.clone();
+                } else {
+                    self.toggle_song_viz();
+                }
             }
             Hit::SongVizClose => {
                 self.tap_ui(slot, id, gesture, px, py);
@@ -6000,16 +6033,26 @@ impl NativeModel {
             }
             Hit::SongLoop => {
                 self.tap_ui(slot, id, gesture, px, py);
-                self.song_loop = !self.song_loop;
-                self.status_line = if self.song_loop {
-                    "song LOOP".into()
+                if self.mode == UiMode::Library {
+                    self.library.cycle_sort();
+                    self.status_line = self.library.status_line.clone();
                 } else {
-                    "song ONESHOT".into()
-                };
+                    self.song_loop = !self.song_loop;
+                    self.status_line = if self.song_loop {
+                        "song LOOP".into()
+                    } else {
+                        "song ONESHOT".into()
+                    };
+                }
             }
             Hit::SongDelete => {
                 self.tap_ui(slot, id, gesture, px, py);
-                self.delete_selected_song();
+                if self.mode == UiMode::Library {
+                    self.library.delete_selected();
+                    self.status_line = self.library.status_line.clone();
+                } else {
+                    self.delete_selected_song();
+                }
             }
             Hit::SongBpmUp => {
                 self.tap_ui(slot, id, gesture, px, py);
@@ -6021,14 +6064,24 @@ impl NativeModel {
             }
             Hit::SongSaveSeq => {
                 self.tap_ui(slot, id, gesture, px, py);
-                self.save_seq_as_song();
+                if self.mode == UiMode::Library {
+                    self.library.copy_selected();
+                    self.status_line = self.library.status_line.clone();
+                } else {
+                    self.save_seq_as_song();
+                }
             }
             Hit::SongOut => {
                 self.tap_ui(slot, id, gesture, px, py);
-                self.song_out = self.song_out.cycle();
-                outbox.emit_mode("clips", self.song_out.wire());
-                self.status_line = self.song_out.label().into();
-                self.push_log(format!("song {}", self.song_out.label()));
+                if self.mode == UiMode::Library {
+                    self.library.toggle_source();
+                    self.status_line = self.library.status_line.clone();
+                } else {
+                    self.song_out = self.song_out.cycle();
+                    outbox.emit_mode("clips", self.song_out.wire());
+                    self.status_line = self.song_out.label().into();
+                    self.push_log(format!("song {}", self.song_out.label()));
+                }
                 self.mark_dirty();
             }
             Hit::SettingsPanic => {
@@ -11468,7 +11521,13 @@ impl NativeModel {
             ScrollKind::KaossPicker => self.kaoss_picker_scroll,
             ScrollKind::KaossSettings => self.kaoss_settings_scroll,
             ScrollKind::Home => self.home_scroll,
-            ScrollKind::SongList => self.song_scroll as i32,
+            ScrollKind::SongList => {
+                if self.mode == UiMode::Library {
+                    self.library.scroll as i32
+                } else {
+                    self.song_scroll as i32
+                }
+            }
             ScrollKind::Log => self.log_scroll as i32,
             ScrollKind::FmPatches => self.fm_patch_scroll,
             ScrollKind::SettingsPicker => self.settings_picker_scroll,
@@ -11503,8 +11562,15 @@ impl NativeModel {
                 self.home_scroll = value.clamp(0, max);
             }
             ScrollKind::SongList => {
-                let list = self.layout.song_list_scroll(self.song_files.len());
-                self.song_scroll = list.clamp_scroll(value.max(0) as usize);
+                if self.mode == UiMode::Library {
+                    let list = self
+                        .layout
+                        .song_list_scroll(self.library.entries.len());
+                    self.library.scroll = list.clamp_scroll(value.max(0) as usize);
+                } else {
+                    let list = self.layout.song_list_scroll(self.song_files.len());
+                    self.song_scroll = list.clamp_scroll(value.max(0) as usize);
+                }
             }
             ScrollKind::Log => {
                 let list = self.layout.log_list_scroll(self.log_lines.len());
@@ -11544,7 +11610,12 @@ impl NativeModel {
                 self.set_scroll_offset(kind, scroll_at_start + delta);
             }
             ScrollKind::SongList => {
-                let list = self.layout.song_list_scroll(self.song_files.len());
+                let count = if self.mode == UiMode::Library {
+                    self.library.entries.len()
+                } else {
+                    self.song_files.len()
+                };
+                let list = self.layout.song_list_scroll(count);
                 let next = scroll::ListScroll::scroll_from_drag(
                     scroll_at_start as usize,
                     start_py,
@@ -11552,7 +11623,12 @@ impl NativeModel {
                     list.row_h,
                     list.max_scroll(),
                 );
-                if next != self.song_scroll {
+                if self.mode == UiMode::Library {
+                    if next != self.library.scroll {
+                        self.library.scroll = next;
+                        self.mark_dirty();
+                    }
+                } else if next != self.song_scroll {
                     self.song_scroll = next;
                     self.mark_dirty();
                 }
@@ -11601,9 +11677,14 @@ impl NativeModel {
                 for row in 0..self.layout.song_visible_rows() {
                     let cell = self.layout.song_row(row);
                     if cell.contains(px, py) {
-                        let idx = self.song_scroll + row;
-                        if idx < self.song_files.len() {
-                            self.select_song(idx, outbox);
+                        if self.mode == UiMode::Library {
+                            self.library.select_row(row);
+                            self.status_line = self.library.status_line.clone();
+                        } else {
+                            let idx = self.song_scroll + row;
+                            if idx < self.song_files.len() {
+                                self.select_song(idx, outbox);
+                            }
                         }
                         break;
                     }

@@ -14,6 +14,7 @@ pub mod input;
 pub mod kaoss_ui;
 pub mod kaoss_viz;
 pub mod layout;
+pub mod library;
 pub mod mode;
 pub mod model;
 pub mod ota;
@@ -33,6 +34,11 @@ pub mod session;
 pub mod smooth_font;
 pub mod song_viz;
 pub mod songs;
+
+pub use pidi_tracks::{
+    decode_to_pcm, decode_to_pcm_limited, LoadedTrack, TrackRamLoader, ENGINE_SAMPLE_RATE,
+    DEFAULT_RAM_CAP_BYTES, DECK_TRACK_BYTES_HINT,
+};
 pub mod throttle;
 pub mod touch_stabilize;
 pub mod voice_bake;

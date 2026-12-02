@@ -26,7 +26,7 @@ pub const JAM_MODES: [UiMode; 6] = [
 
 /// Home grid entries (5-col). LOG / PORTS live under Settings.
 /// Shipping order is the default; users can reorder via Home EDIT.
-pub const HOME_TILES: [(UiMode, &'static str, u32); 19] = [
+pub const HOME_TILES: [(UiMode, &'static str, u32); 20] = [
     (UiMode::Synth, "SYNTH", 0x458588),
     (UiMode::Fm, "FM", 0x8ec07c),
     (UiMode::Br, "BR", 0x7c6f64),
@@ -38,7 +38,8 @@ pub const HOME_TILES: [(UiMode, &'static str, u32); 19] = [
     (UiMode::Chords, "CHORDS", 0xcc241d),
     (UiMode::Arp, "ARP", 0xd65d0e),
     (UiMode::Songs, "SONGS", 0x689d6a),
-    (UiMode::Presets, "PRESETS", 0x83a598),
+    (UiMode::Library, "LIBRARY", 0x83a598),
+    (UiMode::Presets, "PRESETS", 0x7399a1),
     (UiMode::Fx, "FX", 0xb16286),
     (UiMode::Effects, "EFFECTS", 0x8ec07c),
     (UiMode::Mix, "MIX", 0xfabd2f),
@@ -86,6 +87,7 @@ pub fn parse_home_tile(raw: &str) -> Option<UiMode> {
                 "kao" => Some(UiMode::Kaoss),
                 "chd" => Some(UiMode::Chords),
                 "sng" => Some(UiMode::Songs),
+                "lib" | "library" => Some(UiMode::Library),
                 "pre" => Some(UiMode::Presets),
                 "efx" | "effects" => Some(UiMode::Effects),
                 "wav" | "viz" => Some(UiMode::Wave),
@@ -3348,6 +3350,7 @@ impl Layout {
             UiMode::SeqGrid => self.hit_seq_grid(px, py),
             UiMode::Presets => self.hit_presets(px, py),
             UiMode::Songs => self.hit_songs(px, py),
+            UiMode::Library => self.hit_songs(px, py),
             UiMode::Settings => self.hit_settings(px, py),
             UiMode::Fx => self.hit_fx(px, py),
             UiMode::Effects => self.hit_effects(px, py),

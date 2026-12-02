@@ -547,6 +547,7 @@ pub fn build(model: &NativeModel) -> Scene {
             UiMode::SeqGrid => draw_seq_backbone_grid_page(&mut scene, model),
             UiMode::Presets => draw_presets(&mut scene, model),
             UiMode::Songs => draw_songs(&mut scene, model),
+            UiMode::Library => draw_library(&mut scene, model),
             UiMode::Map => draw_map(&mut scene, model),
             UiMode::Ports => draw_ports(&mut scene, model),
             UiMode::Settings => draw_settings(&mut scene, model),
@@ -3902,6 +3903,43 @@ fn draw_presets(scene: &mut Scene, model: &NativeModel) {
         "FACTORY RESET",
         0xffffff,
     );
+}
+
+fn draw_library(scene: &mut Scene, model: &NativeModel) {
+    let layout = model.layout;
+    let lib = &model.library;
+    scene.fill_rect(layout.song_list, 0x1c1c28);
+    for row in 0..layout.song_visible_rows() {
+        let idx = lib.scroll + row;
+        let cell = layout.song_row(row);
+        if idx >= lib.entries.len() {
+            scene.fill_rect(cell, 0x14141c);
+            continue;
+        }
+        let selected = idx == lib.selected;
+        scene.fill_rect(cell, if selected { 0x458588 } else { 0x282838 });
+        let label = lib.row_label(idx);
+        let line: String = label.chars().take(42).collect();
+        scene.text(cell.x + 12, cell.y + 20, &line, 0xfbf1c7);
+    }
+    scene.fill_rect(layout.song_play, 0x3a5040);
+    scene.text_centered(layout.song_play, "PREVIEW", 0xffffff, 2);
+    scene.fill_rect(layout.song_stop, 0x3c3836);
+    scene.text_centered(layout.song_stop, "STOP", 0xffffff, 2);
+    scene.fill_rect(layout.song_loop, 0x282838);
+    scene.text_centered(layout.song_loop, lib.sort.label(), 0xffffff, 2);
+    scene.fill_rect(layout.song_delete, 0x9d0006);
+    scene.text_centered(layout.song_delete, "DEL", 0xffffff, 2);
+    scene.fill_rect(layout.song_bpm_down, 0x282838);
+    scene.text_centered(layout.song_bpm_down, "—", 0x888888, 2);
+    scene.fill_rect(layout.song_bpm_up, 0x282838);
+    scene.text_centered(layout.song_bpm_up, "—", 0x888888, 2);
+    scene.fill_rect(layout.song_viz, 0x458588);
+    scene.text_centered(layout.song_viz, "LOAD RAM", 0xffffff, 2);
+    scene.fill_rect(layout.song_save_seq, 0x689d6a);
+    scene.text_centered(layout.song_save_seq, "COPY", 0xffffff, 2);
+    scene.fill_rect(layout.song_out, 0x3d4f6a);
+    scene.text_centered(layout.song_out, lib.source_short(), 0xffffff, 2);
 }
 
 fn draw_songs(scene: &mut Scene, model: &NativeModel) {
