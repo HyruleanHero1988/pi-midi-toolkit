@@ -1,9 +1,15 @@
 //! TFT idle blanking and burn-in protection (parity with `apps/pidi/pidi/screensaver.py`).
+//!
+//! Touch and qualifying incoming MIDI (notes, CC, pitch bend, channel/poly pressure)
+//! reset the idle timer; MIDI clock and active sensing are ignored. MIDI wake
+//! does not swallow events — the UI still routes them to the engine.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 pub const DEFAULT_TIMEOUT_SEC: f32 = 180.0;
+/// Min spacing between MIDI-driven idle resets (CC streams can be dense).
+pub const MIDI_ACTIVITY_POKE_INTERVAL: Duration = Duration::from_millis(250);
 pub const TIMEOUT_PRESETS: [f32; 4] = [60.0, 180.0, 600.0, 0.0];
 pub const PIXEL_SHIFT_AMPLITUDE: i32 = 2;
 pub const PIXEL_SHIFT_DWELL_SEC: f32 = 40.0;
@@ -79,27 +85,65 @@ pub fn pixel_shift_xy(elapsed: f32) -> (i32, i32) {
     (dx * amp, dy * amp)
 }
 
+/// True when a `MidiNotice` should postpone auto-blank / wake the panel.
+pub fn midi_notice_is_user_activity(kind: &str) -> bool {
+    let k = kind.trim().to_ascii_lowercase();
+    if k.contains("clock") || k == "active_sensing" || k == "timing_clock" {
+        return false;
+    }
+    matches!(
+        k.as_str(),
+        "note_on" | "noteon" | "note_off" | "noteoff"
+            | "control_change" | "cc"
+            | "pitch_bend" | "pitchbend"
+            | "poly_pressure" | "channel_pressure"
+            | "aftertouch"
+    )
+}
+
 pub struct IdleWatch {
     pub timeout_sec: f32,
     last_activity: Instant,
+    last_midi_poke: Instant,
     pub active: bool,
 }
 
 impl IdleWatch {
     pub fn new(timeout_sec: f32) -> Self {
+        let now = Instant::now();
         Self {
             timeout_sec: timeout_sec.max(0.0),
-            last_activity: Instant::now(),
+            last_activity: now,
+            last_midi_poke: now,
             active: false,
         }
     }
 
     pub fn poke(&mut self) -> bool {
-        self.last_activity = Instant::now();
+        let now = Instant::now();
+        self.last_activity = now;
+        self.last_midi_poke = now;
         if self.active {
             self.active = false;
             return true;
         }
+        false
+    }
+
+    /// Rate-limited idle reset for MIDI. Always wakes when the screen is blanked.
+    pub fn poke_midi_activity(&mut self, min_interval: Duration) -> bool {
+        let now = Instant::now();
+        if self.active {
+            self.last_activity = now;
+            self.last_midi_poke = now;
+            self.active = false;
+            return true;
+        }
+        if self.last_midi_poke.elapsed() < min_interval {
+            return false;
+        }
+        self.last_midi_poke = now;
+        self.last_activity = now;
         false
     }
 
@@ -238,5 +282,31 @@ mod tests {
         assert_eq!(pixel_shift_xy(0.0), (0, 0));
         assert_eq!(pixel_shift_xy(39.9), (0, 0));
         assert_eq!(pixel_shift_xy(40.0), (2, 0));
+    }
+
+    #[test]
+    fn midi_activity_kinds() {
+        assert!(midi_notice_is_user_activity("note_on"));
+        assert!(midi_notice_is_user_activity("control_change"));
+        assert!(midi_notice_is_user_activity("pitch_bend"));
+        assert!(!midi_notice_is_user_activity("midi_clock"));
+        assert!(!midi_notice_is_user_activity("active_sensing"));
+    }
+
+    #[test]
+    fn midi_poke_rate_limits_but_wakes_when_blank() {
+        let mut watch = IdleWatch::new(60.0);
+        watch.activate();
+        assert!(watch.poke_midi_activity(MIDI_ACTIVITY_POKE_INTERVAL));
+        assert!(!watch.active);
+        watch.last_activity = Instant::now() - Duration::from_secs(120);
+        assert!(!watch.poke_midi_activity(MIDI_ACTIVITY_POKE_INTERVAL));
+        assert!(watch.due(), "dense MIDI should not reset idle yet");
+        std::thread::sleep(MIDI_ACTIVITY_POKE_INTERVAL + Duration::from_millis(20));
+        assert!(
+            !watch.poke_midi_activity(MIDI_ACTIVITY_POKE_INTERVAL),
+            "poke only returns true when waking a blanked screen"
+        );
+        assert!(!watch.due());
     }
 }

@@ -125,3 +125,13 @@ Migrate existing Tk / cwd libraries into the data root with
 
 Type-B `ABS_MT_*` only. Legacy `ABS_X`/`ABS_Y` ignored. Prefer FT5x06/Goodix
 over ADS7846 when autodetecting.
+
+## TFT idle blanking
+
+`pidi-native` dims the panel backlight after a configurable idle timeout
+(`screensaver::IdleWatch`, default 3 min). Touch always resets the timer and
+wakes a blanked screen (first tap after wake is consumed). **Hardware MIDI**
+(note on/off, CC, pitch bend, channel/poly pressure) also resets the idle timer
+(rate-limited ~250 ms); a note that wakes the panel still reaches
+`jambox-engine`. MIDI clock and active sensing do not count as activity.
+Sysfs backlight under `/sys/class/backlight/` — not HDMI DPMS.
