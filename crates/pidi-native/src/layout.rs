@@ -319,8 +319,10 @@ pub enum Hit {
     LibraryPagePrev,
     /// LIBRARY page strip under the list (`[>]`).
     LibraryPageNext,
-    /// DJ: open the track picker for deck 0 (A) / 1 (B).
+    /// DJ: open the track picker for deck 0 (A) / 1 (B); double-tap restarts.
     DjLoad(u8),
+    /// DJ: drag on a deck's waveform to seek.
+    DjScrub(u8),
     /// DJ: cycle the next loop's length.
     DjLoopChip(u8),
     DjSlider(usize),
@@ -4551,6 +4553,27 @@ impl Layout {
         }
     }
 
+    /// Touch zone for drag-to-scrub: the overview plus the gaps above and below
+    /// it, so a 30 px waveform is still easy to grab.
+    pub fn dj_scrub_zone(&self, deck: usize) -> Rect {
+        let o = self.dj_overview_rect(deck);
+        let title = self.dj_title_rect(deck);
+        let line = self.dj_bottom_line(deck);
+        let top = title.y + title.h + 1;
+        Rect {
+            x: o.x,
+            y: top,
+            w: o.w,
+            h: line.y - 1 - top,
+        }
+    }
+
+    /// Track position (0..1) under `px` on a deck's overview.
+    pub fn dj_scrub_pos(&self, deck: usize, px: i32) -> f32 {
+        let o = self.dj_overview_rect(deck);
+        ((px - o.x) as f32 / o.w.max(1) as f32).clamp(0.0, 1.0)
+    }
+
     fn dj_bottom_line(&self, deck: usize) -> Rect {
         let area = self.dj_info_area(deck);
         Rect {
@@ -4607,7 +4630,7 @@ impl Layout {
     }
 
     /// Same geometry and order as [`Self::library_btn_cell`]: 0–3 top row
-    /// (pads 5–8, deck B), 4–7 bottom row (pads 1–4, deck A).
+    /// (pads 5–8, deck A), 4–7 bottom row (pads 1–4, deck B).
     pub fn dj_pad_cell(&self, index: usize) -> Rect {
         let col = (index % 4) as i32;
         let row = (index / 4).min(1) as i32;
@@ -4712,6 +4735,9 @@ impl Layout {
             }
             if self.dj_loop_chip(deck).contains(px, py) {
                 return Hit::DjLoopChip(deck as u8);
+            }
+            if self.dj_scrub_zone(deck).contains(px, py) {
+                return Hit::DjScrub(deck as u8);
             }
         }
         Hit::None
@@ -5645,6 +5671,9 @@ pub enum Surface {
     DjSlider {
         index: usize,
     },
+    DjScrub {
+        deck: u8,
+    },
     WaveSlider {
         signal: usize,
         param: u8,
@@ -5783,6 +5812,26 @@ mod tests {
             assert_eq!(layout.hit(UiMode::Dj, x, y), Hit::DjLoad(deck));
             let (x, y) = centre(layout.dj_loop_chip(deck as usize));
             assert_eq!(layout.hit(UiMode::Dj, x, y), Hit::DjLoopChip(deck));
+            let d = deck as usize;
+            let o = layout.dj_overview_rect(d);
+            for (x, y) in [(o.x, o.y), (o.x + o.w - 1, o.y + o.h - 1), centre(o)] {
+                assert_eq!(layout.hit(UiMode::Dj, x, y), Hit::DjScrub(deck));
+            }
+            let zone = layout.dj_scrub_zone(d);
+            assert!(zone.intersection(o) == Some(o), "zone covers the whole waveform");
+            for (label, other) in [
+                ("title", layout.dj_title_rect(d)),
+                ("bpm", layout.dj_bpm_rect(d)),
+                ("load", layout.dj_load_btn(d)),
+                ("chip", layout.dj_loop_chip(d)),
+                ("time", layout.dj_time_rect(d)),
+                ("beat", layout.dj_beat_cell(d, 0)),
+            ] {
+                assert!(!zone.intersects(other), "scrub zone overlaps {label}");
+            }
+            assert_eq!(layout.dj_scrub_pos(d, o.x - 50), 0.0);
+            assert_eq!(layout.dj_scrub_pos(d, o.x + o.w / 2), 0.5);
+            assert_eq!(layout.dj_scrub_pos(d, o.x + o.w + 50), 1.0);
         }
     }
 
