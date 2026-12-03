@@ -314,6 +314,10 @@ pub enum Hit {
     SongOut,
     LibraryRow(usize),
     LibraryBtn(usize),
+    /// LIBRARY page strip under the list (`[<]`).
+    LibraryPagePrev,
+    /// LIBRARY page strip under the list (`[>]`).
+    LibraryPageNext,
     SettingsPanic,
     SettingsAllOff,
     SettingsAudio,
@@ -4323,6 +4327,8 @@ impl Layout {
     }
 
     pub const LIBRARY_GRID_H: i32 = 112;
+    /// Reserved strip under list rows for dead space / `[<]` `[>]` page controls.
+    pub const LIBRARY_PAGE_BAR_H: i32 = 40;
 
     pub fn library_list_rect(&self) -> Rect {
         let content_h = SCREEN_H - HUD_H - NAV_H;
@@ -4341,7 +4347,8 @@ impl Layout {
 
     pub fn library_visible_rows(&self) -> usize {
         let list = self.library_list_rect();
-        let inner = (list.h - 8).max(self.library_row_step());
+        // Leave the page-bar strip empty so rows don't jump when `[<]`/`[>]` appear.
+        let inner = (list.h - 8 - Self::LIBRARY_PAGE_BAR_H).max(self.library_row_step());
         (inner / self.library_row_step()).max(1) as usize
     }
 
@@ -4361,6 +4368,33 @@ impl Layout {
             y: list.y + 4 + (index as i32) * step,
             w: list.w - 8,
             h: step - 4,
+        }
+    }
+
+    /// `[<]` / `[>]` sit in the dead space under the rows (inside the list rect).
+    pub fn library_page_prev_btn(&self) -> Rect {
+        let list = self.library_list_rect();
+        let h = Self::LIBRARY_PAGE_BAR_H - 8;
+        let y = list.y + list.h - Self::LIBRARY_PAGE_BAR_H + 4;
+        let w = (list.w - 24) / 2;
+        Rect {
+            x: list.x + 8,
+            y,
+            w,
+            h,
+        }
+    }
+
+    pub fn library_page_next_btn(&self) -> Rect {
+        let list = self.library_list_rect();
+        let h = Self::LIBRARY_PAGE_BAR_H - 8;
+        let y = list.y + list.h - Self::LIBRARY_PAGE_BAR_H + 4;
+        let w = (list.w - 24) / 2;
+        Rect {
+            x: list.x + list.w - 8 - w,
+            y,
+            w,
+            h,
         }
     }
 

@@ -2705,7 +2705,23 @@ impl NativeModel {
         };
         match coast.tick(dt) {
             Some(delta) if delta != 0 => {
-                let next = self.scroll_offset(coast.kind) + delta;
+                // List scrolls are row indices; fling velocity is pixels/sec.
+                let next = match coast.kind {
+                    ScrollKind::SongList => {
+                        let row_h = if self.mode == UiMode::Library {
+                            self.layout.library_row_step()
+                        } else {
+                            self.layout.song_row_step()
+                        }
+                        .max(1);
+                        self.scroll_offset(coast.kind) + delta / row_h
+                    }
+                    ScrollKind::Log => {
+                        let row_h = self.layout.log_list_scroll(1).row_h.max(1);
+                        self.scroll_offset(coast.kind) + delta / row_h
+                    }
+                    _ => self.scroll_offset(coast.kind) + delta,
+                };
                 self.set_scroll_offset(coast.kind, next);
                 self.scroll_coast = Some(coast);
             }
@@ -4755,7 +4771,18 @@ impl NativeModel {
         } else if self.mode == UiMode::Library
             && self.layout.library_list_rect().contains(px, py)
         {
-            Hit::ScrollArea(ScrollKind::SongList)
+            // Page strip sits in list dead space; don't scroll-steal those taps.
+            if self.library.page_count() > 1 {
+                if self.layout.library_page_prev_btn().contains(px, py) {
+                    Hit::LibraryPagePrev
+                } else if self.layout.library_page_next_btn().contains(px, py) {
+                    Hit::LibraryPageNext
+                } else {
+                    Hit::ScrollArea(ScrollKind::SongList)
+                }
+            } else {
+                Hit::ScrollArea(ScrollKind::SongList)
+            }
         } else if self.mode == UiMode::Songs && self.layout.song_list.contains(px, py)
         {
             Hit::ScrollArea(ScrollKind::SongList)
@@ -6045,6 +6072,22 @@ impl NativeModel {
                     gate_on: false,
                 };
                 self.library.select_row(row);
+                let vis = self.layout.library_visible_rows();
+                self.library.ensure_selection_visible(vis);
+                self.status_line = self.library.status_line.clone();
+                self.mark_dirty();
+            }
+            Hit::LibraryPagePrev => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.library.page_prev();
+                let vis = self.layout.library_visible_rows();
+                self.library.ensure_selection_visible(vis);
+                self.status_line = self.library.status_line.clone();
+                self.mark_dirty();
+            }
+            Hit::LibraryPageNext => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.library.page_next();
                 let vis = self.layout.library_visible_rows();
                 self.library.ensure_selection_visible(vis);
                 self.status_line = self.library.status_line.clone();
@@ -11615,9 +11658,7 @@ impl NativeModel {
             }
             ScrollKind::SongList => {
                 if self.mode == UiMode::Library {
-                    let list = self
-                        .layout
-                        .library_list_scroll(self.library.entries.len());
+                    let list = self.layout.library_list_scroll(self.library.page_len());
                     self.library.scroll = list.clamp_scroll(value.max(0) as usize);
                 } else {
                     let list = self.layout.song_list_scroll(self.song_files.len());
@@ -11663,7 +11704,7 @@ impl NativeModel {
             }
             ScrollKind::SongList => {
                 let count = if self.mode == UiMode::Library {
-                    self.library.entries.len()
+                    self.library.page_len()
                 } else {
                     self.song_files.len()
                 };
@@ -11738,6 +11779,7 @@ impl NativeModel {
                             let vis = self.layout.library_visible_rows();
                             self.library.ensure_selection_visible(vis);
                             self.status_line = self.library.status_line.clone();
+                            self.mark_dirty();
                             break;
                         }
                     }

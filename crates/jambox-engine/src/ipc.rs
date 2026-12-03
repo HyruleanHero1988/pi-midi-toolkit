@@ -428,11 +428,12 @@ pub fn handle_line(
         Ok(Decoded::TrackPreview { path, max_secs }) => {
             use std::path::Path;
             use std::sync::Arc;
-            match pidi_tracks::decode_to_pcm_limited(
-                Path::new(&path),
-                pidi_tracks::ENGINE_SAMPLE_RATE,
-                Some(max_secs),
-            ) {
+            // Decode at the live output rate so preview pitch matches the DAC.
+            let rate = match health.output_sample_rate() {
+                0 => pidi_tracks::ENGINE_SAMPLE_RATE,
+                r => r,
+            };
+            match pidi_tracks::decode_to_pcm_limited(Path::new(&path), rate, Some(max_secs)) {
                 Ok(decoded) => {
                     if control.send_preview(crate::bus::PreviewUpdate::Play(Arc::new(
                         decoded.samples,
