@@ -234,19 +234,36 @@ pub fn br_slider_index(page: usize, col: usize) -> usize {
 }
 
 /// Max cents between the outermost unison copies (symmetric about the played note).
-pub const BR_UNISON_SPREAD_MAX_CENTS: f32 = 14.0;
+pub const BR_UNISON_SPREAD_MAX_CENTS: f32 = 48.0;
 
 /// Slight fixed ratios so stacked copies do not share one beat frequency.
 const BR_UNISON_VOICE_RATIO: [f32; BR_UNISON_MAX] = [0.997, 1.002, 0.994, 1.006];
 
-/// Half-width of the symmetric unison spread in cents (UNISON knob is primary).
+/// Outer span (cents) between symmetric unison copies — for docs/tests.
+pub fn br_unison_outer_span_cents(unison: f32, spread: f32, detune: f32) -> f32 {
+    let mut lo = 0.0f32;
+    let mut hi = 0.0f32;
+    for vi in 0..BR_UNISON_MAX {
+        let c = br_unison_voice_cents(vi, unison, spread, detune);
+        lo = lo.min(c);
+        hi = hi.max(c);
+    }
+    hi - lo
+}
+
+/// Half-width of the symmetric unison spread in cents. **DETUNE** is the main
+/// width control (fine resolution near zero, CS-80 smear at the top); SPREAD adds
+/// a little extra; UNISON must be up for the choir to read.
 pub fn br_unison_spread_half_cents(unison: f32, spread: f32, detune: f32) -> f32 {
     let u = unison.clamp(0.0, 1.0);
     let s = spread.clamp(0.0, 1.0);
     let d = detune.clamp(0.0, 1.0);
-  // Squared knobs: subtle at the bottom; SPREAD / DETUNE add width on top of UNISON.
-    let blend = u * u * (0.50 + 0.25 * s * s + 0.25 * d * d);
-    (BR_UNISON_SPREAD_MAX_CENTS * 0.5) * blend.sqrt().min(1.0)
+    let choir = u.powf(2.2);
+    let det = d.powf(1.85);
+    let spr = s.powf(1.35);
+    let width = (det * 0.76 + spr * 0.24).min(1.0);
+    let gate = (choir * 1.35).min(1.0);
+    (BR_UNISON_SPREAD_MAX_CENTS * 0.5) * width * gate
 }
 
 /// Detune for one unison copy; mean pitch stays on the key (slots −1.5…+1.5).
@@ -296,10 +313,10 @@ const BR_CHORUS_VOICE_OFFSET_SEC: f32 = 0.004;
 const BR_CHORUS_DEPTH_SEC: f32 = 0.0028;
 const BR_CHORUS_VOICES: usize = 3;
 const BR_CHORUS_ENSEMBLE_GAIN: f32 = 0.92;
-/// Max pitch swoop above the target note (semitones at PITCH = 1).
-const BR_PITCH_SWOOP_SEMIS: f32 = 1.05;
-/// Brilliance ring-mod depth at BRILL = 1 (kept below harsh self-oscillation).
-const BR_BRILLIANCE_GAIN: f32 = 1.35;
+/// Max pitch swoop above the target note (semitones at PITCH = 1, curved for usability).
+const BR_PITCH_SWOOP_MAX_SEMIS: f32 = 11.0;
+/// Brilliance ring-mod depth at BRILL = 1 (`tanh` soft ceiling).
+const BR_BRILLIANCE_GAIN: f32 = 2.45;
 const BR_CHORUS_RATE_HZ_MIN: f32 = 0.12;
 const BR_CHORUS_RATE_HZ_SPAN: f32 = 0.38;
 
@@ -843,8 +860,9 @@ impl BrSynth {
         let amp_atk = exp_time(patch.amp_atk, 0.008, 4.5);
         let amp_rel = exp_time(patch.amp_rel, 0.05, 12.0);
         let filter_atk = exp_time(patch.filter_atk, 0.02, 8.0);
-        let pitch_drift = patch.pitch_env * BR_PITCH_SWOOP_SEMIS;
-        let pitch_atk = 0.06 + pitch_drift * 0.38;
+        let pitch_unit = patch.pitch_env.clamp(0.0, 1.0);
+        let pitch_drift = pitch_unit.powf(1.2) * BR_PITCH_SWOOP_MAX_SEMIS;
+        let pitch_atk = 0.03 + pitch_drift.powf(0.82) * 0.32;
 
         let base_cut = 80.0 + patch.lp_cut.powf(1.4) * 10_500.0;
         let res = patch.lp_res * 3.8;
@@ -1001,7 +1019,7 @@ impl BrSynth {
                         v.phase_ring -= 1.0;
                     }
                     let ring = (((v.phase_ring * std::f64::consts::TAU).sin() as f32)
-                        * brilliance.powf(0.85)
+                        * brilliance.powf(0.68)
                         * BR_BRILLIANCE_GAIN)
                     .tanh();
                     voice_l += voice_l * ring;
@@ -1264,12 +1282,59 @@ mod tests {
     fn unison_spread_half_cents_curve() {
         let at_01 = br_unison_spread_half_cents(0.1, 0.5, 0.5);
         let at_025 = br_unison_spread_half_cents(0.25, 0.5, 0.5);
-        let at_05 = br_unison_spread_half_cents(0.5, 0.5, 0.5);
-        let at_10 = br_unison_spread_half_cents(1.0, 0.5, 0.5);
+        let at_05 = br_unison_spread_half_cents(0.5, 1.0, 0.5);
+        let at_10 = br_unison_spread_half_cents(1.0, 1.0, 1.0);
         assert!(at_01 < 1.0, "low UNISON should stay under ~1c half-width, got {at_01}");
         assert!(at_025 < at_05 && at_05 < at_10);
         assert!(at_10 <= BR_UNISON_SPREAD_MAX_CENTS * 0.5 + 1e-3);
-        assert!(at_10 >= 5.0);
+        assert!(at_10 >= 18.0, "full spread should approach max half-width, got {at_10}");
+    }
+
+    #[test]
+    fn br_detune_knob_widens_outer_span() {
+        let tight = br_unison_outer_span_cents(1.0, 0.0, 0.0);
+        let wide = br_unison_outer_span_cents(1.0, 0.0, 1.0);
+        assert!(tight < 4.0, "DETUNE 0 should stay nearly unison (span={tight})");
+        assert!(
+            wide > 34.0 && wide <= BR_UNISON_SPREAD_MAX_CENTS + 1e-3,
+            "DETUNE 1 should reach lush span (got {wide})"
+        );
+        let mid = br_unison_outer_span_cents(1.0, 0.0, 0.35);
+        assert!(
+            mid > tight * 1.4 && mid < wide * 0.55,
+            "DETUNE curve should spread gradually (mid={mid})"
+        );
+    }
+
+    #[test]
+    fn br_detune_knob_widens_rendered_spectral_spread() {
+        let sr = 48_000.0;
+        let ctx = test_ctx(sr);
+        let fund = crate::voice::midi_to_hz(60) as f32;
+        let detuned_side_energy = |detune: f32| -> f32 {
+            let mut br = BrSynth::new(sr);
+            br.set_param(2, 1.0);
+            br.set_param(3, 0.0);
+            br.set_param(0, detune);
+            br.set_param(17, 0.0);
+            br.set_param(18, 0.0);
+            br.set_param(20, 0.0);
+            br.note_on(0, 60, 110);
+            let mut l = vec![0.0f32; 24_000];
+            let mut r = vec![0.0f32; 24_000];
+            br.render_split_stereo(&mut l, &mut r, ctx);
+            let body = &l[4_000..20_000];
+            let flat = goertzel_peak(body, sr, fund, 40.0);
+            let up = goertzel_peak(body, sr, fund * 2f32.powf(22.0 / 1200.0), 55.0);
+            let dn = goertzel_peak(body, sr, fund * 2f32.powf(-22.0 / 1200.0), 55.0);
+            (up + dn) / flat.max(1e-9)
+        };
+        let tight = detuned_side_energy(0.02);
+        let wide = detuned_side_energy(1.0);
+        assert!(
+            wide > tight * 2.2 + 0.05,
+            "DETUNE should widen off-pitch energy (tight={tight}, wide={wide})"
+        );
     }
 
     #[test]
@@ -1301,10 +1366,10 @@ mod tests {
         // Old law: spread 0.55 → voice 3 at +0.55*45*1.5 ≈ +37.1 cents.
         let legacy = 0.55 * 45.0 * 1.5;
         assert!((legacy - 37.125_f32).abs() < 0.01);
-        let modern = br_unison_voice_cents(3, 0.72, 0.55, 0.42).abs();
+        let modern = br_unison_outer_span_cents(0.72, 0.55, 0.42);
         assert!(
-            modern < 12.0,
-            "preset-class spread should not recreate +37c copy, got {modern}"
+            modern < 32.0,
+            "preset-class spread should not recreate +37c ghost, got {modern}"
         );
     }
 
@@ -1527,13 +1592,20 @@ mod tests {
 
     #[test]
     fn unison_copies_stay_near_note_at_max_knobs() {
+        let half = br_unison_spread_half_cents(1.0, 1.0, 1.0);
+        let span = br_unison_outer_span_cents(1.0, 1.0, 1.0);
+        assert!(
+            span <= BR_UNISON_SPREAD_MAX_CENTS * 1.01,
+            "outer span should respect cap (got {span})"
+        );
+        let bound = half * 1.007 + BR_ANALOG_DRIFT_CENTS + 1e-3;
         for u in 0..BR_UNISON_MAX {
             let cents = br_unison_voice_cents(u, 1.0, 1.0, 1.0);
             for drift in [-BR_ANALOG_DRIFT_CENTS, BR_ANALOG_DRIFT_CENTS] {
-                let real_cents = 1200.0 * cents_to_ratio(cents + drift).log2();
+                let real_cents = (1200.0 * cents_to_ratio(cents + drift).log2()) as f32;
                 assert!(
-                    real_cents.abs() < 25.0,
-                    "unison copy {u} sits {real_cents:.1} cents off — chords turn into clusters"
+                    real_cents.abs() <= bound,
+                    "unison copy {u} sits {real_cents:.1} cents off — outside symmetric spread"
                 );
             }
         }
@@ -2023,7 +2095,7 @@ mod tests {
         let dry = hi(0.0);
         let wet = hi(1.0);
         assert!(
-            wet > dry * 1.16 + 0.02,
+            wet > dry * 1.45 + 0.05,
             "BRILL=1 should add shimmer-band energy vs BRILL=0 (dry={dry}, wet={wet})"
         );
     }

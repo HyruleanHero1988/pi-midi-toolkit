@@ -77,10 +77,10 @@ Hint in the code: "Distant motorway pad — wide, filtered, saturated." This is 
 
 | Slider | SWELL | ROAR | ENGINE |
 | --- | --- | --- | --- |
-| DETUNE | 0.28 | 0.22 | 0.35 |
+| DETUNE | 0.28 (~4.3¢ span w/ SPREAD) | 0.22 (~6.5¢) | 0.35 (~4.7¢) |
 | PWM | 0.38 (width 0.41) | 0.55 (width 0.55) | 0.42 (width 0.44) |
 | UNISON | 0.72 (target 3.16 copies) | 0.88 (target 3.64) | 0.62 (target 2.86) |
-| SPREAD | 0.38 (~7.5 cents span) | 0.48 (~9.3 cents span) | 0.52 (~6.7 cents span) |
+| SPREAD | 0.38 | 0.48 | 0.52 |
 | WIDTH | 0.82 | 0.65 | 0.92 |
 | SUB | 0.22 | 0.72 | 0.45 |
 | STACK | 0.35 (+12 at 78%) | 0.55 (+12 full, +24 ~3%) | 0.25 (+12 at 50%) |
@@ -92,7 +92,7 @@ Hint in the code: "Distant motorway pad — wide, filtered, saturated." This is 
 | FIL A | 0.68 (1.18 s) | 0.35 (0.16 s) | 0.55 (0.54 s) |
 | AMP A | 0.62 (0.41 s) | 0.22 (0.032 s) | 0.48 (0.17 s) |
 | AMP R | 0.88 (6.22 s) | 0.95 (9.12 s) | 0.75 (3.05 s) |
-| PITCH | 0.45 (0.25 st, 0.23 s) | 0.22 (0.12 st, 0.15 s) | 0.55 (0.30 st, 0.26 s) |
+| PITCH | 0.45 (~4.2 st, ~1.1 s) | 0.22 (~1.8 st, ~0.55 s) | 0.55 (~5.4 st, ~1.3 s) |
 | BRILL | 0.18 | 0.32 | 0.12 |
 | DRIVE | 0.52 (pre 9.8) | 0.78 (pre 14.7) | 0.65 (pre 12.2) |
 | CHORUS | 0.48 (0.32 Hz, 8.8 ms) | 0.38 (0.28 Hz, 7.6 ms) | 0.72 (0.40 Hz, 11.6 ms) |
@@ -106,10 +106,10 @@ On-screen labels, in order: DETUNE, PWM, UNISON, SPREAD, WIDTH, SUB, STACK, LEVE
 
 | Label | Range | What it does | Up / down | For big sounds |
 | --- | --- | --- | --- | --- |
-| DETUNE | 0–1, used together with UNISON and SPREAD. Outer copies never sit more than 14 cents apart, even at full (`BR_UNISON_SPREAD_MAX_CENTS`). | Nudge the unison copies a little farther apart in pitch. 100 cents is one piano key, so 14 cents is a tight chorus, not a sour second pitch. | Up: a slightly wider ensemble. Down: tighter, closer to one pitch. | Factory values are already in a musical range (about 0.22–0.35). Safe to turn up; it will not recreate the old sharp ghost note. |
+| DETUNE | 0–1, primary unison width control (with UNISON up). Symmetric copies span up to **~48 cents** outer-to-outer at full; curve is **`detune^1.85`** so the bottom of the knob is fine-grained and tight (Volca-style), the top opens into a CS-80/Vangelis smear. SPREAD adds a little extra width. | Moves all detuned copies outward together while keeping the mean pitch on the key. | Up: wider, lusher ensemble. Down: nearly unison, one pitch. | Factory values sit in the low “tight brass” zone (~0.22–0.35). Safe to push toward 1.0 for stacked-oscillator thickness. |
 | PWM | 0–1 maps to pulse width 0.10–0.92. Only the 38% pulse part of the mix changes. | Sets how wide the pulse wave's “on” portion is. Near 0.50 it is closer to a square (hollow). Toward either end it gets thinner and more nasal. | Up or down away from the middle: thinner, reedier, more buzz. Toward the middle: rounder and hollower. | A little off-center (the presets sit around 0.38–0.55) keeps the brass from sounding too polite. |
 | UNISON | 0–1 continuous. Target copies = 1 + knob × 3 (1.0 to 4.0). Extra copies fade in smoothly via `unison_voice_mix` (smoothstep); there is no hard step at 0.17 or 0.50. The fourth copy is fully in only near the top. | How many slightly detuned copies of each note sound at once, like a small choir on one key. Each copy is also panned a little left or right by a fixed amount (not the WIDTH slider). Loudness is scaled so adding copies thickens the sound without jumping as hard in volume. | Up: bigger, thicker, more CPU. Down: thinner and clearer, cheaper on the Pi. | The presets already sit in the “big” zone (0.62–0.88). 4 copies times 6 notes is the budget cap. |
-| SPREAD | 0–1, used with UNISON and DETUNE. Same 14-cent cap. Copies sit in a balanced cluster around the played note. | How far apart in pitch those unison copies are. This is the main width control for the choir. At low settings you mostly get thickening; at high settings you hear a gentle detuned wash, not a second out-of-tune melody. | Up: wider, more chorused. Down: the copies huddle on the same pitch. | Use with UNISON turned up. Factory spans are about 7–9 cents. You can raise this freely now. |
+| SPREAD | 0–1, secondary width on top of **DETUNE** (about **24%** of the width blend). Same symmetric cap as DETUNE. | Fine-tunes how far apart the unison copies sit. DETUNE is the main “stacked oscillator detune” knob; SPREAD nudges the ensemble a bit wider without jumping to a second melody. | Up: wider chorus. Down: huddle on the pitch. | Use with UNISON and DETUNE turned up. |
 | WIDTH | 0–1. This is not a general stereo widener. | Pans by keyboard position: C4 (middle C) stays centered; lower notes lean left, higher notes lean right. At 0, every note is centered. Even at 1 the pan is gentle (about halfway, not hard-left / hard-right). Drive keeps that left/right image instead of collapsing it to mono. | Up: low and high notes pull apart across the speakers. Down: the image collapses to the center. | Turn up for a landscape that feels wide. Chorus and unison already add their own stereo, so this is extra left/right geography. |
 | SUB | 0–1 maps to gain of knob × 0.55. Off when that gain is at or below 0.01 (knob about 0.02 or lower). | Adds a simple low square under the note — the rumble an octave down. That is the motorcycle chest-thump. | Up: more weight and growl in the low end. Down: lighter, less bass. | Raise this for engine growl. ROAR is already 0.72. Watch the speakers; this is a lot of low energy. |
 | STACK | 0–1, continuous, no dead zone. A saw one octave up fades in from 0 to 0.50; a second saw two octaves up fades in from 0.50 to 1.00. Each layer is mixed at 42%. | Stacks extra sawtooths at higher octaves on the same key, so one finger sounds like several octaves at once. | Up: brighter, bigger, more “orchestra.” Down: thinner, just the main tone. | SWELL at 0.35 is a strong +1 octave. ENGINE at 0.25 is a half-strength +1 octave. The +2 octave layer only really appears above 0.50. |
@@ -128,7 +128,7 @@ On-screen labels, in order: LP, RES, HP, FIL ENV, FIL A, AMP A, AMP R, PITCH. Th
 | FIL A | 0–1 maps exponentially from 0.02 s to 8.0 s. | How long the filter takes to open after you press a key. | Up: a slower brightness swell (more cinematic). Down: the tone opens quickly. | For a slower swell, turn this up. SWELL is already 1.18 s; the top of the knob is 8 s. |
 | AMP A | 0–1 maps exponentially from 0.008 s to 4.5 s. | How long the volume takes to fade in after you press a key. | Up: a slower, softer rise. Down: a faster, more immediate hit. ROAR is 32 ms, almost a switch-on. | Long AMP A plus long FIL A is the slow brass arrival. Short AMP A is the engine already at speed. |
 | AMP R | 0–1 maps exponentially from 0.05 s to 12.0 s. This time also fades the filter closed. | How long volume (and the filter bloom) take to fade out after you lift, or after sustain is released. | Up: a long tail that hangs in the reverb. Down: a quicker stop. | Long tails feel huge, but they also occupy the 6 voice slots. ROAR at 9.12 s needs few notes. |
-| PITCH | 0–1 maps to a starting offset of 0–1.05 semitones above the note. The swoop time is 0.06 s + 0.38 × that offset (about 0.06–0.46 s). Moving the slider re-arms the swoop on held notes. | Each note starts slightly sharp and slides down into pitch — a small dive, like a tape or a brass scoop. The comment in the engine is “Pitch swoop (drift into the note from above).” | Up: a more noticeable scoop, and a slightly longer scoop. Down: the note starts closer to in-tune, faster. | A modest swoop (ENGINE is about 0.58 semitones over ~0.27 s at the knob value 0.55) adds drama without sounding out of tune. |
+| PITCH | 0–1 maps to a starting offset of up to **~11 semitones** above the note (`knob^1.2 × 11 st`), with a curved time constant so low settings stay usable. Moving the slider re-arms the swoop on held notes. | Each note can start sharp and slide down into pitch — tape/brass scoop; at high settings it is a dramatic dive. | Up: bigger, slower scoop. Down: tighter pitch, faster settle. | Factory presets use the low-mid region (about 0.2–0.55 on the knob); cranking toward 1.0 is intentionally extreme. |
 
 ## FX page
 
@@ -143,7 +143,7 @@ On-screen labels, in order: DRIVE, CHORUS, GLUE, VERB, DAMP, BRILL. Rows 7 and 8
 | GLUE | 0–1. Threshold falls from about 0.66 to 0.12 as the knob rises; ratio rises from 1:1 to ~6.5:1 (`1 + knob × 5.5`). Attack is about 4 ms, release about 65 ms. | A compressor that evens out loud and quiet parts so the sound feels solid and “glued” together, more like a finished record than a raw wave. | Up: more even, more dense, peaks get squashed harder. Down: more dynamics, more up-and-down in level. | Factory glue spans 0.52–0.68 (ROAR is 0.68 at ~4.4:1). That helps sound loud without the limiter doing all the work. |
 | VERB | 0–1. Off below 0.01. Size is 0.25–0.95; the delay line itself is 1.8 s long. | How much of the dark reverb is mixed in, and how large that space is. Reverb is the sound of the note continuing in a room or a canyon after the dry sound. | Up: wetter, bigger, further away. Down: drier and closer. Off at 0. | High reverb is the mountain-road distance. ENGINE is 0.82. Pair it with DAMP so the space stays dark, not bright and splashy. |
 | DAMP | 0–1 crossfades the reverb wet path from bright delay taps toward a low-passed tail (~140 Hz–9.3 kHz on the feedback path). Higher knob means a darker, shorter-in-feel tail. | A tone control on the reverb wet only (not the dry voice). This is why the engine calls it a dark verb: the reflections lose treble. | Up: darker, gloomier, more distant space. Down: brighter, more audible shimmer in the tail. | Keep this high for far-away mountains. ROAR is the darkest at knob 0.82. |
-| BRILL | 0–1. The effect is skipped at or below 0.02. | Adds a metallic edge on the voice by ring-modulating with a sine at ~2.02× the note (soft-clipped so full throw is audible but not harsh). | Up: more metallic, more “razor” in the highs. Down: plainer. At or below 0.02: off. | ROAR is the brightest factory patch at 0.32. For a darker distance, keep this low or off. |
+| BRILL | 0–1. Off at or below 0.02. | Ring-mod shimmer at ~2.02× the note; depth is strong but soft-clipped (`tanh`) so full throw is clearly audible without pure hash. | Up: metallic “razor” edge. Down: plainer tone. | ROAR is the brightest factory patch at 0.32; a little goes farther than before. |
 
 ## Recipes
 
