@@ -33,6 +33,7 @@ impl TrackPreview {
     }
 
     /// Mix interleaved stereo floats into `out` (mono master buffer).
+    /// Callers that drive the DAC from `last_stereo()` must also add this into L/R.
     pub fn mix(&mut self, out: &mut [f32]) {
         let Some(ref pcm) = self.pcm else {
             return;
@@ -57,5 +58,21 @@ impl TrackPreview {
             pos += 2;
         }
         self.position.store(pos, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mix_adds_energy() {
+        let pcm = Arc::new(vec![0.5f32, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5]);
+        let mut preview = TrackPreview::default();
+        preview.load_and_play(pcm);
+        let mut out = [0.0f32; 4];
+        preview.mix(&mut out);
+        assert!(out.iter().any(|s| *s > 0.1));
+        assert!(preview.is_playing());
     }
 }

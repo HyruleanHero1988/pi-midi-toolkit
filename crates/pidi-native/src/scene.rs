@@ -3921,19 +3921,15 @@ fn library_btn_label(index: usize, lib: &crate::library::LibraryState) -> &'stat
     match index {
         0 => "PREVIEW",
         1 => "STOP",
-        2 => {
-            if lib.selection_is_openable() {
-                "OPEN"
-            } else {
-                "SORT"
-            }
-        }
+        2 => "SORT",
         3 => "BACK",
         4 => lib.source_short(),
         5 => "COPY",
         6 => "LOAD RAM",
         7 => {
-            if lib.delete_armed {
+            if lib.source == crate::library::LibrarySource::Usb {
+                "DEL—"
+            } else if lib.delete_armed {
                 "DEL?"
             } else {
                 "DEL"
@@ -3973,10 +3969,12 @@ fn draw_library(scene: &mut Scene, model: &NativeModel) {
     let lib = &model.library;
     let list = layout.library_list_rect();
     scene.fill_rect(list, 0x1c1c28);
+    let page_base = lib.page * crate::library::PAGE_SIZE;
     for row in 0..layout.library_visible_rows() {
-        let idx = lib.scroll + row;
+        let idx = page_base + lib.scroll + row;
         let cell = layout.library_row(row);
-        if idx >= lib.entries.len() {
+        if idx >= lib.entries.len() || idx >= page_base + lib.page_len() {
+            // Dead space below rows — keep empty slots dark, don't stretch.
             scene.fill_rect(cell, 0x14141c);
             continue;
         }
@@ -3986,10 +3984,22 @@ fn draw_library(scene: &mut Scene, model: &NativeModel) {
         let line: String = label.chars().take(72).collect();
         scene.text(cell.x + 12, cell.y + 18, &line, 0xfbf1c7);
     }
+    if lib.page_count() > 1 {
+        let prev = layout.library_page_prev_btn();
+        let next = layout.library_page_next_btn();
+        scene.fill_rect(prev, 0x3d4f6a);
+        scene.fill_rect(next, 0x3d4f6a);
+        scene.text_centered(prev, "[<]", 0xffffff, 2);
+        scene.text_centered(next, "[>]", 0xffffff, 2);
+    }
     for index in 0..8 {
         let cell = layout.library_btn_cell(index);
         let flash = model.library_btn_flash[index];
-        let bg = library_btn_color(index, flash, lib.delete_armed && index == 7);
+        let bg = library_btn_color(
+            index,
+            flash,
+            lib.delete_armed && index == 7 && lib.source == crate::library::LibrarySource::Local,
+        );
         scene.fill_rect(cell, bg);
         let label = library_btn_label(index, lib);
         scene.text_centered(cell, label, 0xffffff, 2);

@@ -1,16 +1,24 @@
 //! USB + local audio library browser (PiDI Library mode).
+//!
+//! Root-directory tracks only (no `[..]`, no folders). Tracks are paged in
+//! chunks of [`PAGE_SIZE`]; `[<]` / `[>]` appear only when more than one page.
 
 use std::fs;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use pidi_tracks::{
-    copy_track, list_audio_files, poll_usb_volumes_with_log, scan_directory, sorted_entries,
-    try_unmount, usb_is_mounted, usb_status_line, BrowseEntry, BrowseKind, CopyProgress,
-    CopyResult, SortKey, TrackRamLoader, UsbVolumeState, MEDIA_SCAN_INTERVAL,
+    copy_track, list_audio_files, poll_usb_volumes_with_log, sorted_entries, try_unmount,
+    usb_is_mounted, usb_status_line, BrowseEntry, BrowseKind, CopyProgress, CopyResult, SortKey,
+    TrackRamLoader, UsbVolumeState, MEDIA_SCAN_INTERVAL,
 };
 
 use crate::client::Outbox;
+
+/// Songs per library page (knob CC maps 0/2/4… → slots 0..63 on the page).
+pub const PAGE_SIZE: usize = 64;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LibrarySource {
     Usb,
@@ -23,8 +31,12 @@ pub struct LibraryState {
     pub sort: SortKey,
     pub browse_dir: PathBuf,
     pub entries: Vec<BrowseEntry>,
+    /// First visible row within the current page (0..PAGE_SIZE).
     pub scroll: usize,
+    /// Absolute index into [`Self::entries`].
     pub selected: usize,
+    /// Zero-based page of [`PAGE_SIZE`] tracks.
+    pub page: usize,
     pub usb: UsbVolumeState,
     pub usb_poll_at: Instant,
     pub last_mount: Option<PathBuf>,
@@ -47,6 +59,7 @@ impl LibraryState {
             entries: Vec::new(),
             scroll: 0,
             selected: 0,
+            page: 0,
             usb: UsbVolumeState::NoRemovableDevice,
             usb_poll_at: Instant::now() - MEDIA_SCAN_INTERVAL,
             last_mount: None,
@@ -62,6 +75,24 @@ impl LibraryState {
 
     pub fn local_library_dir() -> PathBuf {
         crate::paths::track_library_dir()
+    }
+
+    pub fn page_count(&self) -> usize {
+        if self.entries.is_empty() {
+            1
+        } else {
+            (self.entries.len() + PAGE_SIZE - 1) / PAGE_SIZE
+        }
+    }
+
+    pub fn page_range(&self) -> Range<usize> {
+        let start = self.page.saturating_mul(PAGE_SIZE);
+        let end = (start + PAGE_SIZE).min(self.entries.len());
+        start..end
+    }
+
+    pub fn page_len(&self) -> usize {
+        self.page_range().len()
     }
 
     pub fn tick_usb(&mut self) -> Vec<String> {
@@ -113,6 +144,7 @@ impl LibraryState {
         self.entries.clear();
         self.scroll = 0;
         self.selected = 0;
+        self.page = 0;
         self.status_line = "USB removed".into();
     }
 
@@ -155,6 +187,7 @@ impl LibraryState {
         };
         self.scroll = 0;
         self.selected = 0;
+        self.page = 0;
         self.rescan();
         self.status_line = match self.source {
             LibrarySource::Usb => "USB browse".into(),
@@ -165,67 +198,73 @@ impl LibraryState {
     pub fn cycle_sort(&mut self) {
         self.sort = self.sort.cycle();
         self.apply_sort();
+        self.page = 0;
+        self.scroll = 0;
+        self.selected = self.selected.min(self.entries.len().saturating_sub(1));
+        self.sync_page_to_selection();
         self.status_line = format!("sort {}", self.sort.label());
     }
 
     pub fn rescan(&mut self) {
-        let include_parent = self.source == LibrarySource::Usb
-            || self.browse_dir != self.local_root;
-        let raw = if self.source == LibrarySource::Local
-            && self.browse_dir == self.local_root
-        {
-            flat_local_entries(&self.browse_dir)
-        } else {
-            scan_directory(&self.browse_dir, include_parent)
-        };
+        // Root tracks only — no parent row, no folders (hides System Volume Information).
+        let raw = flat_track_entries(&self.browse_dir);
         self.entries = sorted_entries(&raw, self.sort);
         self.clamp_selection();
+        self.sync_page_to_selection();
     }
 
     fn apply_sort(&mut self) {
-        let head: Vec<BrowseEntry> = self
-            .entries
-            .iter()
-            .filter(|e| !matches!(e.kind, BrowseKind::Track))
-            .cloned()
-            .collect();
         let tracks: Vec<BrowseEntry> = self
             .entries
             .iter()
             .filter(|e| matches!(e.kind, BrowseKind::Track))
             .cloned()
             .collect();
-        self.entries = sorted_entries(
-            &{
-                let mut all = head;
-                all.extend(tracks);
-                all
-            },
-            self.sort,
-        );
+        self.entries = sorted_entries(&tracks, self.sort);
     }
 
     fn clamp_selection(&mut self) {
         if self.entries.is_empty() {
             self.selected = 0;
             self.scroll = 0;
+            self.page = 0;
             return;
         }
         if self.selected >= self.entries.len() {
             self.selected = self.entries.len().saturating_sub(1);
         }
-        // scroll synced by caller with layout.library_visible_rows()
+        let max_page = self.page_count().saturating_sub(1);
+        if self.page > max_page {
+            self.page = max_page;
+        }
+    }
+
+    fn sync_page_to_selection(&mut self) {
+        if self.entries.is_empty() {
+            self.page = 0;
+            self.scroll = 0;
+            return;
+        }
+        self.page = self.selected / PAGE_SIZE;
+        let local = self.selected - self.page * PAGE_SIZE;
+        // Keep local index visible; caller passes visible_rows separately.
+        let _ = local;
     }
 
     pub fn ensure_selection_visible(&mut self, visible_rows: usize) {
         if self.entries.is_empty() {
             return;
         }
-        if self.selected < self.scroll {
-            self.scroll = self.selected;
-        } else if self.selected >= self.scroll + visible_rows {
-            self.scroll = self.selected.saturating_sub(visible_rows.saturating_sub(1));
+        self.sync_page_to_selection();
+        let local = self.selected - self.page * PAGE_SIZE;
+        let page_len = self.page_len();
+        let max_scroll = page_len.saturating_sub(visible_rows.max(1));
+        if local < self.scroll {
+            self.scroll = local;
+        } else if local >= self.scroll + visible_rows {
+            self.scroll = local.saturating_sub(visible_rows.saturating_sub(1));
         }
+        self.scroll = self.scroll.min(max_scroll);
     }
 
     pub fn nudge_selection(&mut self, delta: isize, visible_rows: usize) {
@@ -237,24 +276,43 @@ impl LibraryState {
         if next != self.selected {
             self.selected = next;
             self.ensure_selection_visible(visible_rows);
-            if let Some(e) = self.entries.get(next) {
-                self.status_line = match e.kind {
-                    BrowseKind::Track => e
-                        .meta
-                        .as_ref()
-                        .map(|m| m.list_line())
-                        .unwrap_or_else(|| e.name.clone()),
-                    BrowseKind::Directory => format!("[ {} ]", e.name),
-                    BrowseKind::Parent => "[ .. ]".into(),
-                };
-            }
+            self.update_status_for_selection();
+        }
+    }
+
+    /// Absolute knob: CC 0→song 1, 2→song 2, 4→song 3… on the current page.
+    pub fn select_from_knob_cc(&mut self, cc_value: u8, visible_rows: usize) {
+        if self.entries.is_empty() {
+            return;
+        }
+        let slot = (cc_value as usize) / 2;
+        let start = self.page * PAGE_SIZE;
+        let page_len = self.page_len().max(1);
+        let local = slot.min(page_len - 1).min(PAGE_SIZE - 1);
+        let idx = (start + local).min(self.entries.len() - 1);
+        if idx != self.selected {
+            self.selected = idx;
+            self.ensure_selection_visible(visible_rows);
+            self.update_status_for_selection();
+        }
+    }
+
+    fn update_status_for_selection(&mut self) {
+        if let Some(e) = self.entries.get(self.selected) {
+            self.status_line = match e.kind {
+                BrowseKind::Track => e
+                    .meta
+                    .as_ref()
+                    .map(|m| m.list_line())
+                    .unwrap_or_else(|| e.name.clone()),
+                BrowseKind::Directory => format!("[ {} ]", e.name),
+                BrowseKind::Parent => "[ .. ]".into(),
+            };
         }
     }
 
     pub fn selection_is_openable(&self) -> bool {
-        self.entries
-            .get(self.selected)
-            .is_some_and(|e| matches!(e.kind, BrowseKind::Directory | BrowseKind::Parent))
+        false
     }
 
     pub fn apply_button(&mut self, index: usize, outbox: &mut Outbox) {
@@ -264,18 +322,17 @@ impl LibraryState {
         match index {
             0 => self.preview_selected(outbox),
             1 => self.stop_preview(outbox),
-            2 => {
-                if self.selection_is_openable() {
-                    self.activate_selection();
-                } else {
-                    self.cycle_sort();
-                }
-            }
+            2 => self.cycle_sort(),
             3 => self.go_parent(),
             4 => self.toggle_source(),
             5 => self.copy_selected(),
             6 => self.load_selected_to_ram(),
             7 => {
+                if self.source != LibrarySource::Local {
+                    self.delete_armed = false;
+                    self.status_line = "delete: local only".into();
+                    return;
+                }
                 if self.delete_armed {
                     self.delete_armed = false;
                     self.delete_selected();
@@ -288,77 +345,55 @@ impl LibraryState {
         }
     }
 
-    pub fn go_parent(&mut self) {
-        let Some(idx) = self
-            .entries
-            .iter()
-            .position(|e| e.kind == BrowseKind::Parent)
-        else {
+    pub fn page_prev(&mut self) {
+        if self.page == 0 {
+            self.status_line = format!("page 1/{}", self.page_count());
             return;
-        };
-        let parent = self.entries[idx].path.clone();
-        self.browse_dir = parent;
+        }
+        self.page -= 1;
         self.scroll = 0;
-        self.selected = 0;
-        self.rescan();
-        self.status_line = "up".into();
+        self.selected = self.page * PAGE_SIZE;
+        self.update_status_for_selection();
+        self.status_line = format!("page {}/{}", self.page + 1, self.page_count());
+    }
+
+    pub fn page_next(&mut self) {
+        let max_page = self.page_count().saturating_sub(1);
+        if self.page >= max_page {
+            self.status_line = format!("page {}/{}", self.page + 1, self.page_count());
+            return;
+        }
+        self.page += 1;
+        self.scroll = 0;
+        self.selected = self.page * PAGE_SIZE;
+        self.update_status_for_selection();
+        self.status_line = format!("page {}/{}", self.page + 1, self.page_count());
+    }
+
+    pub fn go_parent(&mut self) {
+        // Root-only browse — no folder navigation.
+        self.status_line = "root tracks only".into();
     }
 
     pub fn activate_selection(&mut self) {
-        let Some(entry) = self.entries.get(self.selected).cloned() else {
-            return;
-        };
-        match entry.kind {
-            BrowseKind::Parent => {
-                self.browse_dir = entry.path;
-                self.scroll = 0;
-                self.selected = 0;
-                self.rescan();
-            }
-            BrowseKind::Directory => {
-                self.browse_dir = entry.path;
-                self.scroll = 0;
-                self.selected = 0;
-                self.rescan();
-            }
-            BrowseKind::Track => {
-                if let Some(meta) = &entry.meta {
-                    self.status_line = meta.list_line();
-                }
-            }
+        if let Some(meta) = self.selected_track().and_then(|e| e.meta.as_ref()) {
+            self.status_line = meta.list_line();
         }
     }
 
     pub fn select_row(&mut self, row: usize) {
-        let idx = self.scroll + row;
-        if idx >= self.entries.len() {
+        let idx = self.page * PAGE_SIZE + self.scroll + row;
+        if idx >= self.entries.len() || idx >= self.page * PAGE_SIZE + self.page_len() {
             return;
         }
         self.selected = idx;
-        let entry = &self.entries[idx];
-        match entry.kind {
-            BrowseKind::Parent => {
-                self.browse_dir = entry.path.clone();
-                self.scroll = 0;
-                self.selected = 0;
-                self.rescan();
-            }
-            BrowseKind::Directory => {
-                self.browse_dir = entry.path.clone();
-                self.scroll = 0;
-                self.selected = 0;
-                self.rescan();
-            }
-            BrowseKind::Track => {
-                if let Some(meta) = &entry.meta {
-                    self.status_line = meta.list_line();
-                }
-            }
-        }
+        self.update_status_for_selection();
     }
 
     pub fn selected_track(&self) -> Option<&BrowseEntry> {
-        self.entries.get(self.selected).filter(|e| e.kind == BrowseKind::Track)
+        self.entries
+            .get(self.selected)
+            .filter(|e| e.kind == BrowseKind::Track)
     }
 
     pub fn preview_selected(&mut self, outbox: &mut Outbox) {
@@ -395,9 +430,6 @@ impl LibraryState {
                     "copied {}",
                     dest.file_name().and_then(|s| s.to_str()).unwrap_or("?")
                 );
-                if self.source == LibrarySource::Local {
-                    self.rescan();
-                }
             }
             CopyResult::Space(e) => {
                 self.status_line = format!("need {} B, have {}", e.needed, e.available);
@@ -409,6 +441,7 @@ impl LibraryState {
     }
 
     pub fn delete_selected(&mut self) {
+        // USB delete is intentionally unsupported.
         if self.source != LibrarySource::Local {
             self.status_line = "delete: local only".into();
             return;
@@ -461,6 +494,16 @@ impl LibraryState {
         }
     }
 
+    /// Absolute entry index for a visible row on the current page.
+    pub fn index_for_visible_row(&self, row: usize) -> Option<usize> {
+        let idx = self.page * PAGE_SIZE + self.scroll + row;
+        if idx < self.entries.len() && idx < self.page * PAGE_SIZE + self.page_len() {
+            Some(idx)
+        } else {
+            None
+        }
+    }
+
     pub fn source_short(&self) -> &'static str {
         match self.source {
             LibrarySource::Usb => "USB",
@@ -473,7 +516,7 @@ impl LibraryState {
     }
 }
 
-fn flat_local_entries(dir: &Path) -> Vec<BrowseEntry> {
+fn flat_track_entries(dir: &Path) -> Vec<BrowseEntry> {
     list_audio_files(dir)
         .into_iter()
         .map(|p| {
@@ -505,8 +548,6 @@ mod tests {
 
     #[test]
     fn local_flat_scan_lists_wav() {
-        let dir = crate::library::LibraryState::local_library_dir();
-        let _ = std::fs::create_dir_all(&dir);
         let root = std::env::temp_dir().join(format!(
             "pidi-lib-{}",
             std::time::SystemTime::now()
@@ -516,7 +557,90 @@ mod tests {
         ));
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("a.mp3"), b"x").unwrap();
-        let mut lib = LibraryState::new(root.clone());
+        std::fs::create_dir_all(root.join("System Volume Information")).unwrap();
+        std::fs::create_dir_all(root.join("nested")).unwrap();
+        std::fs::write(root.join("nested").join("hidden.mp3"), b"x").unwrap();
+        let lib = LibraryState::new(root.clone());
         assert!(lib.entries.iter().any(|e| e.name == "a.mp3"));
+        assert!(
+            !lib.entries
+                .iter()
+                .any(|e| e.name == ".." || e.name == "System Volume Information"),
+            "root-only: no parent or system folder rows"
+        );
+        assert!(
+            !lib.entries.iter().any(|e| e.name == "hidden.mp3"),
+            "root-only: nested tracks stay hidden"
+        );
+        assert_eq!(lib.page_count(), 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn pages_of_sixty_four() {
+        let root = std::env::temp_dir().join(format!(
+            "pidi-lib-pages-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        for i in 0..70 {
+            std::fs::write(root.join(format!("t{i:03}.mp3")), b"x").unwrap();
+        }
+        let mut lib = LibraryState::new(root.clone());
+        assert_eq!(lib.page_count(), 2);
+        assert_eq!(lib.page_len(), 64);
+        lib.page_next();
+        assert_eq!(lib.page, 1);
+        assert_eq!(lib.page_len(), 6);
+        lib.select_from_knob_cc(4, 4);
+        assert_eq!(lib.selected, 64 + 2);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn knob_cc_two_steps_per_song() {
+        let root = std::env::temp_dir().join(format!(
+            "pidi-lib-knob-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        for i in 0..5 {
+            std::fs::write(root.join(format!("s{i}.mp3")), b"x").unwrap();
+        }
+        let mut lib = LibraryState::new(root.clone());
+        lib.select_from_knob_cc(0, 4);
+        assert_eq!(lib.selected, 0);
+        lib.select_from_knob_cc(2, 4);
+        assert_eq!(lib.selected, 1);
+        lib.select_from_knob_cc(4, 4);
+        assert_eq!(lib.selected, 2);
+        lib.select_from_knob_cc(5, 4); // odd values share the floor slot
+        assert_eq!(lib.selected, 2);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn delete_refuses_usb_source() {
+        let root = std::env::temp_dir().join(format!(
+            "pidi-lib-del-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("a.mp3"), b"x").unwrap();
+        let mut lib = LibraryState::new(root.clone());
+        lib.source = LibrarySource::Usb;
+        lib.delete_selected();
+        assert!(root.join("a.mp3").exists());
+        assert!(lib.status_line.contains("local only"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

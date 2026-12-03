@@ -1330,9 +1330,22 @@ impl JamboxEngine {
             }
             out[i] = 0.5 * (l + r);
         }
-        self.seq_cue_click.mix_span(out, off);
-        if off + n <= out.len() {
-            self.track_preview.mix(&mut out[off..off + n]);
+        // Cue + Library preview must hit stereo_l/r — the audio callback plays
+        // last_stereo(), not the mono `out` scratch.
+        group_buf[..n].fill(0.0);
+        self.seq_cue_click.mix_span(&mut group_buf[..n], off);
+        self.track_preview.mix(&mut group_buf[..n]);
+        for i in 0..n {
+            let add = group_buf[i];
+            if add == 0.0 {
+                continue;
+            }
+            out[i] += add;
+            let idx = off + i;
+            if idx < stereo_l.len() {
+                stereo_l[idx] += add;
+                stereo_r[idx] += add;
+            }
         }
     }
 
@@ -4193,6 +4206,26 @@ mod tests {
             last = energy(&buf);
         }
         last
+    }
+
+    #[test]
+    fn library_preview_reaches_stereo_output() {
+        let mut e = engine();
+        // Stereo interleaved PCM at unity-ish amplitude.
+        let pcm = std::sync::Arc::new(vec![0.8f32; 4096]);
+        e.track_preview.load_and_play(pcm);
+        let mut midi = MidiOutSink::new();
+        let mut buf = vec![0.0f32; 512];
+        e.render(&mut buf, &[], &mut midi);
+        let (l, r) = e.last_stereo();
+        let peak = l
+            .iter()
+            .chain(r.iter())
+            .fold(0.0f32, |m, v| m.max(v.abs()));
+        assert!(
+            peak > 0.1,
+            "preview must appear on last_stereo (DAC path), peak={peak}"
+        );
     }
 
     #[test]

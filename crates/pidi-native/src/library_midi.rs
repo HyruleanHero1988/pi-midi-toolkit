@@ -1,4 +1,7 @@
 //! MPK mini — **LIBRARY** mode only (SONGS unchanged from touch-only).
+//!
+//! Knob 1 (absolute): CC 0→song 1, 2→song 2, 4→song 3… on the current page
+//! (two CC steps per song for precision). Relative knobs still nudge by one.
 
 use crate::client::Outbox;
 use crate::mode::UiMode;
@@ -43,25 +46,26 @@ fn apply_knob_scroll(model: &mut NativeModel, notice: &MidiNotice, outbox: &mut 
         return true;
     }
     let raw = notice.value.unwrap_or(0).min(127) as u8;
-    let delta = match profile.knob_encoding {
-        KnobEncoding::Absolute => {
-            let unit = raw as f32 / 127.0;
-            let d = (unit - model.library_knob_unit) * 8.0;
-            model.library_knob_unit = unit;
-            d
-        }
-        KnobEncoding::RelativeSigned => relative_cc_delta(raw) as f32 / 4.0,
-    };
-    if delta.abs() < 0.08 {
-        return true;
-    }
-    let steps = if delta > 0.0 {
-        delta.ceil() as isize
-    } else {
-        delta.floor() as isize
-    };
     let vis = model.layout.library_visible_rows();
-    model.library.nudge_selection(steps, vis);
+    match profile.knob_encoding {
+        KnobEncoding::Absolute => {
+            model.library_knob_unit = raw as f32 / 127.0;
+            model.library.select_from_knob_cc(raw, vis);
+        }
+        KnobEncoding::RelativeSigned => {
+            let delta = relative_cc_delta(raw) as f32 / 4.0;
+            if delta.abs() < 0.08 {
+                return true;
+            }
+            let steps = if delta > 0.0 {
+                delta.ceil() as isize
+            } else {
+                delta.floor() as isize
+            };
+            model.library.nudge_selection(steps, vis);
+        }
+    }
+    model.status_line = model.library.status_line.clone();
     model.mark_dirty();
     true
 }
