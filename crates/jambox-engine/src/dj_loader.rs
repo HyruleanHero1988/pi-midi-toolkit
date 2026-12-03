@@ -315,6 +315,59 @@ mod tests {
         assert!(swap.track.is_none());
     }
 
+    /// Kicks at `bpm` over a sustained chord, analysed through `DjTrack::new`
+    /// exactly like a decoded file.
+    fn analysed(bpm: f64) -> Arc<DjTrack> {
+        use std::f64::consts::TAU;
+        let sr = 48_000usize;
+        let frames = sr * 30;
+        let period = 60.0 * sr as f64 / bpm;
+        let mut pcm = Vec::with_capacity(frames * 2);
+        for i in 0..frames {
+            let t = i as f64 / sr as f64;
+            let since = (i as f64 % period) / sr as f64;
+            let kick = (TAU * 60.0 * since).sin() * (-since * 12.0).exp() * 0.6;
+            let chord = ((TAU * 220.0 * t).sin() + (TAU * 277.2 * t).sin()) * 0.1;
+            let v = (kick + chord) as f32;
+            pcm.push(v);
+            pcm.push(v);
+        }
+        Arc::new(DjTrack::new(pcm, 2, sr as u32))
+    }
+
+    #[test]
+    fn each_deck_reports_its_own_analysed_bpm() {
+        let (mut control, _midi_in, _midi_out, _audio) = bus::channel();
+        let (tx, _rx) = mpsc::channel();
+        let mut dj = DjState {
+            jobs: Some(tx),
+            ..DjState::default()
+        };
+        for (deck, bpm) in [(0usize, 120.0), (1, 107.0)] {
+            let path = format!("/music/{deck}.mp3");
+            dj.request(&mut control, deck, path.clone(), String::new())
+                .unwrap();
+            assert_eq!(dj.info().decks[deck].bpm, 0.0, "no number before analysis");
+            let job = Job {
+                deck,
+                path,
+                seq: dj.seq[deck],
+            };
+            dj.finish(&mut control, &job, Ok(analysed(bpm)));
+        }
+        let info = dj.info();
+        assert!(
+            (info.decks[0].bpm - 120.0).abs() <= 1.0,
+            "{}",
+            info.decks[0].bpm
+        );
+        assert!(
+            (info.decks[1].bpm - 107.0).abs() <= 1.0,
+            "{}",
+            info.decks[1].bpm
+        );
+    }
+
     #[test]
     fn a_failed_load_reports_the_error() {
         let (mut control, _midi_in, _midi_out, _audio) = bus::channel();

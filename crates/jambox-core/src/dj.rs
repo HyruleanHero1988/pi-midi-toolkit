@@ -116,34 +116,35 @@ impl DjParam {
     }
 }
 
-/// MPK K1–K8 (CC 70–77) and the on-screen slider order.
+/// MPK K1–K8 (CC 70–77) and the on-screen slider order. The MPK's top knob
+/// row (K1–K4) carries deck A, the bottom row (K5–K8) deck B.
 pub const DJ_KNOB_PARAMS: [DjParam; 8] = [
     DjParam::Crossfader,
     DjParam::Level(0),
-    DjParam::Level(1),
     DjParam::Filter(0),
-    DjParam::Filter(1),
     DjParam::Tempo(0),
-    DjParam::Tempo(1),
     DjParam::Master,
+    DjParam::Level(1),
+    DjParam::Filter(1),
+    DjParam::Tempo(1),
 ];
 
-/// MPK Bank A pads: 36–39 (bottom row, pads 1–4) = deck A, 40–43 (top row,
-/// pads 5–8) = deck B, each PLAY, CUE, SYNC, LOOP.
+/// MPK Bank A pads: 40–43 (top row, pads 5–8) = deck A, 36–39 (bottom row,
+/// pads 1–4) = deck B, each PLAY, CUE, SYNC, LOOP.
 pub fn dj_pad_for_note(note: u8) -> Option<(u8, DjButton)> {
     match note {
-        36..=39 => DjButton::from_index((note - 36) as usize).map(|b| (0, b)),
-        40..=43 => DjButton::from_index((note - 40) as usize).map(|b| (1, b)),
+        40..=43 => DjButton::from_index((note - 40) as usize).map(|b| (0, b)),
+        36..=39 => DjButton::from_index((note - 36) as usize).map(|b| (1, b)),
         _ => None,
     }
 }
 
-/// On-screen 2×4 grid: cells 0–3 top row (pads 5–8, deck B), 4–7 bottom row
-/// (pads 1–4, deck A), so the screen mirrors the MPK.
+/// On-screen 2×4 grid: cells 0–3 top row (pads 5–8, deck A), 4–7 bottom row
+/// (pads 1–4, deck B), so the screen mirrors the MPK.
 pub fn dj_grid_cell(index: usize) -> Option<(u8, DjButton)> {
     match index {
-        0..=3 => DjButton::from_index(index).map(|b| (1, b)),
-        4..=7 => DjButton::from_index(index - 4).map(|b| (0, b)),
+        0..=3 => DjButton::from_index(index).map(|b| (0, b)),
+        4..=7 => DjButton::from_index(index - 4).map(|b| (1, b)),
         _ => None,
     }
 }
@@ -164,6 +165,47 @@ pub enum DjCommand {
         deck: u8,
         exp: i8,
     },
+    /// Move the playhead to `pos` (0..1 of the track). Exits any loop.
+    Seek {
+        deck: u8,
+        pos: f32,
+    },
+}
+
+/// Knob travel (0..1) below which XFADE is fully deck A: CC 32 of 127.
+pub const DJ_XFADE_KNOB_LO: f32 = 32.0 / 127.0;
+/// Knob travel above which XFADE is fully deck B: CC 96 of 127.
+pub const DJ_XFADE_KNOB_HI: f32 = 96.0 / 127.0;
+/// Flat spot at each end and the centre, as a fraction of the active travel.
+/// One CC step is 1/64 of it, so CC 63–65 all land on exactly 50/50.
+const XFADE_SNAP: f32 = 0.02;
+
+/// XFADE knob/slider travel (0..1) to crossfader position (0..1): the middle
+/// half of the travel (CC 32–96) covers the whole fade, so the deck can be
+/// slammed with a short flick. Continuous, clamped outside the window, with
+/// small flats at A, centre and B.
+pub fn xfade_from_knob(travel: f32) -> f32 {
+    if !travel.is_finite() {
+        return 0.5;
+    }
+    let t = ((travel - DJ_XFADE_KNOB_LO) / (DJ_XFADE_KNOB_HI - DJ_XFADE_KNOB_LO)).clamp(0.0, 1.0);
+    let (lo_end, lo_mid, hi_mid, hi_end) = (
+        XFADE_SNAP,
+        0.5 - XFADE_SNAP,
+        0.5 + XFADE_SNAP,
+        1.0 - XFADE_SNAP,
+    );
+    if t <= lo_end {
+        0.0
+    } else if t < lo_mid {
+        0.5 * (t - lo_end) / (lo_mid - lo_end)
+    } else if t <= hi_mid {
+        0.5
+    } else if t < hi_end {
+        0.5 + 0.5 * (t - hi_mid) / (hi_end - hi_mid)
+    } else {
+        1.0
+    }
 }
 
 /// Equal-power crossfader gains `(a, b)` for `x` in 0..1.
@@ -683,6 +725,7 @@ impl DjMixer {
                 let d = &mut self.decks[(deck as usize).min(DJ_DECKS - 1)];
                 d.loop_base = exp.clamp(DJ_LOOP_EXP_MIN, DJ_LOOP_EXP_MAX);
             }
+            DjCommand::Seek { deck, pos } => self.seek(deck as usize, pos),
             DjCommand::Pad { deck, button, down } => {
                 let deck = (deck as usize).min(DJ_DECKS - 1);
                 match button {
@@ -711,6 +754,56 @@ impl DjMixer {
             DjParam::Level(d) => self.decks[(d as usize).min(DJ_DECKS - 1)].level.target = value,
             DjParam::Filter(d) => self.decks[(d as usize).min(DJ_DECKS - 1)].filter.set(value),
             DjParam::Tempo(d) => self.decks[(d as usize).min(DJ_DECKS - 1)].tempo_knob = value,
+        }
+    }
+
+    fn seek(&mut self, deck: usize, pos: f32) {
+        let deck = deck.min(DJ_DECKS - 1);
+        let sr = self.sr;
+        let mult = self.decks[deck].sync_mult;
+        let leader_phase = {
+            let o = &self.decks[1 - deck];
+            o.playing.then(|| o.beat()).flatten()
+        };
+        let d = &mut self.decks[deck];
+        if d.track.is_none() {
+            return;
+        }
+        d.slip = None;
+        d.loop_press_engaged = false;
+        d.loop_pressed_at = None;
+        d.exit_loop(false, sr);
+        let frames = d.frames();
+        let unit = if pos.is_finite() {
+            pos.clamp(0.0, 1.0)
+        } else {
+            0.0
+        } as f64;
+        let mut to = (unit * frames).min((frames - 1.0).max(0.0));
+        // A synced deck stays on the leader's beat: nudge by under half a beat.
+        if let (true, true, Some(g), Some(lead)) = (d.synced, d.playing, d.grid(), leader_phase) {
+            let mut err = (lead * mult).rem_euclid(1.0) - g.beat_at(to).rem_euclid(1.0);
+            if err >= 0.5 {
+                err -= 1.0;
+            } else if err < -0.5 {
+                err += 1.0;
+            }
+            to += err * g.period();
+            if to < 0.0 {
+                to += g.period();
+            }
+            d.pll = 0.0;
+        }
+        if d.playing {
+            let xf = d.jump_frames(sr);
+            d.pending_jump = None;
+            d.jump(to, xf);
+        } else if d.audible() {
+            // Still fading out: relocate once silent.
+            d.pending_jump = Some(to);
+        } else {
+            d.pending_jump = None;
+            d.pos = to;
         }
     }
 
@@ -1489,6 +1582,100 @@ mod tests {
         assert!(m.deck(0).loop_bounds().is_none());
     }
 
+    fn seek(m: &mut DjMixer, deck: u8, pos: f32) {
+        m.apply(DjCommand::Seek { deck, pos });
+    }
+
+    #[test]
+    fn seek_while_playing_crossfades_without_clicks() {
+        let mut m = mixer_with(0, DjTrack::with_grid(sine(330.0, 20.0, 0.8), SR, None));
+        tap(&mut m, 0, DjButton::Play);
+        let mut out = render(&mut m, 10_007);
+        // Scrub targets land at arbitrary sine phases.
+        for pos in [0.5, 0.123_45, 0.9, 0.0] {
+            seek(&mut m, 0, pos);
+            let frames = m.deck(0).frames();
+            let p = m.deck(0).position();
+            assert!((p - pos as f64 * frames).abs() < 4.0, "seek {pos}: at {p}");
+            out.extend(render(&mut m, 7_000));
+            assert!(m.deck(0).playing, "seeking keeps the deck playing");
+        }
+        let slope = (TAU * 330.0 / SR as f64 * 0.8 * 0.85 * 0.85) as f32;
+        assert!(
+            max_step(&out) < slope * 1.6,
+            "max step {} vs sine slope {slope}",
+            max_step(&out)
+        );
+    }
+
+    #[test]
+    fn seek_while_paused_moves_silently_and_clamps() {
+        let mut m = mixer_with(0, DjTrack::with_grid(sine(330.0, 10.0, 0.8), SR, None));
+        let frames = m.deck(0).frames();
+        seek(&mut m, 0, 0.25);
+        assert_eq!(m.deck(0).position(), 0.25 * frames);
+        assert!(render(&mut m, 2_000).iter().all(|s| *s == 0.0));
+        seek(&mut m, 0, 7.0);
+        assert!(m.deck(0).position() < frames, "past the end clamps inside");
+        seek(&mut m, 0, f32::NAN);
+        assert_eq!(m.deck(0).position(), 0.0);
+        // Seeking during the stop fade relocates once silent.
+        seek(&mut m, 0, 0.5);
+        tap(&mut m, 0, DjButton::Play);
+        let _ = render(&mut m, 4_000);
+        tap(&mut m, 0, DjButton::Play);
+        seek(&mut m, 0, 0.0);
+        let _ = render(&mut m, 2_000);
+        assert!(!m.deck(0).playing);
+        assert_eq!(m.deck(0).position(), 0.0);
+    }
+
+    #[test]
+    fn seek_exits_latched_loops_and_rolls() {
+        let mut m = looping_mixer(0.0);
+        seek_and_play(&mut m, 0, 8.6 * PERIOD_120);
+        tap(&mut m, 0, DjButton::Loop);
+        assert!(m.status().decks[0].loop_active);
+        seek(&mut m, 0, 0.75);
+        assert!(!m.status().decks[0].loop_active);
+        let _ = render(&mut m, 30_000);
+        assert!(m.deck(0).position() > 0.75 * m.deck(0).frames());
+
+        // Mid-roll: seek wins over slip, and releasing LOOP doesn't jump back.
+        pad(&mut m, 0, DjButton::Loop, true);
+        let _ = render(&mut m, SR as usize);
+        assert!(m.status().decks[0].loop_rolling);
+        seek(&mut m, 0, 0.1);
+        let landed = m.deck(0).position();
+        pad(&mut m, 0, DjButton::Loop, false);
+        let s = m.status().decks[0];
+        assert!(!s.loop_active && !s.loop_rolling);
+        assert!(
+            m.deck(0).position() - landed < 1.0,
+            "no slip back after a seek"
+        );
+    }
+
+    #[test]
+    fn seek_on_a_synced_deck_stays_on_the_beat() {
+        let mut m = sync_pair(120.0, 126.0);
+        tap(&mut m, 1, DjButton::Sync);
+        let _ = render(&mut m, SR as usize);
+        seek(&mut m, 1, 0.4321);
+        let _ = render(&mut m, 2_000);
+        assert!(
+            phase_err_ms(&m, 1) < 0.5,
+            "seek lands in phase: {} ms",
+            phase_err_ms(&m, 1)
+        );
+        let target = 0.4321 * m.deck(1).frames();
+        let period = m.deck(1).grid().unwrap().period();
+        assert!(
+            (m.deck(1).position() - target).abs() < period * 0.5 + 2_000.0 * 1.06,
+            "nudged by under half a beat"
+        );
+    }
+
     fn phase_err_ms(m: &DjMixer, follower: usize) -> f64 {
         let err = m.phase_error(follower).unwrap();
         let period = m.deck(follower).grid().unwrap().period();
@@ -1610,13 +1797,75 @@ mod tests {
     }
 
     #[test]
+    fn xfade_knob_covers_the_fade_in_the_middle_half() {
+        let cc = |v: u8| xfade_from_knob(v as f32 / 127.0);
+        for v in 0..=33 {
+            assert_eq!(cc(v), 0.0, "CC {v} is fully deck A");
+        }
+        for v in 95..=127 {
+            assert_eq!(cc(v), 1.0, "CC {v} is fully deck B");
+        }
+        for v in 63..=65 {
+            assert_eq!(cc(v), 0.5, "CC {v} snaps to the centre");
+        }
+        let (a, b) = crossfader_gains(cc(64));
+        assert!(
+            (a - b).abs() < 1e-6 && (a * a + b * b - 1.0).abs() < 1e-6,
+            "equal power"
+        );
+        // Monotonic, and never more than ~1/30 of the fade per CC step.
+        let mut last = 0.0;
+        for v in 0..=127 {
+            let x = cc(v);
+            assert!(x >= last, "CC {v}");
+            assert!(x - last < 0.04, "CC {v} jumps {}", x - last);
+            last = x;
+        }
+        assert!(
+            (cc(48) - 0.25).abs() < 0.03,
+            "CC 48 is a quarter: {}",
+            cc(48)
+        );
+        assert!(
+            (cc(80) - 0.75).abs() < 0.03,
+            "CC 80 is three quarters: {}",
+            cc(80)
+        );
+        assert_eq!(xfade_from_knob(-1.0), 0.0);
+        assert_eq!(xfade_from_knob(2.0), 1.0);
+        assert_eq!(xfade_from_knob(f32::NAN), 0.5);
+    }
+
+    #[test]
+    fn knob_rows_put_deck_a_on_top_and_deck_b_below() {
+        assert_eq!(
+            DJ_KNOB_PARAMS,
+            [
+                DjParam::Crossfader,
+                DjParam::Level(0),
+                DjParam::Filter(0),
+                DjParam::Tempo(0),
+                DjParam::Master,
+                DjParam::Level(1),
+                DjParam::Filter(1),
+                DjParam::Tempo(1),
+            ]
+        );
+    }
+
+    #[test]
     fn pads_and_grid_cells_mirror_the_mpk() {
-        assert_eq!(dj_pad_for_note(36), Some((0, DjButton::Play)));
-        assert_eq!(dj_pad_for_note(39), Some((0, DjButton::Loop)));
-        assert_eq!(dj_pad_for_note(40), Some((1, DjButton::Play)));
-        assert_eq!(dj_pad_for_note(43), Some((1, DjButton::Loop)));
+        assert_eq!(dj_pad_for_note(40), Some((0, DjButton::Play)));
+        assert_eq!(dj_pad_for_note(41), Some((0, DjButton::Cue)));
+        assert_eq!(dj_pad_for_note(42), Some((0, DjButton::Sync)));
+        assert_eq!(dj_pad_for_note(43), Some((0, DjButton::Loop)));
+        assert_eq!(dj_pad_for_note(36), Some((1, DjButton::Play)));
+        assert_eq!(dj_pad_for_note(39), Some((1, DjButton::Loop)));
+        assert_eq!(dj_pad_for_note(35), None);
         assert_eq!(dj_pad_for_note(44), None);
-        // Screen top row = pads 5–8 (deck B), bottom row = pads 1–4 (deck A).
+        // Screen top row = pads 5–8 (deck A), bottom row = pads 1–4 (deck B).
+        assert_eq!(dj_grid_cell(0), Some((0, DjButton::Play)));
+        assert_eq!(dj_grid_cell(4), Some((1, DjButton::Play)));
         for note in 36u8..=43 {
             let pad = dj_pad_for_note(note).unwrap();
             let cell = if note >= 40 { note - 40 } else { note - 36 + 4 };

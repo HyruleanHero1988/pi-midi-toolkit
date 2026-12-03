@@ -4284,6 +4284,8 @@ fn draw_dj(scene: &mut Scene, model: &NativeModel) {
     }
 }
 
+const DJ_SCRUB_NEEDLE: u32 = 0x8ec07c;
+
 fn draw_dj_deck(scene: &mut Scene, model: &NativeModel, deck: usize) {
     let layout = model.layout;
     let st = &model.status.dj.decks[deck];
@@ -4292,7 +4294,12 @@ fn draw_dj_deck(scene: &mut Scene, model: &NativeModel, deck: usize) {
     scene.fill_rect(layout.dj_deck_strip(deck), 0x1c1c28);
 
     let load = layout.dj_load_btn(deck);
-    scene.fill_rect(load, color);
+    let load_fill = if model.dj.load_pending(deck) {
+        lighten(color, 0x30)
+    } else {
+        color
+    };
+    scene.fill_rect(load, load_fill);
     let letter = crate::dj::deck_letter(deck).to_string();
     scene.text_centered(
         Rect {
@@ -4322,10 +4329,12 @@ fn draw_dj_deck(scene: &mut Scene, model: &NativeModel, deck: usize) {
         _ => ("EMPTY: TAP LOAD".to_string(), 0x928374),
     };
     text_in(scene, layout.dj_title_rect(deck), &title, title_color, 2);
-    let bpm = if !st.loaded {
+    let loading = info.is_some_and(|i| i.loading);
+    let bpm = if loading || (st.loaded && st.bpm <= 0.0) {
+        // Still analysing, or analysis found no pulse: never a made-up number.
+        "-- BPM".to_string()
+    } else if !st.loaded {
         String::new()
-    } else if st.bpm <= 0.0 {
-        "NO GRID".to_string()
     } else if st.synced {
         format!("SYNC {:.1}", st.bpm)
     } else {
@@ -4359,7 +4368,9 @@ fn draw_dj_deck(scene: &mut Scene, model: &NativeModel, deck: usize) {
             0x3c3020,
         );
     }
-    let play_x = x_of(st.position_sec);
+    let shown_sec = model.dj.shown_position(&model.status.dj, deck) * dur;
+    let scrub_sec = model.dj.scrub_target(deck).map(|pos| pos * dur);
+    let play_x = x_of(shown_sec);
     if let Some(overview) = info.map(|i| &i.overview).filter(|o| !o.is_empty()) {
         let mid = wave.y + wave.h / 2;
         let mut x = 0;
@@ -4400,6 +4411,17 @@ fn draw_dj_deck(scene: &mut Scene, model: &NativeModel, deck: usize) {
             },
             0xffffff,
         );
+        if let Some(sec) = scrub_sec {
+            scene.fill_rect(
+                Rect {
+                    x: x_of(sec).saturating_sub(1).clamp(wave.x, wave.x + wave.w - 4),
+                    y: wave.y,
+                    w: 4,
+                    h: wave.h,
+                },
+                DJ_SCRUB_NEEDLE,
+            );
+        }
     }
 
     let beat_now = if st.loaded && st.bpm > 0.0 {
@@ -4416,15 +4438,24 @@ fn draw_dj_deck(scene: &mut Scene, model: &NativeModel, deck: usize) {
         scene.fill_rect(layout.dj_beat_cell(deck, beat), fill);
     }
     if st.loaded {
-        let mut time = format!(
-            "{}/{}",
-            crate::dj::clock(st.position_sec),
-            crate::dj::clock(dur)
-        );
-        if st.cue_sec > 0.0 {
-            time.push_str(&format!("  CUE {}", crate::dj::clock(st.cue_sec)));
+        if let Some(sec) = scrub_sec {
+            let time = format!(
+                "SEEK {}/{}",
+                crate::dj::clock(sec),
+                crate::dj::clock(dur)
+            );
+            text_in(scene, layout.dj_time_rect(deck), &time, DJ_SCRUB_NEEDLE, 2);
+        } else {
+            let mut time = format!(
+                "{}/{}",
+                crate::dj::clock(shown_sec),
+                crate::dj::clock(dur)
+            );
+            if st.cue_sec > 0.0 {
+                time.push_str(&format!("  CUE {}", crate::dj::clock(st.cue_sec)));
+            }
+            text_in(scene, layout.dj_time_rect(deck), &time, 0xebdbb2, 2);
         }
-        text_in(scene, layout.dj_time_rect(deck), &time, 0xebdbb2, 2);
     }
 
     let chip = layout.dj_loop_chip(deck);
@@ -6033,6 +6064,8 @@ mod tests {
         Loaded,
         Extreme,
         Picker,
+        /// Mid-drag on deck B's waveform with a LOAD tap pending on deck A.
+        Scrubbing,
     }
 
     fn dj_model(style: FontStyle, case: DjCase) -> NativeModel {
@@ -6093,13 +6126,30 @@ mod tests {
             m.dj.open_picker(0);
             m.dj.picker_scroll = 2;
         }
+        if matches!(case, DjCase::Scrubbing) {
+            m.dj.scrub_to(1, 0.999);
+            let mut outbox = crate::client::Outbox::new();
+            m.dj.tap_load(
+                0,
+                true,
+                std::time::Instant::now(),
+                std::time::Duration::from_secs(60),
+                &mut outbox,
+            );
+        }
         m
     }
 
     #[test]
     fn dj_screen_text_stays_in_its_box_and_never_overlaps() {
         for style in [FontStyle::Retro, FontStyle::Smooth] {
-            for case in [DjCase::Empty, DjCase::Loaded, DjCase::Extreme, DjCase::Picker] {
+            for case in [
+                DjCase::Empty,
+                DjCase::Loaded,
+                DjCase::Extreme,
+                DjCase::Picker,
+                DjCase::Scrubbing,
+            ] {
                 let model = dj_model(style, case);
                 let layout = model.layout;
                 let scene = build(&model);
@@ -6191,6 +6241,50 @@ mod tests {
         let st = &model.status.dj.decks[0];
         assert_eq!(crate::dj::pad_label(st, 0, jambox_core::DjButton::Cue), "A HALVE");
         assert_eq!(crate::dj::pad_label(st, 0, jambox_core::DjButton::Loop), "A ROLL 1/16");
+    }
+
+    #[test]
+    fn dj_bpm_shows_dashes_when_analysis_failed_or_is_running() {
+        let bpm_text = |model: &NativeModel, deck: usize| {
+            let rect = model.layout.dj_bpm_rect(deck);
+            build(model)
+                .glyphs
+                .iter()
+                .filter(|g| center_in(g, rect))
+                .count()
+        };
+        let mut model = dj_model(FontStyle::Retro, DjCase::Loaded);
+        assert_eq!(bpm_text(&model, 0), "187.9 BPM".len(), "real analysis result");
+        model.status.dj.decks[0].bpm = 0.0;
+        assert_eq!(bpm_text(&model, 0), "-- BPM".len(), "no pulse found");
+        model.dj.info.decks[1].loading = true;
+        assert_eq!(bpm_text(&model, 1), "-- BPM".len(), "still analysing");
+        let empty = dj_model(FontStyle::Retro, DjCase::Empty);
+        assert_eq!(bpm_text(&empty, 0), 0, "empty deck shows nothing");
+    }
+
+    #[test]
+    fn dj_scrub_draws_a_needle_and_the_target_time() {
+        let mut model = dj_model(FontStyle::Retro, DjCase::Loaded);
+        model.dj.scrub_to(1, 0.5);
+        let scene = build(&model);
+        let wave = model.layout.dj_overview_rect(1);
+        let needle: Vec<&ColorQuad> = scene
+            .color
+            .iter()
+            .filter(|q| q.color == DJ_SCRUB_NEEDLE)
+            .collect();
+        assert_eq!(needle.len(), 1, "one needle, on the scrubbed deck only");
+        let mid = (wave.x + wave.w / 2) as f32;
+        assert!((needle[0].x + needle[0].w / 2.0 - mid).abs() <= 3.0);
+        assert!(needle[0].y >= wave.y as f32 && needle[0].y + needle[0].h <= (wave.y + wave.h) as f32);
+        let time = model.layout.dj_time_rect(1);
+        let seek_glyphs = scene
+            .glyphs
+            .iter()
+            .filter(|g| center_in(g, time) && g.color == DJ_SCRUB_NEEDLE)
+            .count();
+        assert!(seek_glyphs >= "SEEK 7:29".len(), "target time shown while dragging");
     }
 
     fn fm_model(style: FontStyle, extreme: bool, keys: bool) -> NativeModel {

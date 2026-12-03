@@ -31,6 +31,23 @@ pub struct DjUi {
     slider_local: [Option<(f32, Instant)>; 8],
     /// Chip taps not yet reflected in status (rapid taps keep stepping).
     loop_base_local: [Option<(i8, Instant)>; 2],
+    /// Waveform drag in progress: deck and target (0..1 of the track).
+    pub scrub: Option<(u8, f32)>,
+    /// Seek just sent; drawn as the playhead until status catches up.
+    seek_local: [Option<(f32, Instant)>; 2],
+    /// First LOAD tap, waiting to see whether a second one makes it a restart.
+    load_tap: Option<(u8, Instant)>,
+}
+
+/// What a LOAD tap did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoadTap {
+    /// First tap on a loaded deck: the picker opens once the double-tap window passes.
+    Pending,
+    /// Second tap inside the window: back to the start, no picker.
+    Restart,
+    /// Empty deck: nothing to restart, so the picker opens right away.
+    OpenNow,
 }
 
 pub fn deck_letter(deck: usize) -> char {
@@ -196,7 +213,95 @@ impl DjUi {
         next
     }
 
+    /// `loaded`: the deck has a track. `window`: the slider double-tap window.
+    pub fn tap_load(
+        &mut self,
+        deck: u8,
+        loaded: bool,
+        now: Instant,
+        window: Duration,
+        outbox: &mut Outbox,
+    ) -> LoadTap {
+        let deck = deck.min(1);
+        if !loaded {
+            self.load_tap = None;
+            return LoadTap::OpenNow;
+        }
+        match self.load_tap.take() {
+            Some((prev, at)) if prev == deck && now.duration_since(at) <= window => {
+                self.seek(deck, 0.0, outbox);
+                LoadTap::Restart
+            }
+            _ => {
+                self.load_tap = Some((deck, now));
+                LoadTap::Pending
+            }
+        }
+    }
+
+    /// Deck whose single LOAD tap has outlived the double-tap window.
+    pub fn due_load(&mut self, now: Instant, window: Duration) -> Option<u8> {
+        match self.load_tap {
+            Some((deck, at)) if now.duration_since(at) > window => {
+                self.load_tap = None;
+                Some(deck)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn cancel_load_tap(&mut self) {
+        self.load_tap = None;
+    }
+
+    pub fn load_pending(&self, deck: usize) -> bool {
+        matches!(self.load_tap, Some((d, _)) if d as usize == deck)
+    }
+
+    pub fn seek(&mut self, deck: u8, pos: f32, outbox: &mut Outbox) {
+        let deck = deck.min(1);
+        let pos = pos.clamp(0.0, 1.0);
+        self.seek_local[deck as usize] = Some((pos, Instant::now()));
+        outbox.dj_seek(deck, pos);
+    }
+
+    /// Waveform drag: the needle follows the finger; the deck only jumps on
+    /// release, so the audio gets one crossfaded seek instead of a stream.
+    pub fn scrub_to(&mut self, deck: u8, pos: f32) {
+        self.scrub = Some((deck.min(1), pos.clamp(0.0, 1.0)));
+    }
+
+    pub fn finish_scrub(&mut self, outbox: &mut Outbox) {
+        if let Some((deck, pos)) = self.scrub.take() {
+            self.seek(deck, pos, outbox);
+        }
+    }
+
+    /// Drag target while scrubbing this deck.
+    pub fn scrub_target(&self, deck: usize) -> Option<f32> {
+        self.scrub
+            .filter(|(d, _)| *d as usize == deck)
+            .map(|(_, pos)| pos)
+    }
+
+    /// Playhead (0..1) to draw: a fresh seek wins over status for a moment.
+    pub fn shown_position(&self, status: &DjStatusReply, deck: usize) -> f32 {
+        let deck = deck.min(1);
+        match self.seek_local[deck] {
+            Some((pos, at)) if at.elapsed() < SLIDER_HOLD => pos,
+            _ => {
+                let d = &status.decks[deck];
+                if d.duration_sec > 0.0 {
+                    (d.position_sec / d.duration_sec).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                }
+            }
+        }
+    }
+
     pub fn open_picker(&mut self, deck: u8) {
+        self.load_tap = None;
         self.picker = Some(deck.min(1));
         self.picker_scroll = 0;
     }
@@ -244,8 +349,8 @@ mod tests {
     fn screen_pads_mirror_the_mpk() {
         let mut ui = DjUi::default();
         let mut outbox = Outbox::new();
-        ui.pad(4, true, &mut outbox);
-        ui.pad(3, false, &mut outbox);
+        ui.pad(0, true, &mut outbox);
+        ui.pad(7, false, &mut outbox);
         let sent = outbox.take();
         assert!(matches!(
             &sent[0],
@@ -275,12 +380,12 @@ mod tests {
         let want = [
             ("xfade", 0),
             ("level", 0),
-            ("level", 1),
             ("filter", 0),
-            ("filter", 1),
             ("tempo", 0),
-            ("tempo", 1),
             ("master", 0),
+            ("level", 1),
+            ("filter", 1),
+            ("tempo", 1),
         ];
         assert_eq!(names.len(), 8);
         for ((name, deck), (wn, wd)) in names.iter().zip(want) {

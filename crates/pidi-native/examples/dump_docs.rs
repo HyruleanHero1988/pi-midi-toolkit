@@ -440,4 +440,91 @@ fn main() {
         tick_n(&mut model, &mut ob, 2);
         dump(&model, &out, "27-space");
     }
+    {
+        use jambox_protocol::{DjDeckInfo, DjDeckStatusReply, DjInfoReply};
+        let (mut model, mut ob) = fresh();
+        model.set_mode(UiMode::Dj);
+        let titles = ["Night Drive - Synthwave Mix", "Low Tide (Club Edit)"];
+        model.dj.set_info(DjInfoReply {
+            gen: 1,
+            decks: (0..2)
+                .map(|d| DjDeckInfo {
+                    path: format!("/music/{d}.mp3"),
+                    title: titles[d].into(),
+                    bpm: [124.0, 126.0][d],
+                    duration_sec: [372.0, 401.0][d],
+                    overview: (0..480)
+                        .map(|i| {
+                            let beat = ((i * 13 + d * 5) % 16) as f32 / 16.0;
+                            let swell = ((i as f32 / 480.0) * std::f32::consts::PI).sin();
+                            (60.0 + 150.0 * swell * (1.0 - beat * 0.6)) as u8
+                        })
+                        .collect(),
+                    loading: false,
+                    error: String::new(),
+                })
+                .collect(),
+        });
+        model.status.dj.info_gen = 1;
+        model.status.dj.crossfader = 0.35;
+        model.status.dj.master = 0.8;
+        model.status.dj.decks[0] = DjDeckStatusReply {
+            loaded: true,
+            playing: true,
+            position_sec: 141.5,
+            duration_sec: 372.0,
+            cue_sec: 32.0,
+            bpm: 124.0,
+            beat: 290.2,
+            tempo_pct: 1.6,
+            level: 0.85,
+            filter: 0.5,
+            tempo: 0.6,
+            loop_active: true,
+            loop_exp: -1,
+            loop_start_sec: 141.3,
+            loop_end_sec: 141.54,
+            ..Default::default()
+        };
+        model.status.dj.decks[1] = DjDeckStatusReply {
+            loaded: true,
+            playing: true,
+            position_sec: 80.0,
+            duration_sec: 401.0,
+            bpm: 126.0,
+            beat: 167.0,
+            level: 0.85,
+            filter: 0.7,
+            tempo: 0.5,
+            synced: true,
+            loop_exp: 2,
+            ..Default::default()
+        };
+        model.dj.scrub_to(1, 0.62);
+        model.status_line = "B: drag the waveform, release to jump".into();
+        tick_n(&mut model, &mut ob, 2);
+        dump(&model, &out, "28-dj");
+
+        model.dj.finish_scrub(&mut ob);
+        model.library.entries = [
+            "Night Drive - Synthwave Mix.mp3",
+            "Low Tide (Club Edit).mp3",
+            "Basement Tape 04.flac",
+            "Glass Steps.wav",
+            "Sunday Roller.mp3",
+            "Afterglow Dub.ogg",
+        ]
+        .iter()
+        .map(|name| pidi_tracks::BrowseEntry {
+            kind: pidi_tracks::BrowseKind::Track,
+            path: format!("/music/{name}").into(),
+            name: (*name).into(),
+            meta: None,
+        })
+        .collect();
+        model.dj.open_picker(1);
+        model.status_line = "load deck B".into();
+        tick_n(&mut model, &mut ob, 2);
+        dump(&model, &out, "28-dj-picker");
+    }
 }

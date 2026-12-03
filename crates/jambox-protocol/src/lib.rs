@@ -213,6 +213,11 @@ pub enum Request {
         deck: u8,
         exp: i8,
     },
+    /// Move the playhead to `pos` (0..1 of the track); exits any loop.
+    DjSeek {
+        deck: u8,
+        pos: f32,
+    },
     /// Track titles, BPM, and waveform overviews (changes rarely; see `info_gen`).
     DjInfo,
     Status,
@@ -760,6 +765,9 @@ mod tests {
         let decoded: Request =
             serde_json::from_str(r#"{"cmd":"dj_loop_len","deck":0,"exp":-4}"#).unwrap();
         assert!(matches!(decoded, Request::DjLoopLen { deck: 0, exp: -4 }));
+        let decoded: Request =
+            serde_json::from_str(r#"{"cmd":"dj_seek","deck":1,"pos":0.5}"#).unwrap();
+        assert!(matches!(decoded, Request::DjSeek { deck: 1, pos } if pos == 0.5));
     }
 
     #[test]

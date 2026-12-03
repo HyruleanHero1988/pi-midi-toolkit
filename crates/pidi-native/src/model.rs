@@ -2671,6 +2671,9 @@ impl NativeModel {
         self.tick_song_playhead(dt);
         if self.mode == UiMode::Dj {
             self.dj.tick(&self.status.dj, outbox);
+            self.poll_dj_load(Instant::now());
+        } else {
+            self.dj.cancel_load_tap();
         }
         if self.mode == UiMode::Library {
             for line in self.library.tick_usb() {
@@ -4137,6 +4140,17 @@ impl NativeModel {
         false
     }
 
+    /// A single LOAD tap opens the picker only once a second tap can no longer
+    /// turn it into a restart.
+    fn poll_dj_load(&mut self, now: Instant) {
+        if let Some(deck) = self.dj.due_load(now, Self::SLIDER_DOUBLE_TAP) {
+            if self.dj.picker.is_none() {
+                self.open_dj_picker(deck);
+                self.mark_dirty();
+            }
+        }
+    }
+
     fn open_dj_picker(&mut self, deck: u8) {
         self.library.rescan();
         self.dj.open_picker(deck);
@@ -4169,8 +4183,11 @@ impl NativeModel {
 
     fn apply_dj_slider(&mut self, index: usize, px: i32, outbox: &mut Outbox) {
         let track = self.layout.dj_slider(index);
-        let t = (px - track.x) as f32 / track.w.max(1) as f32;
-        self.dj.set_slider(index, t.clamp(0.0, 1.0), outbox);
+        let mut t = ((px - track.x) as f32 / track.w.max(1) as f32).clamp(0.0, 1.0);
+        if jambox_core::DJ_KNOB_PARAMS.get(index) == Some(&jambox_core::DjParam::Crossfader) {
+            t = jambox_core::xfade_from_knob(t);
+        }
+        self.dj.set_slider(index, t, outbox);
         self.mark_dirty();
     }
 
@@ -6227,7 +6244,45 @@ impl NativeModel {
             }
             Hit::DjLoad(deck) => {
                 self.tap_ui(slot, id, gesture, px, py);
-                self.open_dj_picker(deck);
+                let loaded = self.status.dj.decks[(deck as usize).min(1)].loaded;
+                let tap = self.dj.tap_load(
+                    deck,
+                    loaded,
+                    Instant::now(),
+                    Self::SLIDER_DOUBLE_TAP,
+                    outbox,
+                );
+                match tap {
+                    crate::dj::LoadTap::OpenNow => self.open_dj_picker(deck),
+                    crate::dj::LoadTap::Restart => {
+                        self.status_line = format!(
+                            "deck {} back to the start",
+                            crate::dj::deck_letter(deck as usize)
+                        );
+                    }
+                    crate::dj::LoadTap::Pending => {}
+                }
+                self.mark_dirty();
+            }
+            Hit::DjScrub(deck) => {
+                if self.status.dj.decks[(deck as usize).min(1)].loaded {
+                    self.fingers[slot] = Finger {
+                        active: true,
+                        id,
+                        gesture,
+                        x: 0.0,
+                        y: 0.0,
+                        px,
+                        py,
+                        surface: Surface::DjScrub { deck },
+                        gate_on: false,
+                    };
+                    let pos = self.layout.dj_scrub_pos(deck as usize, px);
+                    self.dj.scrub_to(deck, pos);
+                    self.mark_dirty();
+                } else {
+                    self.tap_ui(slot, id, gesture, px, py);
+                }
             }
             Hit::DjLoopChip(deck) => {
                 self.tap_ui(slot, id, gesture, px, py);
@@ -7160,6 +7215,11 @@ impl NativeModel {
             Surface::DjSlider { index } => {
                 self.apply_dj_slider(index, px, outbox);
             }
+            Surface::DjScrub { deck } => {
+                let pos = self.layout.dj_scrub_pos(deck as usize, px);
+                self.dj.scrub_to(deck, pos);
+                self.mark_dirty();
+            }
             Surface::DjPad { .. } => {}
             Surface::KitSlider { index, drum } => {
                 self.apply_kit_slider(index, py, true, drum, outbox);
@@ -7325,6 +7385,10 @@ impl NativeModel {
             }
             Surface::DjPad { index } => {
                 self.dj.pad(index, false, outbox);
+                self.mark_dirty();
+            }
+            Surface::DjScrub { .. } => {
+                self.dj.finish_scrub(outbox);
                 self.mark_dirty();
             }
             Surface::ChordsButton { col, row } => {
@@ -17751,21 +17815,140 @@ mod tests {
         let mut model = NativeModel::new();
         model.set_mode(UiMode::Dj);
         let mut out = Outbox::new();
-        let cell = model.layout.dj_pad_cell(6);
-        model.finger_down(1, cell.x + 10, cell.y + 10, &mut out);
+        let mut tap_cell = |index: usize| {
+            let cell = model.layout.dj_pad_cell(index);
+            model.finger_down(1, cell.x + 10, cell.y + 10, &mut out);
+            model.finger_up(1, &mut out);
+            out.take()
+                .into_iter()
+                .filter_map(|r| match r {
+                    Request::DjPad { deck, button, down } => Some((deck, button, down)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            tap_cell(0),
+            vec![(0, "play".to_string(), true), (0, "play".to_string(), false)],
+            "top-left cell is deck A PLAY (pad 5)"
+        );
+        assert_eq!(
+            tap_cell(6),
+            vec![(1, "sync".to_string(), true), (1, "sync".to_string(), false)],
+            "bottom row is deck B"
+        );
+    }
+
+    #[test]
+    fn dj_xfade_slider_uses_the_middle_half_and_shows_the_effective_position() {
+        let mut model = NativeModel::new();
+        model.set_mode(UiMode::Dj);
+        let mut out = Outbox::new();
+        let track = model.layout.dj_slider(0);
+        let y = track.y + track.h / 2;
+        let at = |frac: f32| track.x + (frac * track.w as f32).round() as i32;
+        model.finger_down(1, at(0.6), y, &mut out);
+        out.take();
+        for (frac, want) in [(0.5, 0.5), (0.24, 0.0), (0.1, 0.0), (0.77, 1.0), (0.99, 1.0)] {
+            model.finger_move(1, at(frac), y, &mut out);
+            let sent: Vec<f32> = out
+                .take()
+                .into_iter()
+                .filter_map(|r| match r {
+                    Request::DjParam { param, value, .. } if param == "xfade" => Some(value),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(sent, vec![want], "finger at {frac}");
+            assert_eq!(
+                model.dj.shown_slider(&model.status.dj, 0),
+                want,
+                "slider draws the effective crossfade"
+            );
+        }
+        model.finger_move(1, at(0.375), y, &mut out);
+        let quarter = model.dj.shown_slider(&model.status.dj, 0);
+        assert!((quarter - 0.25).abs() < 0.04, "{quarter}");
         model.finger_up(1, &mut out);
-        let pads: Vec<_> = out
-            .take()
+    }
+
+    fn dj_seeks(out: &mut Outbox) -> Vec<(u8, f32)> {
+        out.take()
             .into_iter()
             .filter_map(|r| match r {
-                Request::DjPad { deck, button, down } => Some((deck, button, down)),
+                Request::DjSeek { deck, pos } => Some((deck, pos)),
                 _ => None,
             })
-            .collect();
+            .collect()
+    }
+
+    #[test]
+    fn dj_waveform_drag_seeks_once_on_release() {
+        let mut model = NativeModel::new();
+        model.set_mode(UiMode::Dj);
+        model.status.dj.decks[1].loaded = true;
+        model.status.dj.decks[1].duration_sec = 200.0;
+        let mut out = Outbox::new();
+        let wave = model.layout.dj_overview_rect(1);
+        let y = wave.y + wave.h / 2;
+        model.finger_down(1, wave.x + wave.w / 4, y, &mut out);
+        assert_eq!(model.dj.scrub_target(1), Some(0.25));
+        model.finger_move(1, wave.x + wave.w / 2, y - 60, &mut out);
+        model.finger_move(1, wave.x + wave.w * 3 / 4, y + 80, &mut out);
+        assert!(dj_seeks(&mut out).is_empty(), "no seeks while dragging");
+        assert_eq!(model.dj.scrub_target(1), Some(0.75), "x tracks even off the row");
+        model.finger_up(1, &mut out);
+        assert_eq!(dj_seeks(&mut out), vec![(1, 0.75)]);
+        assert_eq!(model.dj.scrub_target(1), None);
         assert_eq!(
-            pads,
-            vec![(0, "sync".to_string(), true), (0, "sync".to_string(), false)]
+            model.dj.shown_position(&model.status.dj, 1),
+            0.75,
+            "playhead holds the target until status catches up"
         );
+
+        // An empty deck's waveform is inert.
+        let wave = model.layout.dj_overview_rect(0);
+        model.finger_down(2, wave.x + 10, wave.y + 10, &mut out);
+        model.finger_up(2, &mut out);
+        assert!(dj_seeks(&mut out).is_empty());
+    }
+
+    #[test]
+    fn dj_double_tap_load_restarts_without_opening_the_picker() {
+        let mut model = NativeModel::new();
+        model.set_mode(UiMode::Dj);
+        model.status.dj.decks[0].loaded = true;
+        let mut out = Outbox::new();
+        let load = model.layout.dj_load_btn(0);
+        let tap = |model: &mut NativeModel, out: &mut Outbox| {
+            model.finger_down(1, load.x + 10, load.y + 10, out);
+            model.finger_up(1, out);
+        };
+        tap(&mut model, &mut out);
+        assert!(model.dj.picker.is_none(), "first tap waits out the window");
+        tap(&mut model, &mut out);
+        assert_eq!(dj_seeks(&mut out), vec![(0, 0.0)]);
+        model.poll_dj_load(Instant::now() + Duration::from_secs(1));
+        assert!(model.dj.picker.is_none(), "a double-tap never leaves the picker open");
+
+        // A lone tap opens the picker once the window passes.
+        tap(&mut model, &mut out);
+        model.poll_dj_load(Instant::now());
+        assert!(model.dj.picker.is_none());
+        model.poll_dj_load(Instant::now() + Duration::from_secs(1));
+        assert_eq!(model.dj.picker, Some(0));
+        assert!(dj_seeks(&mut out).is_empty());
+    }
+
+    #[test]
+    fn dj_load_on_an_empty_deck_opens_the_picker_at_once() {
+        let mut model = NativeModel::new();
+        model.set_mode(UiMode::Dj);
+        let mut out = Outbox::new();
+        let load = model.layout.dj_load_btn(1);
+        model.finger_down(1, load.x + 10, load.y + 10, &mut out);
+        model.finger_up(1, &mut out);
+        assert_eq!(model.dj.picker, Some(1));
     }
 
     #[test]
@@ -17797,7 +17980,7 @@ mod tests {
         let mut model = NativeModel::new();
         model.set_mode(UiMode::Dj);
         let mut out = Outbox::new();
-        let track = model.layout.dj_slider(5);
+        let track = model.layout.dj_slider(3);
         model.finger_down(1, track.x + track.w / 4, track.y + 10, &mut out);
         // Leaving the row vertically keeps the drag.
         model.finger_move(1, track.x + track.w, track.y - 40, &mut out);

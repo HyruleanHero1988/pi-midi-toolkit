@@ -152,6 +152,10 @@ pub enum Request {
         deck: u8,
         exp: i8,
     },
+    DjSeek {
+        deck: u8,
+        pos: f32,
+    },
     DjInfo,
     Status,
     /// Inject MIDI as if it arrived on the hardware input (touch/KAOSS, tests).
@@ -1040,6 +1044,12 @@ pub fn decode(request: Request) -> Result<Decoded, String> {
                 exp: exp.clamp(jambox_core::DJ_LOOP_EXP_MIN, jambox_core::DJ_LOOP_EXP_MAX),
             },
         )),
+        Request::DjSeek { deck, pos } => {
+            Decoded::Command(Command::Dj(jambox_core::DjCommand::Seek {
+                deck: deck.min(jambox_core::DJ_DECKS as u8 - 1),
+                pos: if pos.is_finite() { pos.clamp(0.0, 1.0) } else { 0.0 },
+            }))
+        }
         Request::DjInfo => Decoded::DjInfo,
         Request::Status => Decoded::StatusRequest,
         Request::Scope { wave, sub_hz } => Decoded::Scope { wave, sub_hz },
@@ -1404,6 +1414,15 @@ mod tests {
             serde_json::from_str(r#"{"cmd":"dj_pad","deck":0,"button":"jog","down":true}"#)
                 .unwrap();
         assert!(decode(bad).is_err());
+        let seek: Request =
+            serde_json::from_str(r#"{"cmd":"dj_seek","deck":1,"pos":1.5}"#).unwrap();
+        assert!(matches!(
+            decode(seek),
+            Ok(Decoded::Command(Command::Dj(jambox_core::DjCommand::Seek {
+                deck: 1,
+                pos
+            }))) if pos == 1.0
+        ));
         let load: Request =
             serde_json::from_str(r#"{"cmd":"dj_load","deck":2,"path":"/x.mp3"}"#).unwrap();
         assert!(decode(load).is_err());

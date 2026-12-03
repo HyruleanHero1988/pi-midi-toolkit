@@ -508,7 +508,10 @@ impl MidiMap {
                 }
                 let knob = profile.knob_index(controller)?;
                 let param = *jambox_core::DJ_KNOB_PARAMS.get(knob)?;
-                let value = self.cc_unit(knob, profile.knob_encoding, value);
+                let mut value = self.cc_unit(knob, profile.knob_encoding, value);
+                if param == jambox_core::DjParam::Crossfader {
+                    value = jambox_core::xfade_from_knob(value);
+                }
                 Some(Some(Command::Dj(jambox_core::DjCommand::Param {
                     param,
                     value,
@@ -1448,14 +1451,15 @@ mod tests {
             velocity,
         };
         let expect = [
-            (36, 0, DjButton::Play),
-            (37, 0, DjButton::Cue),
-            (38, 0, DjButton::Sync),
-            (39, 0, DjButton::Loop),
-            (40, 1, DjButton::Play),
-            (41, 1, DjButton::Cue),
-            (42, 1, DjButton::Sync),
-            (43, 1, DjButton::Loop),
+            // Top row (pads 5–8) = deck A, bottom row (pads 1–4) = deck B.
+            (40, 0, DjButton::Play),
+            (41, 0, DjButton::Cue),
+            (42, 0, DjButton::Sync),
+            (43, 0, DjButton::Loop),
+            (36, 1, DjButton::Play),
+            (37, 1, DjButton::Cue),
+            (38, 1, DjButton::Sync),
+            (39, 1, DjButton::Loop),
         ];
         for (note, deck, button) in expect {
             assert_eq!(
@@ -1507,12 +1511,12 @@ mod tests {
         let order = [
             DjParam::Crossfader,
             DjParam::Level(0),
-            DjParam::Level(1),
             DjParam::Filter(0),
-            DjParam::Filter(1),
             DjParam::Tempo(0),
-            DjParam::Tempo(1),
             DjParam::Master,
+            DjParam::Level(1),
+            DjParam::Filter(1),
+            DjParam::Tempo(1),
         ];
         for (knob, want) in order.into_iter().enumerate() {
             let sent = dj_ingest(
@@ -1531,6 +1535,49 @@ mod tests {
                 knob + 1
             );
         }
+    }
+
+    #[test]
+    fn dj_xfade_knob_reaches_each_deck_in_half_the_travel() {
+        use jambox_core::{DjCommand, DjParam};
+        let map = MidiMap::default();
+        map.set_dj();
+        let profile = ControllerProfile::mpk_mini();
+        let send = |cc_value: u8| -> (DjParam, f32) {
+            let sent = dj_ingest(
+                &map,
+                MidiEvent::ControlChange {
+                    channel: 0,
+                    controller: profile.knob_ccs[0],
+                    value: cc_value,
+                },
+                0,
+            );
+            match sent.as_slice() {
+                [Command::Dj(DjCommand::Param { param, value })] => (*param, *value),
+                other => panic!("CC {cc_value}: {other:?}"),
+            }
+        };
+        assert_eq!(send(32), (DjParam::Crossfader, 0.0));
+        assert_eq!(send(10).1, 0.0);
+        assert_eq!(send(64).1, 0.5);
+        assert_eq!(send(96).1, 1.0);
+        assert_eq!(send(120).1, 1.0);
+        let quarter = send(48).1;
+        assert!((quarter - 0.25).abs() < 0.03, "CC 48 → {quarter}");
+        // Other knobs keep their full travel.
+        let level = dj_ingest(
+            &map,
+            MidiEvent::ControlChange {
+                channel: 0,
+                controller: profile.knob_ccs[1],
+                value: 32,
+            },
+            0,
+        );
+        assert!(matches!(level.as_slice(),
+            [Command::Dj(DjCommand::Param { param: DjParam::Level(0), value })]
+                if (*value - 32.0 / 127.0).abs() < 0.01));
     }
 
     #[test]
