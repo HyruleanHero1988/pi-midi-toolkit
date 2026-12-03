@@ -26,7 +26,8 @@ pub struct KaossProgram {
 /// - **Fx** — local synth / insert / punch params (`note: false`, not MIDI-out)
 /// - **Midi** — external CC / channel-pressure gestures (`midi_gesture()`)
 ///
-/// WIDTH / SWEEP are **Fx**: they drive local `synth("width"|"sweep")`, not USB CC.
+/// WIDTH and FX PAN (id `sweep`) are **Fx**: they drive local
+/// `synth("width"|"sweep")`. MIDI PAN (id `pan`) is the USB CC 10 gesture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum KaossProgramCategory {
     Note,
@@ -149,6 +150,19 @@ impl KaossProgram {
     /// PROG toolbar button fill.
     pub fn chrome_color(self) -> u32 {
         self.picker_color()
+    }
+
+    /// Name for surfaces that show no family tag (fav chips, status line).
+    /// A label another category also uses gets its tag: "FX PAN" / "MIDI PAN".
+    pub fn display_label(self) -> String {
+        let shared = KAOSS_PROGRAMS
+            .iter()
+            .any(|p| p.id != self.id && p.label == self.label);
+        if shared {
+            format!("{} {}", self.family_tag(), self.label)
+        } else {
+            self.label.to_string()
+        }
     }
 
     /// True when pad X and/or Y drives the left/right sweep (pan).
@@ -444,11 +458,12 @@ pub const KAOSS_PROGRAMS: &[KaossProgram] = &[
         x_param: None,
         curated: true,
     },
-    // Local stereo pan. Appended after the MIDI gestures so those indices stay put.
-    // X = left/right. Y is the same param so the program is sweep-only; apply uses X.
+    // FX PAN: local stereo pan. Appended after the MIDI gestures so those indices
+    // stay put. X = left/right. Y is the same param so the program is sweep-only;
+    // apply uses X. Shares the "PAN" label with the MIDI CC 10 program above.
     KaossProgram {
         id: "sweep",
-        label: "SWEEP",
+        label: "PAN",
         note: false,
         y_param: "sweep",
         x_param: Some("sweep"),
@@ -604,9 +619,11 @@ pub fn fav_label(slot: usize, favs: &[u16; KAOSS_FAV_SLOTS]) -> String {
         KAOSS_FAV_EMPTY => format!("F{}", slot + 1),
         idx => {
             let prog = program(idx as usize);
-            // Short chrome: F3 SCR… — full label on status.
-            let tag = if prog.label.len() <= 5 {
-                prog.label.to_string()
+            let name = prog.display_label();
+            // Short chrome: F3 SCR… — full label on status. Never clip a
+            // category-qualified name ("FX PAN"): the tag is what disambiguates.
+            let tag = if name.len() <= 5 || name != prog.label {
+                name
             } else {
                 format!("{}…", &prog.label[..4])
             };
@@ -635,7 +652,7 @@ pub const BEND_CENTER_DEADZONE: f32 = jambox_core::BEND_CENTER_DEADZONE;
 /// Bottom rest band for VIB (and similar 0-at-rest Y maps), in pad-Y units.
 pub const ZERO_REST_DEADZONE: f32 = 0.08;
 
-/// Half-width of the SWEEP rest band around the pad midline (center = both).
+/// Half-width of the FX PAN rest band around the pad midline (center = both).
 pub const SWEEP_CENTER_DEADZONE: f32 = 0.08;
 
 /// Collapse a center-zero axis through a dead band, then remap so the
@@ -1096,6 +1113,73 @@ mod tests {
                     .unwrap()
             )
         );
+    }
+
+    #[test]
+    fn fx_pan_and_midi_pan_share_a_label_but_never_a_category() {
+        let by_id = |id: &str| *KAOSS_PROGRAMS.iter().find(|p| p.id == id).unwrap();
+        let fx_pan = by_id("sweep");
+        let midi_pan = by_id("pan");
+        assert_eq!(fx_pan.label, "PAN");
+        assert_eq!(midi_pan.label, "PAN");
+        assert_eq!(fx_pan.category(), KaossProgramCategory::Fx);
+        assert_eq!(midi_pan.category(), KaossProgramCategory::Midi);
+        assert_eq!(fx_pan.display_label(), "FX PAN");
+        assert_eq!(midi_pan.display_label(), "MIDI PAN");
+        assert_eq!(by_id("lead").display_label(), "LEAD");
+        assert_eq!(by_id("width").display_label(), "WIDTH");
+        assert!(
+            !KAOSS_PROGRAMS.iter().any(|p| p.label == "SWEEP"),
+            "SWEEP is shown as FX PAN"
+        );
+
+        let fx_abs = KAOSS_PROGRAMS.iter().position(|p| p.id == "sweep").unwrap();
+        let midi_abs = KAOSS_PROGRAMS.iter().position(|p| p.id == "pan").unwrap();
+        // Each filter lists exactly one of them; the ALL list carries both tags.
+        assert!(program_picker_index(true, KaossProgramFilter::Fx, fx_abs).is_some());
+        assert!(program_picker_index(true, KaossProgramFilter::Fx, midi_abs).is_none());
+        assert!(program_picker_index(true, KaossProgramFilter::Midi, midi_abs).is_some());
+        assert!(program_picker_index(true, KaossProgramFilter::Midi, fx_abs).is_none());
+        assert!(program_picker_index(false, KaossProgramFilter::Fx, fx_abs).is_some());
+        assert!(program_picker_index(false, KaossProgramFilter::Midi, midi_abs).is_some());
+
+        let mut favs = [KAOSS_FAV_EMPTY; KAOSS_FAV_SLOTS];
+        favs[0] = fx_abs as u16;
+        favs[1] = midi_abs as u16;
+        favs[2] = KAOSS_PROGRAMS
+            .iter()
+            .position(|p| p.id == "scream")
+            .unwrap() as u16;
+        assert_eq!(fav_label(0, &favs), "F1 FX PAN");
+        assert_eq!(fav_label(1, &favs), "F2 MIDI PAN");
+        assert_eq!(fav_label(2, &favs), "F3 SCRE…");
+    }
+
+    #[test]
+    fn untagged_program_names_are_unique() {
+        // Within a category the picker shows bare labels, so they must differ.
+        // Across categories the tag-free surfaces use `display_label`.
+        for (i, a) in KAOSS_PROGRAMS.iter().enumerate() {
+            for b in &KAOSS_PROGRAMS[i + 1..] {
+                if a.label == b.label {
+                    assert_ne!(
+                        a.category(),
+                        b.category(),
+                        "{} and {} both show {} in one category",
+                        a.id,
+                        b.id,
+                        a.label
+                    );
+                }
+                assert_ne!(
+                    a.display_label(),
+                    b.display_label(),
+                    "{} and {} read the same without a tag",
+                    a.id,
+                    b.id
+                );
+            }
+        }
     }
 
     /// SPIKE 1 — FX programs that own time/fb/size but not mix need wet engage.

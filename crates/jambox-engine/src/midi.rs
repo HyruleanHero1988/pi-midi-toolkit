@@ -722,41 +722,10 @@ impl MidiMap {
             };
             return drum_express(param, unit, self.last_drum_note());
         }
-        if mode == MODE_FM || mode == MODE_BR {
-            // Operator / width / glide live in the kiosk (like punch amounts) so
-            // hardware knobs move the on-screen FM sliders and session state.
+        if mode == MODE_FM || mode == MODE_BR || mode == MODE_SPACE {
+            // FM / BR / 3D SPACE sliders live in the kiosk (like punch amounts)
+            // so hardware knobs move the on-screen rows and session state.
             return None;
-        }
-        if mode == MODE_SPACE {
-            let packed =
-                |index: usize, unit: f32| jambox_core::pack_space_param(index, unit);
-            return match knob {
-                0 => Some(Command::SetSynth {
-                    param: SynthParam::Level,
-                    value: unit,
-                }),
-                1 => Some(Command::SetSynth {
-                    param: SynthParam::Morph,
-                    value: unit,
-                }),
-                2 => Some(Command::SetSynth {
-                    param: SynthParam::Tone,
-                    value: unit,
-                }),
-                3 => Some(Command::SetSynth {
-                    param: SynthParam::SpaceParam,
-                    value: packed(jambox_core::SPACE_UI_ELEV, unit),
-                }),
-                4 => Some(Command::SetSynth {
-                    param: SynthParam::SpaceParam,
-                    value: packed(jambox_core::SPACE_UI_DIST, unit),
-                }),
-                5 => Some(Command::SetSynth {
-                    param: SynthParam::Attack,
-                    value: unit,
-                }),
-                _ => None,
-            };
         }
         // Bank-1 knobs on the synth page follow the slider row: morph, tone,
         // level, attack, release, drift, flange mix, flange rate. Drum / FM /
