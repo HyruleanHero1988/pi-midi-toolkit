@@ -281,7 +281,7 @@ pub struct JamboxEngine {
     drum_level: f32,
     /// Mic / line gain. Starts at 0 so a hot USB mic cannot feedback until armed.
     input_level: f32,
-    /// 0 = hard left, 0.5 = center, 1 = hard right. Kaoss SWEEP / pan.
+    /// 0 = hard left, 0.5 = center, 1 = hard right. Kaoss FX PAN (output balance).
     sweep: f32,
     /// 0 = dual-mono keys, 1 = wavetable A/B split plus keyboard pan.
     stereo_width: f32,
@@ -705,10 +705,10 @@ impl JamboxEngine {
             }
         }
         let space_on = self.space_enabled;
-        let space_pos = self.space.position();
+        let space_params = self.space.params();
         self.space = SpaceSpatializer::new(sr);
+        self.space.set_params(space_params);
         self.space.set_enabled(space_on);
-        self.space.set_position(space_pos);
         self.dj.set_sample_rate(sr);
         self.voices.silence();
         self.fm.silence();
@@ -1268,7 +1268,7 @@ impl JamboxEngine {
             key_bus[i] += seq_key_bus[i];
             key_bus_r[i] += seq_key_bus_r[i];
         }
-        if self.space_enabled {
+        if self.space.active() {
             self.space
                 .process_stereo(&mut key_bus[..n], &mut key_bus_r[..n]);
         }
@@ -2123,25 +2123,9 @@ impl JamboxEngine {
                     self.space.set_enabled(enable);
                 }
             }
-            SynthParam::SpacePadX => {
-                let mut pos = self.space.position();
-                pos.pad_x = unit;
-                self.space.set_position(pos);
-            }
-            SynthParam::SpacePadY => {
-                let mut pos = self.space.position();
-                pos.pad_y = unit;
-                self.space.set_position(pos);
-            }
             SynthParam::SpaceParam => {
                 let (index, unit) = crate::space::unpack_space_param(value);
-                let mut pos = self.space.position();
-                match index {
-                    crate::space::SPACE_UI_ELEV => pos.elev = unit,
-                    crate::space::SPACE_UI_DIST => pos.distance = unit,
-                    _ => {}
-                }
-                self.space.set_position(pos);
+                self.space.set_param(index, unit);
             }
             SynthParam::BrPreset => {
                 self.br.set_preset(
@@ -5377,5 +5361,78 @@ mod tests {
         );
         assert_eq!(e.status().active_drums, 0);
         assert!(peak(&out) > 0.0, "ch1 pad-number note should still sound");
+    }
+
+    fn set_synth(param: SynthParam, value: f32) -> ScheduledCommand {
+        ScheduledCommand::now(Command::SetSynth { param, value })
+    }
+
+    #[test]
+    fn space_params_unpack_to_the_right_control() {
+        use crate::space::{pack_space_param, SPACE_PARAM_COUNT};
+        let mut e = engine();
+        for index in 0..SPACE_PARAM_COUNT {
+            for unit in [0.0f32, 0.3, 0.49, 0.51, 0.7, 1.0] {
+                apply_now(
+                    &mut e,
+                    Command::SetSynth {
+                        param: SynthParam::SpaceParam,
+                        value: pack_space_param(index, unit),
+                    },
+                );
+                let got = e.space.params().get(index);
+                assert!(
+                    (got - unit).abs() < 1e-3,
+                    "space param {index}: sent {unit}, engine has {got}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn space_places_keys_on_the_side_it_names() {
+        use crate::space::{pack_space_param, SPACE_UI_AZIM, SPACE_UI_ROOM};
+        for (azim, right_louder) in [(0.75f32, true), (0.25, false)] {
+            let mut e = engine();
+            let mut out = vec![0.0f32; 512];
+            let mut midi = MidiOutSink::new();
+            e.render(
+                &mut out,
+                &[
+                    set_synth(SynthParam::SpaceEnable, 1.0),
+                    set_synth(
+                        SynthParam::SpaceParam,
+                        pack_space_param(SPACE_UI_AZIM, azim),
+                    ),
+                    set_synth(SynthParam::SpaceParam, pack_space_param(SPACE_UI_ROOM, 0.0)),
+                    ScheduledCommand::now(Command::NoteOn {
+                        channel: 0,
+                        note: 60,
+                        velocity: 120,
+                    }),
+                ],
+                &mut midi,
+            );
+            let (mut el, mut er) = (0.0f32, 0.0f32);
+            for _ in 0..16 {
+                e.render(&mut out, &[], &mut midi);
+                let (l, r) = e.last_stereo();
+                el += l.iter().map(|v| v * v).sum::<f32>();
+                er += r.iter().map(|v| v * v).sum::<f32>();
+            }
+            let ild_db = 10.0 * (er.max(1e-12) / el.max(1e-12)).log10();
+            assert!(el + er > 1e-3, "keys must speak in 3D SPACE");
+            if right_louder {
+                assert!(
+                    ild_db > 6.0,
+                    "azim {azim}: right should be louder, ILD {ild_db:.1} dB"
+                );
+            } else {
+                assert!(
+                    ild_db < -6.0,
+                    "azim {azim}: left should be louder, ILD {ild_db:.1} dB"
+                );
+            }
+        }
     }
 }

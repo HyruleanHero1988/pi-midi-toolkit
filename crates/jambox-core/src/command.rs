@@ -120,11 +120,9 @@ pub enum SynthParam {
     BrEnable,
     /// 0 = normal keys panning, 1 = binaural SPACE mode on the keys bus.
     SpaceEnable,
-    /// Pad X 0..1 for spatial azimuth (center 0.5).
-    SpacePadX,
-    /// Pad Y 0..1 for front/back (1 = front).
-    SpacePadY,
-    /// Packed SPACE slider: index in the integer part, 0..1 ×0.01 in the fraction.
+    /// Packed SPACE param (azimuth, elevation, distance, range, room, spread,
+    /// doppler): index in the integer part, 0..1 unit ×0.01 in the fraction.
+    /// See `space::pack_space_param`.
     SpaceParam,
     /// Preset index as a raw number. See `br::BR_PRESETS`.
     BrPreset,

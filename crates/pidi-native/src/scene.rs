@@ -1214,9 +1214,15 @@ fn draw_kaoss(scene: &mut Scene, model: &NativeModel) {
         let oct_wide =
             kaoss_ui::ROOT_OCTAVE_MIDI.len() + (model.kaoss_octaves as usize).saturating_sub(1);
         let midi_dim = !model.kaoss_out.includes_usb();
+        let view = grid.viewport;
+        // The clip trims tile fills, but it keeps any glyph that is partly inside,
+        // so a half-scrolled row only gets text that fits wholly in the grid.
+        // Otherwise cut names land on the filter chips or the fav strip.
+        let text_fits = |top: i32, h: i32| top >= view.y && top + h <= view.y + view.h;
+        scene.set_clip(view);
         for index in grid.visible_range(model.kaoss_picker_scroll) {
             let cell = grid.cell_rect(index, model.kaoss_picker_scroll);
-            if cell.y + cell.h < grid.viewport.y || cell.y > grid.viewport.y + grid.viewport.h {
+            if cell.y + cell.h < view.y || cell.y > view.y + view.h {
                 continue;
             }
             let on = if matches!(kind, kaoss_ui::KaossPicker::Octave) {
@@ -1243,17 +1249,27 @@ fn draw_kaoss(scene: &mut Scene, model: &NativeModel) {
             };
             scene.button(cell, fill);
             let label = kaoss_ui::picker_label(kind, index, model.kaoss_show_all, filter);
-            scene.text_centered(cell, &label, 0xffffff, 2);
+            let label_h = scene.measure_text(&label, 2).1;
+            if text_fits(cell.y + (cell.h - label_h).max(0) / 2, label_h) {
+                scene.text_centered(cell, &label, 0xffffff, 2);
+            }
             if matches!(kind, kaoss_ui::KaossPicker::Program) {
                 let prog = kaoss_ui::program_at(model.kaoss_show_all, filter, index);
-                scene.text(
-                    cell.x + 4,
-                    cell.y + 4,
-                    prog.family_tag(),
-                    if on { 0xfbf1c7 } else { 0xebdbb2 },
-                );
+                let tag = prog.family_tag();
+                let tag_h = scene
+                    .measure_text(tag, scene.font_style.default_text_scale())
+                    .1;
+                if text_fits(cell.y + 4, tag_h) {
+                    scene.text(
+                        cell.x + 4,
+                        cell.y + 4,
+                        tag,
+                        if on { 0xfbf1c7 } else { 0xebdbb2 },
+                    );
+                }
             }
         }
+        scene.clear_clip();
     } else {
         let prog = kaoss_ui::program(model.kaoss_program);
         scene.fill_rect(layout.kaoss, 0x08040a);
@@ -1374,22 +1390,32 @@ fn draw_kaoss(scene: &mut Scene, model: &NativeModel) {
             let label = if fav == kaoss_ui::KAOSS_FAV_EMPTY {
                 format!("F{}", i + 1)
             } else {
-                kaoss_ui::program(fav as usize).label.to_string()
+                kaoss_ui::program(fav as usize).display_label()
             };
             scene.text_centered(cell, &label, 0xffffff, 1);
         }
     }
 
     if layout.kaoss_prog.w > 0 {
-        scene.button(layout.kaoss_prog, prog.chrome_color());
-        scene.text_centered(layout.kaoss_prog, prog.label, 0xffffff, 2);
-        // Tiny family chip so LEAD vs ECHO is obvious without opening PROG.
-        scene.text(
-            layout.kaoss_prog.x + 4,
-            layout.kaoss_prog.y + 2,
-            prog.family_tag(),
-            0xfbf1c7,
-        );
+        let button = layout.kaoss_prog;
+        let tag = prog.family_tag();
+        scene.button(button, prog.chrome_color());
+        // Tiny family chip so LEAD vs ECHO (and FX PAN vs MIDI PAN) is obvious
+        // without opening PROG. The name is centered in the band under the chip
+        // so a long name or a wide tag ("MIDI") never runs into it.
+        scene.text(button.x + 4, button.y + 2, tag, 0xfbf1c7);
+        let tag_h = scene
+            .measure_text(tag, scene.font_style.default_text_scale())
+            .1;
+        // +2 gap: smooth glyph quads reach a pixel past the measured line height.
+        let tag_bottom = 2 + tag_h + 2;
+        let name_band = Rect {
+            x: button.x,
+            y: button.y + tag_bottom,
+            w: button.w,
+            h: button.h - tag_bottom,
+        };
+        scene.text_centered(name_band, prog.label, 0xffffff, 2);
         scene.button(layout.kaoss_scale, 0x458588);
         scene.text_centered(layout.kaoss_scale, scale.label, 0xffffff, 2);
         scene.button(layout.kaoss_key, 0x3c3836);
@@ -2612,6 +2638,56 @@ fn draw_row_slider(
     fill_color: u32,
     bipolar_mid: Option<f32>,
 ) {
+    fill_row_slider(scene, row, value, fill_color, bipolar_mid);
+    scene.text_centered(row, label, 0xe8e8f0, 2);
+}
+
+/// Row slider with the name on the left and a live readout on the right.
+fn draw_value_row_slider(
+    scene: &mut Scene,
+    row: Rect,
+    label: &str,
+    readout: &str,
+    value: f32,
+    fill_color: u32,
+    bipolar_mid: Option<f32>,
+) {
+    fill_row_slider(scene, row, value, fill_color, bipolar_mid);
+    let pad = 10;
+    let mut scale = 2;
+    let fits = |scene: &Scene, scale: i32| {
+        let (lw, lh) = scene.measure_text(label, scale);
+        let (vw, vh) = scene.measure_text(readout, scale);
+        lw + vw + 3 * pad <= row.w && lh.max(vh) <= row.h - 4
+    };
+    while scale > 1 && !fits(scene, scale) {
+        scale -= 1;
+    }
+    let (_, lh) = scene.measure_text(label, scale);
+    scene.text_scaled(
+        row.x + pad,
+        row.y + (row.h - lh) / 2,
+        label,
+        0xe8e8f0,
+        scale,
+    );
+    let (vw, vh) = scene.measure_text(readout, scale);
+    scene.text_scaled(
+        row.x + row.w - pad - vw,
+        row.y + (row.h - vh) / 2,
+        readout,
+        0xfbf1c7,
+        scale,
+    );
+}
+
+fn fill_row_slider(
+    scene: &mut Scene,
+    row: Rect,
+    value: f32,
+    fill_color: u32,
+    bipolar_mid: Option<f32>,
+) {
     scene.fill_rect(row, 0x20202c);
     let inset = 2i32.max((row.h / 10).min(4));
     let inner = Rect {
@@ -2622,6 +2698,15 @@ fn draw_row_slider(
     };
     if let Some(mid) = bipolar_mid {
         let centre = inner.x + (inner.w as f32 * mid.clamp(0.0, 1.0)) as i32;
+        scene.fill_rect(
+            Rect {
+                x: centre - 1,
+                y: inner.y,
+                w: 2,
+                h: inner.h,
+            },
+            0x707080,
+        );
         let travel = ((value - mid).abs() * inner.w as f32) as i32;
         let fill = if value >= mid {
             Rect {
@@ -2651,7 +2736,6 @@ fn draw_row_slider(
             fill_color,
         );
     }
-    scene.text_centered(row, label, 0xe8e8f0, 2);
 }
 
 /// Full-column vertical slider (FM / ENV / kit).
@@ -3028,82 +3112,139 @@ fn draw_fm_name(scene: &mut Scene, model: &NativeModel) {
 }
 
 fn draw_space(scene: &mut Scene, model: &NativeModel) {
+    use jambox_core::{
+        SPACE_SLIDER_LABELS, SPACE_UI_AZIM, SPACE_UI_DIST, SPACE_UI_DOPPLER, SPACE_UI_ELEV,
+        SPACE_UI_LEVEL, SPACE_UI_RANGE, SPACE_UI_ROOM, SPACE_UI_SPREAD,
+    };
     let layout = model.layout;
     scene.fill_rect(layout.synth_oct_down, 0x504945);
     scene.text_centered(layout.synth_oct_down, "OCT-", 0xffffff, 2);
     scene.fill_rect(layout.synth_oct_up, 0x504945);
     scene.text_centered(layout.synth_oct_up, "OCT+", 0xffffff, 2);
 
-    let pad = layout.space_pad_rect();
-    scene.fill_rect(pad, 0x1a1a22);
-    scene.text(pad.x + 8, pad.y + 6, "SOURCE XY", 0xa89984);
-
-    let grid_step_x = pad.w / 8;
-    let grid_step_y = pad.h / 8;
-    for i in 1..8 {
-        let x = pad.x + i * grid_step_x;
-        scene.fill_rect(
-            Rect {
-                x,
-                y: pad.y,
-                w: 1,
-                h: pad.h,
-            },
-            0x2a2a32,
-        );
-        let y = pad.y + i * grid_step_y;
-        scene.fill_rect(
-            Rect {
-                x: pad.x,
-                y,
-                w: pad.w,
-                h: 1,
-            },
-            0x2a2a32,
-        );
-    }
-    scene.fill_rect(
-        Rect {
-            x: pad.x + pad.w / 2 - 1,
-            y: pad.y,
-            w: 2,
-            h: pad.h,
-        },
-        0x458588,
-    );
-    scene.fill_rect(
-        Rect {
-            x: pad.x,
-            y: pad.y + pad.h / 2 - 1,
-            w: pad.w,
-            h: 2,
-        },
-        0x458588,
-    );
-    let dot_x = pad.x + (model.space_pad_x.clamp(0.0, 1.0) * (pad.w - 20) as f32) as i32 + 10;
-    let dot_y = pad.y + ((1.0 - model.space_pad_y.clamp(0.0, 1.0)) * (pad.h - 20) as f32) as i32 + 10;
-    scene.fill_rect(
-        Rect {
-            x: dot_x - 8,
-            y: dot_y - 8,
-            w: 16,
-            h: 16,
-        },
-        0xfe8019,
-    );
+    draw_space_pad(scene, model);
 
     for index in 0..Layout::SPACE_SLIDER_COUNT {
-        let row = layout.space_slider(index);
-        let value = model.space_slider_value(index);
-        let label = jambox_core::SPACE_SLIDER_LABELS[index];
-        let color = match index {
-            0 => 0x689d6a,
-            3 | 4 => 0x458588,
-            _ => 0xb16286,
+        let (color, mid) = match index {
+            SPACE_UI_AZIM | SPACE_UI_ELEV => (0x458588, Some(0.5)),
+            SPACE_UI_DIST | SPACE_UI_RANGE => (0xb57614, None),
+            SPACE_UI_ROOM | SPACE_UI_SPREAD | SPACE_UI_DOPPLER => (0x8f3f71, None),
+            SPACE_UI_LEVEL => (0x689d6a, None),
+            _ => (0x504945, None),
         };
-        draw_row_slider(scene, row, label, value, color, None);
+        draw_value_row_slider(
+            scene,
+            layout.space_slider(index),
+            SPACE_SLIDER_LABELS[index],
+            &model.space_slider_text(index),
+            model.space_slider_value(index),
+            color,
+            mid,
+        );
     }
     draw_on_screen_keyboard(scene, &layout, model);
+}
+
+/// Top-down view: the listener's head in the middle (nose up = front), range
+/// rings out to the RANGE edge, and the source dot (bigger = higher).
+fn draw_space_pad(scene: &mut Scene, model: &NativeModel) {
+    let layout = model.layout;
+    let pad = layout.space_pad_rect();
+    let (cx, cy, radius) = layout.space_pad_circle();
+    let (fx, fy, fr) = (cx as f32, cy as f32, radius as f32);
+    let bg = 0x1a1a22;
+    let disc = 0x22222e;
+    scene.fill_rect(pad, bg);
+    scene.stroke_disc(fx, fy, fr, 2.0, 0x665c54, disc);
+    let head_r = fr * jambox_core::SPACE_PAD_HEAD_RADIUS;
+    // Outermost first: each ring repaints its inside with the disc colour.
+    for ring in [0.75f32, 0.5, 0.25] {
+        let r = head_r + (fr - head_r) * ring;
+        scene.stroke_disc(fx, fy, r, 1.0, 0x3c3836, disc);
+    }
+    scene.fill_rect(
+        Rect {
+            x: cx - radius + 2,
+            y: cy,
+            w: 2 * radius - 4,
+            h: 1,
+        },
+        0x3c3836,
+    );
+    scene.fill_rect(
+        Rect {
+            x: cx,
+            y: cy - radius + 2,
+            w: 1,
+            h: 2 * radius - 4,
+        },
+        0x3c3836,
+    );
+
+    let caption = Layout::SPACE_CAPTION_H;
+    scene.text_centered(
+        Rect {
+            x: pad.x,
+            y: cy - radius - caption,
+            w: pad.w,
+            h: caption,
+        },
+        "FRONT",
+        0xa89984,
+        2,
+    );
+    scene.text_centered(
+        Rect {
+            x: pad.x,
+            y: cy + radius,
+            w: pad.w,
+            h: caption,
+        },
+        "BACK",
+        0xa89984,
+        2,
+    );
+    let side_w = 22;
+    for (x, label) in [(cx - radius + 6, "L"), (cx + radius - 6 - side_w, "R")] {
+        scene.text_centered(
+            Rect {
+                x,
+                y: cy - 12,
+                w: side_w,
+                h: 24,
+            },
+            label,
+            0x7c6f64,
+            2,
+        );
+    }
+
+    let space = model.space;
+    let to_screen = |azim: f32, dist: f32| {
+        let (x, y) = jambox_core::space_polar_to_pad(azim, dist);
+        (fx + x * fr, fy - y * fr)
+    };
+    let (sx, sy) = to_screen(space.azim, space.dist);
+    scene.stroke(&[(fx, fy), (sx, sy)], 0x504945, 2.0);
+
+    scene.fill_disc(fx - head_r, fy, 4.0, 0x7c6f64);
+    scene.fill_disc(fx + head_r, fy, 4.0, 0x7c6f64);
+    scene.fill_disc(fx, fy - head_r, 4.0, 0x7c6f64);
+    scene.fill_disc(fx, fy, head_r, 0x665c54);
+
+    if space.spread > 0.01 {
+        let half = space.width_deg() / 2.0 / 360.0;
+        for side in [-1.0f32, 1.0] {
+            let azim = (space.azim + side * half).rem_euclid(1.0);
+            let (x, y) = to_screen(azim, space.dist);
+            scene.fill_disc(x, y, 6.0, 0x7c4a20);
+        }
+    }
+    let lift = (space.elevation_deg() / 90.0).clamp(-1.0, 1.0);
+    let dot_r = 10.0 * (1.0 + 0.6 * lift);
+    let dot = if lift < -0.05 { 0xaf3a03 } else { 0xfe8019 };
+    scene.fill_disc(sx, sy, dot_r + 2.0, 0x1d2021);
+    scene.fill_disc(sx, sy, dot_r, dot);
 }
 
 fn draw_br(scene: &mut Scene, model: &NativeModel) {
@@ -3137,12 +3278,43 @@ fn draw_br(scene: &mut Scene, model: &NativeModel) {
         }
         let row = layout.br_slider(index);
         let value = model.br_slider_value(index);
-        let color = match page {
+        let needs_unison = jambox_core::br_slider_needs_unison(page, index)
+            && !jambox_core::br_unison_gate_open(model.br_params[2]);
+        let label = if needs_unison {
+            match index {
+                0 => "DETUNE↑U",
+                3 => "SPRD↑U",
+                _ => label,
+            }
+        } else {
+            label
+        };
+        let mut color = match page {
             0 => 0x458588,
             1 => 0xd79921,
             _ => 0x9d0006,
         };
-        draw_row_slider(scene, row, label, value, color, None);
+        if needs_unison {
+            color = 0x4a5870;
+        }
+        let bipolar = if page == 1 && index == 7 {
+            Some(jambox_core::BR_PITCH_CENTER_UNIT)
+        } else {
+            None
+        };
+        if page == 1 && index == 7 {
+            draw_value_row_slider(
+                scene,
+                row,
+                label,
+                &jambox_core::br_pitch_display(value),
+                value,
+                color,
+                bipolar,
+            );
+        } else {
+            draw_row_slider(scene, row, label, value, color, bipolar);
+        }
     }
     draw_on_screen_keyboard(scene, &layout, model);
 }
@@ -7039,5 +7211,165 @@ mod tests {
             .any(|q| q.color == 0x8ec07c && q.w <= 3.0 && q.h > 200.0);
         assert!(playhead, "horizontal roll should keep a tall playhead");
         assert!(scene.color.len() > 8);
+    }
+
+    fn glyphs_overlap(a: &GlyphQuad, b: &GlyphQuad) -> bool {
+        let (ax0, ay0, ax1, ay1) = glyph_box(a);
+        let (bx0, by0, bx1, by1) = glyph_box(b);
+        // Ignores 1px antialias touching, same as the FM screen check.
+        ax1.min(bx1) - ax0.max(bx0) > 1.5 && ay1.min(by1) - ay0.max(by0) > 1.5
+    }
+
+    fn program_index(id: &str) -> usize {
+        kaoss_ui::KAOSS_PROGRAMS
+            .iter()
+            .position(|p| p.id == id)
+            .unwrap()
+    }
+
+    #[test]
+    fn kaoss_prog_picker_text_fits_and_never_overlaps() {
+        let kind = kaoss_ui::KaossPicker::Program;
+        for style in [FontStyle::Retro, FontStyle::Smooth] {
+            for show_all in [false, true] {
+                for filter in kaoss_ui::KaossProgramFilter::ALL {
+                    let mut model = NativeModel::new();
+                    let mut out = Outbox::new();
+                    model.font_style = style;
+                    model.set_mode(UiMode::Kaoss);
+                    let prog = model.layout.kaoss_prog;
+                    model.finger_down(1, prog.x + prog.w / 2, prog.y + prog.h / 2, &mut out);
+                    model.finger_up(1, &mut out);
+                    assert_eq!(model.kaoss_picker, Some(kind));
+                    model.kaoss_show_all = show_all;
+                    model.kaoss_prog_filter = filter;
+                    model.kaoss_prog_favs[0] = program_index("sweep") as u16;
+                    model.kaoss_prog_favs[1] = program_index("pan") as u16;
+                    model.kaoss_prog_favs[2] = kaoss_ui::KAOSS_FAV_EMPTY;
+                    let layout = model.layout;
+                    let n = kaoss_ui::picker_count(kind, show_all, filter);
+                    let grid = layout.kaoss_picker_grid(kind, n, show_all);
+                    let mut seen = vec![false; n];
+                    let mut scroll = 0;
+                    loop {
+                        model.kaoss_picker_scroll = scroll;
+                        let scene = build(&model);
+                        let tag = format!("{style:?} all={show_all} {filter:?} scroll={scroll}");
+
+                        let mut rects = Vec::new();
+                        for (index, shown) in seen.iter_mut().enumerate() {
+                            let cell = grid.cell_rect(index, scroll);
+                            let view = grid.viewport;
+                            if cell.y < view.y || cell.y + cell.h > view.y + view.h {
+                                continue;
+                            }
+                            *shown = true;
+                            let prog = kaoss_ui::program_at(show_all, filter, index);
+                            assert!(
+                                scene.measure_text(prog.label, 2).0 <= cell.w - 4,
+                                "{tag}: tile {} is clipped",
+                                prog.label
+                            );
+                            rects.push((cell, format!("{} tile", prog.display_label())));
+                        }
+                        for slot in 0..kaoss_ui::KAOSS_FAV_SLOTS {
+                            let cell = layout.kaoss_fav_cell(slot);
+                            let fav = model.kaoss_prog_favs[slot];
+                            if fav != kaoss_ui::KAOSS_FAV_EMPTY {
+                                let name = kaoss_ui::program(fav as usize).display_label();
+                                assert!(
+                                    scene.measure_text(&name, 1).0 <= cell.w - 4,
+                                    "{tag}: fav {name} is clipped"
+                                );
+                            }
+                            rects.push((cell, format!("fav F{}", slot + 1)));
+                        }
+                        for (i, _) in kaoss_ui::KaossProgramFilter::ALL.iter().enumerate() {
+                            rects.push((layout.kaoss_prog_filter_chip(i), format!("chip {i}")));
+                        }
+                        rects.push((layout.kaoss_prog, "PROG".into()));
+
+                        let mut owned_all: Vec<&GlyphQuad> = Vec::new();
+                        for (rect, what) in &rects {
+                            let owned: Vec<&GlyphQuad> = scene
+                                .glyphs
+                                .iter()
+                                .filter(|g| center_in(g, *rect))
+                                .collect();
+                            assert!(!owned.is_empty(), "{tag}: {what} has no text");
+                            for g in &owned {
+                                assert!(
+                                    inside(g, *rect),
+                                    "{tag}: {what} text spills out of {rect:?}: {:?}",
+                                    glyph_box(g)
+                                );
+                            }
+                            owned_all.extend(owned);
+                        }
+                        for (i, a) in owned_all.iter().enumerate() {
+                            for b in &owned_all[i + 1..] {
+                                assert!(
+                                    !glyphs_overlap(a, b),
+                                    "{tag}: glyphs overlap at {:?} / {:?}",
+                                    glyph_box(a),
+                                    glyph_box(b)
+                                );
+                            }
+                        }
+
+                        if scroll >= grid.max_scroll() {
+                            break;
+                        }
+                        scroll = (scroll + grid.cell_h).min(grid.max_scroll());
+                    }
+                    assert!(
+                        seen.iter().all(|&s| s),
+                        "{style:?} all={show_all} {filter:?}: a tile was never fully on screen"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn kaoss_prog_button_name_sits_below_its_family_tag() {
+        for style in [FontStyle::Retro, FontStyle::Smooth] {
+            for (index, prog) in kaoss_ui::KAOSS_PROGRAMS.iter().enumerate() {
+                let mut model = NativeModel::new();
+                model.font_style = style;
+                model.set_mode(UiMode::Kaoss);
+                model.kaoss_program = index;
+                let button = model.layout.kaoss_prog;
+                let scene = build(&model);
+                let what = format!("{style:?} {}", prog.display_label());
+
+                assert!(
+                    scene.measure_text(prog.label, 2).0 <= button.w - 4,
+                    "{what}: name is shrunk or clipped on PROG"
+                );
+                let tag_h = scene
+                    .measure_text(prog.family_tag(), scene.font_style.default_text_scale())
+                    .1;
+                let split = (button.y + 2 + tag_h) as f32;
+                let owned: Vec<&GlyphQuad> = scene
+                    .glyphs
+                    .iter()
+                    .filter(|g| center_in(g, button))
+                    .collect();
+                let (tag, name): (Vec<&GlyphQuad>, Vec<&GlyphQuad>) =
+                    owned.iter().partition(|g| g.y + g.h * 0.5 < split);
+                assert!(!tag.is_empty(), "{what}: PROG lost its family tag");
+                assert!(!name.is_empty(), "{what}: PROG lost its name");
+                for g in &owned {
+                    assert!(inside(g, button), "{what}: text spills out of PROG");
+                }
+                let tag_bottom = tag.iter().map(|g| g.y + g.h).fold(f32::MIN, f32::max);
+                let name_top = name.iter().map(|g| g.y).fold(f32::MAX, f32::min);
+                assert!(
+                    tag_bottom <= name_top,
+                    "{what}: tag (bottom {tag_bottom}) touches the name (top {name_top})"
+                );
+            }
+        }
     }
 }

@@ -2757,19 +2757,50 @@ impl Layout {
         r
     }
 
-    pub fn space_pad_rect(&self) -> Rect {
-        self.synth_scope_rect()
+    /// Bottom of the 3D SPACE rows and pad: above the keys, or the full page
+    /// when the on-screen keys are hidden.
+    fn space_bottom(&self) -> i32 {
+        if self.show_on_screen_keys {
+            self.synth_keys.y - 6
+        } else {
+            self.synth_play_bottom() - 4
+        }
     }
+
+    /// Top-down placement pad, under the OCT buttons.
+    pub fn space_pad_rect(&self) -> Rect {
+        let top = self.synth_oct_down.y + self.synth_oct_down.h + 4;
+        let x = self.synth_scope.x;
+        Rect {
+            x,
+            y: top,
+            w: SCREEN_W - 12 - x,
+            h: (self.space_bottom() - top).max(120),
+        }
+    }
+
+    /// Centre and radius (px) of the pad circle; the rim is the RANGE edge.
+    /// Leaves a band above and below for the FRONT / BACK captions.
+    pub fn space_pad_circle(&self) -> (i32, i32, i32) {
+        let pad = self.space_pad_rect();
+        let radius = (pad.w.min(pad.h - 2 * Self::SPACE_CAPTION_H) / 2 - 2).max(24);
+        (pad.x + pad.w / 2, pad.y + pad.h / 2, radius)
+    }
+
+    pub const SPACE_CAPTION_H: i32 = 18;
+    const SPACE_ROW_GAP: i32 = 3;
 
     fn space_slider_cell(&self, index: usize) -> Rect {
         let index = (index % Self::SPACE_SLIDER_COUNT) as i32;
         let rows = Self::SPACE_SLIDER_COUNT as i32;
-        let h = self.synth_play_h() / rows;
+        let top = self.content.y + 8;
+        let pitch = (self.space_bottom() - top + Self::SPACE_ROW_GAP) / rows;
+        let x = 16;
         Rect {
-            x: self.synth_sliders.x,
-            y: self.synth_sliders.y + index * h,
-            w: self.synth_sliders.w,
-            h,
+            x,
+            y: top + index * pitch,
+            w: self.synth_scope.x - 12 - x,
+            h: pitch - Self::SPACE_ROW_GAP,
         }
     }
 

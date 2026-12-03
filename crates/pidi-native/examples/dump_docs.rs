@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use pidi_native::chords::{self, Overlay as ChordsOverlay};
 use pidi_native::client::Outbox;
-use pidi_native::kaoss_ui::KaossPicker;
+use pidi_native::kaoss_ui::{self, KaossPicker, KaossProgramFilter};
 use pidi_native::kaoss_viz::KaossVizStyle;
 use pidi_native::layout::Rect;
 use pidi_native::mode::UiMode;
@@ -325,10 +325,27 @@ fn main() {
         dump(&model, &out, "19-synth-vib");
     }
     {
+        // ALL filter scrolled to the MIDI row so both PANs show with their tags;
+        // F5/F6 hold them so the favorites strip shows FX PAN / MIDI PAN.
         let (mut model, mut ob) = fresh();
         model.set_mode(UiMode::Kaoss);
-        model.kaoss_picker = Some(KaossPicker::Program);
+        let index = |id: &str| {
+            kaoss_ui::KAOSS_PROGRAMS
+                .iter()
+                .position(|p| p.id == id)
+                .expect(id)
+        };
+        model.kaoss_program = index("sweep");
+        model.kaoss_prog_favs[4] = index("sweep") as u16;
+        model.kaoss_prog_favs[5] = index("pan") as u16;
+        let prog = model.layout.kaoss_prog;
+        tap(&mut model, 1, prog, &mut ob);
         model.kaoss_show_all = true;
+        model.kaoss_prog_filter = KaossProgramFilter::All;
+        let midi_row = kaoss_ui::program_picker_index(true, KaossProgramFilter::All, index("expr"))
+            .expect("expr")
+            / 3;
+        model.kaoss_picker_scroll = midi_row as i32 * 52;
         tick_n(&mut model, &mut ob, 2);
         dump(&model, &out, "20-kaoss-programs");
     }
@@ -407,5 +424,20 @@ fn main() {
         model.seq_level = 1.2;
         tick_n(&mut model, &mut ob, 2);
         dump(&model, &out, "26-mix");
+    }
+    {
+        let (mut model, mut ob) = fresh();
+        model.set_mode(UiMode::Space);
+        model.space.azim = 0.5 + 50.0 / 360.0;
+        model.space.elev = 0.5 + 30.0 / 180.0;
+        model.space.dist = 0.55;
+        model.space.spread = 0.3;
+        model.status_line = format!(
+            "SOURCE {}  {}",
+            model.space.value_text(jambox_core::SPACE_UI_AZIM),
+            model.space.value_text(jambox_core::SPACE_UI_DIST)
+        );
+        tick_n(&mut model, &mut ob, 2);
+        dump(&model, &out, "27-space");
     }
 }

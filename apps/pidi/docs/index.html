@@ -344,10 +344,10 @@
 
     <section class="screen" id="kaoss-programs">
       <h2>KAOSS programs</h2>
-      <p class="lede">PROG is two families. <strong>NOTE</strong> (teal) programs play the scale on X. <strong>FX</strong> (orange) programs do not start a note — they sculpt the synth voice (not the drum kit). The PROG button and each picker tile are color-coded and tagged NOTE / FX.</p>
+      <p class="lede">PROG is three families. <strong>NOTE</strong> (teal) programs play the scale on X. <strong>FX</strong> (orange) programs do not start a note — they sculpt the local sound. <strong>MIDI</strong> (purple) programs only send USB gestures to a hardware synth. The NOTE / FX / MIDI / ALL chips filter the picker, and the PROG button and every tile carry a NOTE / FX / MIDI tag. Two programs are both called <strong>PAN</strong>, one in FX and one in MIDI. Where no tag is drawn (the favorites strip and the status line) they read <strong>FX PAN</strong> and <strong>MIDI PAN</strong>.</p>
       <figure>
         <img src="screens/20-kaoss-programs.png" alt="KAOSS program picker" width="800" height="480" />
-        <figcaption>20 — PROG picker (SHOW ALL). Curated set is LEAD / MORPH / VIB / FILTER / ECHO / DRIVE / FLANGE / BEND / WAH / FL RATE / VIB FX / BEND FX / WAH FX.</figcaption>
+        <figcaption>20 — PROG picker, ALL filter with SHOW ALL, scrolled to the MIDI row: MIDI PAN and FX PAN each carry their tag. The F1–F6 favorites strip shows while the picker is open; F5 and F6 hold FX PAN and MIDI PAN here.</figcaption>
       </figure>
       <h3>Note programs — X = scale pitch</h3>
       <table>
@@ -371,7 +371,18 @@
         <tr><th>SCREAM</th><td>Destroy gesture. X = isolator (left LPF / right HPF via Punch filters), Y = drive. Lift springs Punch arms.</td></tr>
         <tr><th>VINYL</th><td>Destroy gesture. X = Punch TAPE (motor/tape slowdown), Y = Punch CRUSH. Lift springs.</td></tr>
         <tr><th>DROP</th><td>Destroy gesture. X = Punch DROP, Y = isolator. Lift springs. (Beat chop stays on the punch-link strip / Punch SLICE pad — not a PROG.)</td></tr>
+        <tr><th>FX PAN</th><td>Tile name PAN, tagged FX. X = left/right balance of PiDI's own output; the middle of the pad is a small rest band at center (unity). Lift recenters unless HOLD FX is on. When KAOSS OUT includes USB it also mirrors CC 10.</td></tr>
       </table>
+      <h3>MIDI programs — USB gestures only</h3>
+      <table>
+        <tr><th>EXPR</th><td>Y = CC 11 expression. Rest is 127.</td></tr>
+        <tr><th>BRIGHT</th><td>Y = CC 74 brightness, X = CC 71 resonance. Rest is CC 74 = 127, CC 71 = 0.</td></tr>
+        <tr><th>PRESS</th><td>Y = channel pressure. Rest is 0.</td></tr>
+        <tr><th>GLIDE</th><td>CC 65 portamento on while touching, Y = CC 5 glide time. Rest is CC 65 off.</td></tr>
+        <tr><th>MIDI PAN</th><td>Tile name PAN, tagged MIDI. X = CC 10 pan on the hardware synth; PiDI's own output does not move. Rest is 64 (center).</td></tr>
+        <tr><th>MOD</th><td>Y = CC 1 mod wheel. Rest is 0.</td></tr>
+      </table>
+      <p class="note">Lift (or switching program) sends each gesture back to its rest value; HOLD FX keeps the last value instead. MIDI tiles dim when KAOSS OUT is LOCAL: they need USB or BOTH to reach anything.</p>
       <p class="note"><strong>Every NOTE effect has an FX path.</strong> FILTER / ECHO / WAH FX and the other orange tiles do not play notes. If you open them on an empty pad you hear silence. Latch a sound first (or run a GATE arp / HOLD), then sculpt. Pad FX follows SET → VOICE / DRUMS / BOTH. For <em>different</em> reverb on keys vs kit, use FX MODE sliders (TARGET: VOICE vs TARGET: DRUMS) — those inserts are independent.</p>
     </section>
 

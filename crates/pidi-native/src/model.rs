@@ -437,12 +437,10 @@ pub struct NativeModel {
     pub melody_fm: bool,
     /// Blade Runner engine — mutually exclusive with `melody_fm` and wavetable.
     pub melody_br: bool,
-    /// Binaural SPACE engine — wavetable + KEMAR HRTF on the keys bus.
+    /// 3D SPACE: wavetable keys through the binaural spatializer.
     pub melody_space: bool,
-    pub space_pad_x: f32,
-    pub space_pad_y: f32,
-    pub space_elev: f32,
-    pub space_dist: f32,
+    /// Spatial controls (slider rows 0..6); row 7 is the shared synth LEVEL.
+    pub space: jambox_core::SpaceParams,
     space_slider_tap: Option<(usize, Instant)>,
     pub br_page: usize,
     pub br_preset: usize,
@@ -603,7 +601,7 @@ pub struct NativeModel {
     pub drum_level: f32,
     /// USB mic / line trim (FX MIC / MIX MIC). Default 0 = muted.
     pub input_level: f32,
-    /// Left/right sweep (0 = L, 0.5 = center, 1 = R). Kaoss SWEEP.
+    /// Left/right sweep (0 = L, 0.5 = center, 1 = R). Kaoss FX PAN.
     pub sweep: f32,
     /// SEQ / songs key trim (MIX KEY). Phrase pads use `phrases[i].gain`.
     pub seq_level: f32,
@@ -929,10 +927,7 @@ impl NativeModel {
             melody_fm: false,
             melody_br: false,
             melody_space: false,
-            space_pad_x: 0.5,
-            space_pad_y: 1.0,
-            space_elev: jambox_core::SpacePosition::default().elev,
-            space_dist: jambox_core::SpacePosition::default().distance,
+            space: jambox_core::SpaceParams::default(),
             space_slider_tap: None,
             br_page: 0,
             br_preset: 0,
@@ -1414,7 +1409,7 @@ impl NativeModel {
         }
         if mode == UiMode::Space {
             self.status_line =
-                "Headphones — drag XY source; ELEV and DIST reshape the HRTF".into();
+                "Headphones on - drag the dot round your head; K1-K8 follow the rows".into();
         }
         if mode == UiMode::Ports {
             outbox.midi_ports();
@@ -8115,64 +8110,63 @@ impl NativeModel {
     }
 
     fn push_space_params(&self, outbox: &mut Outbox) {
-        outbox.synth("morph", self.synth_params[0]);
-        outbox.synth("tone", self.synth_params[1]);
         outbox.synth("level", self.synth_params[2]);
-        outbox.synth("attack", self.synth_params[3]);
-        outbox.synth("space_pad_x", self.space_pad_x);
-        outbox.synth("space_pad_y", self.space_pad_y);
-        outbox.synth(
-            "space_param",
-            jambox_core::pack_space_param(jambox_core::SPACE_UI_ELEV, self.space_elev),
-        );
-        outbox.synth(
-            "space_param",
-            jambox_core::pack_space_param(jambox_core::SPACE_UI_DIST, self.space_dist),
-        );
+        for index in 0..jambox_core::SPACE_PARAM_COUNT {
+            outbox.synth(
+                "space_param",
+                jambox_core::pack_space_param(index, self.space.get(index)),
+            );
+        }
     }
 
     pub fn space_slider_value(&self, index: usize) -> f32 {
-        match index {
-            0 => self.synth_params[2],
-            1 => self.synth_params[0],
-            2 => self.synth_params[1],
-            3 => self.space_elev,
-            4 => self.space_dist,
-            5 => self.synth_params[3],
-            _ => 0.0,
+        if index == jambox_core::SPACE_UI_LEVEL {
+            self.synth_params[2]
+        } else {
+            self.space.get(index)
+        }
+    }
+
+    /// Right-aligned readout on a SPACE row.
+    pub fn space_slider_text(&self, index: usize) -> String {
+        if index == jambox_core::SPACE_UI_LEVEL {
+            format!("{:.0}%", self.synth_params[2] * 100.0)
+        } else {
+            self.space.value_text(index)
         }
     }
 
     fn space_slider_default(index: usize) -> f32 {
-        match index {
-            0 => 0.82,
-            1 | 2 => 0.5,
-            3 => jambox_core::SpacePosition::default().elev,
-            4 => jambox_core::SpacePosition::default().distance,
-            5 => 0.02,
-            _ => 0.0,
+        if index == jambox_core::SPACE_UI_LEVEL {
+            0.8
+        } else {
+            jambox_core::SpaceParams::default().get(index)
         }
     }
 
+    /// Top-down pad: the head sits in the middle, the rim is the RANGE edge.
     fn apply_space_pad(&mut self, px: i32, py: i32, outbox: &mut Outbox) {
-        let pad = self.layout.space_pad_rect();
-        let x = ((px - pad.x) as f32 / pad.w.max(1) as f32).clamp(0.0, 1.0);
-        let y =
-            (1.0 - (py - pad.y) as f32 / pad.h.max(1) as f32).clamp(0.0, 1.0);
-        self.space_pad_x = x;
-        self.space_pad_y = y;
-        outbox.synth("space_pad_x", x);
-        outbox.synth("space_pad_y", y);
-        let pos = jambox_core::SpacePosition {
-            pad_x: x,
-            pad_y: y,
-            elev: self.space_elev,
-            distance: self.space_dist,
-        };
+        let (cx, cy, radius) = self.layout.space_pad_circle();
+        let r = radius.max(1) as f32;
+        let x = (px - cx) as f32 / r;
+        let y = (cy - py) as f32 / r;
+        let (azim, dist) = jambox_core::space_pad_to_polar(x, y);
+        if let Some(azim) = azim {
+            self.space.set(jambox_core::SPACE_UI_AZIM, azim);
+            outbox.synth(
+                "space_param",
+                jambox_core::pack_space_param(jambox_core::SPACE_UI_AZIM, azim),
+            );
+        }
+        self.space.set(jambox_core::SPACE_UI_DIST, dist);
+        outbox.synth(
+            "space_param",
+            jambox_core::pack_space_param(jambox_core::SPACE_UI_DIST, dist),
+        );
         self.status_line = format!(
-            "SOURCE az {:.0}°  elev {:.0}°",
-            pos.azimuth_deg(),
-            pos.elevation_deg()
+            "SOURCE {}  {}",
+            self.space.value_text(jambox_core::SPACE_UI_AZIM),
+            self.space.value_text(jambox_core::SPACE_UI_DIST)
         );
         self.mark_dirty();
     }
@@ -8190,42 +8184,18 @@ impl NativeModel {
             return;
         }
         let value = value.clamp(0.0, 1.0);
-        let label = jambox_core::SPACE_SLIDER_LABELS[index];
-        match index {
-            0 => {
-                self.synth_params[2] = value;
-                outbox.synth("level", value);
-            }
-            1 => {
-                self.synth_params[0] = value;
-                outbox.synth("morph", value);
-                self.sync_wave_bank();
-            }
-            2 => {
-                self.synth_params[1] = value;
-                outbox.synth("tone", value);
-            }
-            3 => {
-                self.space_elev = value;
-                outbox.synth(
-                    "space_param",
-                    jambox_core::pack_space_param(jambox_core::SPACE_UI_ELEV, value),
-                );
-            }
-            4 => {
-                self.space_dist = value;
-                outbox.synth(
-                    "space_param",
-                    jambox_core::pack_space_param(jambox_core::SPACE_UI_DIST, value),
-                );
-            }
-            5 => {
-                self.synth_params[3] = value;
-                outbox.synth("attack", value);
-            }
-            _ => return,
+        if index == jambox_core::SPACE_UI_LEVEL {
+            self.synth_params[2] = value;
+            outbox.synth("level", value);
+        } else {
+            self.space.set(index, value);
+            outbox.synth("space_param", jambox_core::pack_space_param(index, value));
         }
-        self.status_line = format!("{label} {:.2}", value);
+        self.status_line = format!(
+            "{} {}",
+            jambox_core::SPACE_SLIDER_LABELS[index],
+            self.space_slider_text(index)
+        );
         self.mark_dirty();
     }
 
@@ -8254,6 +8224,9 @@ impl NativeModel {
         let Some(param) = self.br_slider_param_index(slider) else {
             return 0.0;
         };
+        if param == 15 {
+            return jambox_core::BR_PITCH_CENTER_UNIT;
+        }
         jambox_core::BrPatch::from_preset(self.br_preset).param(param)
     }
 
@@ -8278,7 +8251,13 @@ impl NativeModel {
         outbox.synth("br_param", jambox_core::pack_br_param(param, value));
         let page = self.br_page % jambox_core::BR_PAGE_LABELS.len();
         let label = jambox_core::BR_SLIDER_LABELS[page][slider];
-        self.status_line = format!("{label} {:.2}", value);
+        self.status_line = if param == 15 {
+            format!("{label} {}", jambox_core::br_pitch_display(value))
+        } else if (param == 0 || param == 3) && !jambox_core::br_unison_gate_open(self.br_params[2]) {
+            format!("{label} {:.2} — raise UNISON", value)
+        } else {
+            format!("{label} {:.2}", value)
+        };
         self.mark_dirty();
     }
 
@@ -9729,7 +9708,7 @@ impl NativeModel {
                 self.status_line = format!(
                     "F{} ← {}",
                     slot + 1,
-                    kaoss_ui::program(self.kaoss_program).label
+                    kaoss_ui::program(self.kaoss_program).display_label()
                 );
                 self.session_dirty = true;
                 self.mark_dirty();
@@ -9745,7 +9724,7 @@ impl NativeModel {
                 self.status_line = format!(
                     "F{} → {}",
                     slot + 1,
-                    kaoss_ui::program(self.kaoss_program).label
+                    kaoss_ui::program(self.kaoss_program).display_label()
                 );
             }
         }
@@ -10204,7 +10183,7 @@ impl NativeModel {
                     .position(|q| q.id == p.id)
                     .unwrap_or(0);
                 self.set_kaoss_program(idx, outbox);
-                self.status_line = format!("program {}", p.label);
+                self.status_line = format!("program {}", p.display_label());
             }
             KaossPicker::Scale => {
                 let s = kaoss_ui::scale_at(self.kaoss_show_all, index);
@@ -13831,7 +13810,7 @@ mod tests {
         );
         assert!(
             !batch.iter().any(|r| matches!(r, Request::Touch { .. })),
-            "SWEEP must not start a local pad note: {batch:?}"
+            "FX PAN must not start a local pad note: {batch:?}"
         );
         // Far right → hard right.
         model.finger_move(1, k.x + k.w - 4, k.y + k.h / 2, &mut out);
@@ -19119,6 +19098,221 @@ mod tests {
         assert!((model.synth_width - 64.0 / 127.0).abs() < 0.02);
     }
 
+    fn knob_cc(model: &mut NativeModel, out: &mut Outbox, control: u8, value: u8) {
+        model.on_midi_notice(
+            &MidiNotice {
+                kind: "cc".into(),
+                channel: 0,
+                note: None,
+                velocity: None,
+                control: Some(control),
+                value: Some(value as u16),
+                controller: None,
+            },
+            out,
+        );
+    }
+
+    /// `(index, unit)` of every `space_param` in a batch.
+    fn space_params_sent(batch: &[Request]) -> Vec<(usize, f32)> {
+        batch
+            .iter()
+            .filter_map(|r| match r {
+                Request::Synth { param, value, .. } if param == "space_param" => {
+                    Some(jambox_core::unpack_space_param(*value))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn sends_synth(batch: &[Request], name: &str) -> Option<f32> {
+        batch.iter().rev().find_map(|r| match r {
+            Request::Synth { param, value, .. } if param == name => Some(*value),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn space_rows_are_spatial_controls_only() {
+        assert_eq!(Layout::SPACE_SLIDER_COUNT, 8);
+        assert_eq!(
+            jambox_core::SPACE_SLIDER_LABELS,
+            ["AZIM", "ELEV", "DIST", "RANGE", "ROOM", "SPREAD", "DOPPLER", "LEVEL"]
+        );
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        model.switch_mode(UiMode::Space, &mut out);
+        let batch = out.take();
+        assert_eq!(sends_synth(&batch, "space_enable"), Some(1.0));
+        assert!(batch
+            .iter()
+            .any(|r| matches!(r, Request::KnobMap { mode, .. } if mode == "space")));
+        for timbre in ["morph", "tone", "attack"] {
+            assert!(
+                sends_synth(&batch, timbre).is_none(),
+                "3D SPACE must not send {timbre}"
+            );
+        }
+        let sent = space_params_sent(&batch);
+        for index in 0..jambox_core::SPACE_PARAM_COUNT {
+            let (_, unit) = sent
+                .iter()
+                .find(|(i, _)| *i == index)
+                .copied()
+                .unwrap_or_else(|| panic!("entering 3D SPACE must push param {index}"));
+            assert!((unit - model.space.get(index)).abs() < 1e-3);
+        }
+        assert_eq!(sends_synth(&batch, "level"), Some(model.synth_params[2]));
+    }
+
+    #[test]
+    fn space_knobs_follow_the_slider_rows() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        model.switch_mode(UiMode::Space, &mut out);
+        out.take();
+        for k in 0..Layout::SPACE_SLIDER_COUNT {
+            let raw = 20 + 12 * k as u8;
+            let want = raw as f32 / 127.0;
+            knob_cc(&mut model, &mut out, 70 + k as u8, raw);
+            let label = jambox_core::SPACE_SLIDER_LABELS[k];
+            assert!(
+                (model.space_slider_value(k) - want).abs() < 0.01,
+                "K{} must move the {label} row",
+                k + 1
+            );
+            let batch = out.take();
+            if k == jambox_core::SPACE_UI_LEVEL {
+                let level = sends_synth(&batch, "level").expect("LEVEL sends level");
+                assert!((level - want).abs() < 0.01);
+                assert!(space_params_sent(&batch).is_empty());
+            } else {
+                let sent = space_params_sent(&batch);
+                assert_eq!(sent.len(), 1, "K{} sends one space_param", k + 1);
+                assert_eq!(sent[0].0, k, "K{} must reach engine param {label}", k + 1);
+                assert!(
+                    (sent[0].1 - want).abs() < 0.01,
+                    "{label}: {} vs {want}",
+                    sent[0].1
+                );
+            }
+            assert!(
+                model.status_line.starts_with(label),
+                "{}",
+                model.status_line
+            );
+        }
+    }
+
+    #[test]
+    fn space_pad_places_the_source_round_the_head() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        model.switch_mode(UiMode::Space, &mut out);
+        out.take();
+        let (cx, cy, r) = model.layout.space_pad_circle();
+        let cases = [
+            (cx + r * 9 / 10, cy, "R 90"),
+            (cx - r * 9 / 10, cy, "L 90"),
+            (cx, cy - r * 9 / 10, "FRONT"),
+            (cx, cy + r * 9 / 10, "BACK"),
+        ];
+        for (id, (px, py, want)) in cases.into_iter().enumerate() {
+            model.finger_down(id as i32 + 1, px, py, &mut out);
+            model.finger_up(id as i32 + 1, &mut out);
+            assert_eq!(model.space.value_text(jambox_core::SPACE_UI_AZIM), want);
+            let sent = space_params_sent(&out.take());
+            let azim = model.space.azim;
+            assert!(sent
+                .iter()
+                .any(|(i, u)| *i == jambox_core::SPACE_UI_AZIM && (*u - azim).abs() < 1e-3));
+            assert!(sent.iter().any(|(i, _)| *i == jambox_core::SPACE_UI_DIST));
+        }
+        // The rim is the RANGE edge; the head is the nearest distance.
+        model.finger_down(9, cx + r, cy, &mut out);
+        model.finger_up(9, &mut out);
+        assert!(model.space.dist > 0.99);
+        model.finger_down(9, cx + 2, cy, &mut out);
+        model.finger_up(9, &mut out);
+        assert!(model.space.dist < 0.01);
+        assert_eq!(
+            model.space.value_text(jambox_core::SPACE_UI_AZIM),
+            "R 90",
+            "a touch on the head keeps the last direction"
+        );
+    }
+
+    #[test]
+    fn space_double_tap_resets_a_row() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        model.switch_mode(UiMode::Space, &mut out);
+        let row = model.layout.space_slider(jambox_core::SPACE_UI_ROOM);
+        let (x, y) = (row.x + row.w - 4, row.y + row.h / 2);
+        model.finger_down(1, x, y, &mut out);
+        model.finger_up(1, &mut out);
+        assert!(model.space.room > 0.95);
+        model.finger_down(2, x, y, &mut out);
+        model.finger_up(2, &mut out);
+        let default = jambox_core::SpaceParams::default().room;
+        assert!((model.space.room - default).abs() < 1e-6);
+    }
+
+    #[test]
+    fn space_layout_rows_and_pad_do_not_overlap() {
+        for keys in [true, false] {
+            let mut model = NativeModel::new();
+            model.layout.show_on_screen_keys = keys;
+            let layout = model.layout;
+            let pad = layout.space_pad_rect();
+            let (cx, cy, r) = layout.space_pad_circle();
+            let caption = Layout::SPACE_CAPTION_H;
+            assert!(r >= 80, "pad circle radius {r}");
+            assert!(cx - r >= pad.x && cx + r <= pad.x + pad.w);
+            assert!(cy - r - caption >= pad.y && cy + r + caption <= pad.y + pad.h);
+            for oct in [layout.synth_oct_down, layout.synth_oct_up] {
+                assert!(pad.intersection(oct).is_none(), "pad under OCT");
+            }
+            if keys {
+                assert!(pad.y + pad.h <= layout.synth_keys.y, "pad over the keys");
+            }
+            let mut prev_bottom = layout.content.y;
+            for index in 0..Layout::SPACE_SLIDER_COUNT {
+                let row = layout.space_slider(index);
+                assert!(row.h >= 32, "row {index} only {} px tall", row.h);
+                assert!(row.y >= prev_bottom, "row {index} overlaps the row above");
+                assert!(row.x + row.w < pad.x, "row {index} runs into the pad");
+                for oct in [layout.synth_oct_down, layout.synth_oct_up] {
+                    assert!(row.intersection(oct).is_none());
+                }
+                if keys {
+                    assert!(
+                        row.y + row.h <= layout.synth_keys.y,
+                        "row {index} over the keys"
+                    );
+                }
+                assert_eq!(
+                    layout.hit(UiMode::Space, row.x + row.w / 2, row.y + row.h / 2),
+                    Hit::SpaceSlider(index)
+                );
+                // Worst-case label + readout at text scale 2 (≤ 14 px per glyph).
+                let mut p = jambox_core::SpaceParams::default();
+                for unit in [0.0, 0.3, 0.5, 0.77, 1.0] {
+                    p.set(index, unit);
+                    let chars =
+                        jambox_core::SPACE_SLIDER_LABELS[index].len() + p.value_text(index).len();
+                    assert!(
+                        chars as i32 * 14 + 30 <= row.w,
+                        "row {index} text would collide"
+                    );
+                }
+                prev_bottom = row.y + row.h;
+            }
+            assert_eq!(layout.hit(UiMode::Space, cx, cy), Hit::SpacePad);
+        }
+    }
+
     #[test]
     fn fm_knobs_move_the_on_screen_sliders() {
         let mut model = NativeModel::new();
@@ -21601,5 +21795,46 @@ mod tests {
         let mut fresh = NativeModel::new();
         fresh.apply_session(&saved, &mut out);
         assert_eq!(fresh.kaoss_prog_favs[0] as usize, filter);
+    }
+
+    #[test]
+    fn kaoss_pan_status_lines_name_their_category() {
+        use kaoss_ui::KaossProgramFilter;
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        model.set_mode(UiMode::Kaoss);
+        let abs = |id: &str| {
+            kaoss_ui::KAOSS_PROGRAMS
+                .iter()
+                .position(|p| p.id == id)
+                .unwrap()
+        };
+        let (fx_pan, midi_pan) = (abs("sweep"), abs("pan"));
+
+        for (filter, target, want) in [
+            (KaossProgramFilter::Fx, fx_pan, "program FX PAN"),
+            (KaossProgramFilter::Midi, midi_pan, "program MIDI PAN"),
+        ] {
+            model.kaoss_prog_filter = filter;
+            model.toggle_kaoss_picker(KaossPicker::Program);
+            let row = kaoss_ui::program_picker_index(model.kaoss_show_all, filter, target)
+                .expect("PAN listed under its own filter");
+            model.apply_kaoss_picker(row, &mut out);
+            assert_eq!(model.kaoss_program, target);
+            assert_eq!(model.status_line, want);
+        }
+
+        model.toggle_kaoss_picker(KaossPicker::Program);
+        model.kaoss_prog_favs[0] = kaoss_ui::KAOSS_FAV_EMPTY;
+        model.kaoss_prog_favs[1] = kaoss_ui::KAOSS_FAV_EMPTY;
+        let (f1, f2) = (model.layout.kaoss_fav_cell(0), model.layout.kaoss_fav_cell(1));
+        tap(&mut model, 1, f1, &mut out);
+        assert_eq!(model.status_line, "F1 ← MIDI PAN");
+        model.set_kaoss_program(fx_pan, &mut out);
+        tap(&mut model, 2, f2, &mut out);
+        assert_eq!(model.status_line, "F2 ← FX PAN");
+        tap(&mut model, 3, f1, &mut out);
+        assert_eq!(model.kaoss_program, midi_pan);
+        assert_eq!(model.status_line, "F1 → MIDI PAN");
     }
 }
