@@ -529,7 +529,7 @@ pub struct NativeModel {
     pub song_selected: usize,
     pub song_scroll: usize,
     /// K1 absolute position for LIBRARY list scroll (0..1).
-    library_knob_unit: f32,
+    pub(crate) library_knob_unit: f32,
     /// Frames of on-screen button highlight after MPK/touch press.
     pub library_btn_flash: [u8; 8],
     pub library: crate::library::LibraryState,

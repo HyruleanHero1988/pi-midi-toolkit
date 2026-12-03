@@ -3932,7 +3932,7 @@ fn library_btn_label(index: usize, lib: &crate::library::LibraryState) -> &'stat
 }
 
 fn library_btn_color(index: usize, flash: u8, delete_armed: bool) -> u32 {
-    let base = match index {
+    let base: u32 = match index {
         0 => 0x3a5040,
         1 => 0x3c3836,
         2 => 0x458588,
