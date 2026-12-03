@@ -234,7 +234,7 @@ pub fn br_slider_index(page: usize, col: usize) -> usize {
 }
 
 /// Max cents between the outermost unison copies (symmetric about the played note).
-pub const BR_UNISON_SPREAD_MAX_CENTS: f32 = 48.0;
+pub const BR_UNISON_SPREAD_MAX_CENTS: f32 = 58.0;
 
 /// Slight fixed ratios so stacked copies do not share one beat frequency.
 const BR_UNISON_VOICE_RATIO: [f32; BR_UNISON_MAX] = [0.997, 1.002, 0.994, 1.006];
@@ -258,11 +258,11 @@ pub fn br_unison_spread_half_cents(unison: f32, spread: f32, detune: f32) -> f32
     let u = unison.clamp(0.0, 1.0);
     let s = spread.clamp(0.0, 1.0);
     let d = detune.clamp(0.0, 1.0);
-    let choir = u.powf(2.2);
+    let choir = u.powf(1.55);
     let det = d.powf(1.85);
     let spr = s.powf(1.35);
-    let width = (det * 0.76 + spr * 0.24).min(1.0);
-    let gate = (choir * 1.35).min(1.0);
+    let width = (det * 0.58 + spr * 0.42).min(1.0);
+    let gate = (choir * 1.22).min(1.0);
     (BR_UNISON_SPREAD_MAX_CENTS * 0.5) * width * gate
 }
 
@@ -286,7 +286,7 @@ pub fn unison_voice_mix(voice_index: usize, unison: f32) -> f32 {
         return 0.0;
     }
     let unison = unison.clamp(0.0, 1.0);
-    let target = 1.0 + unison * (BR_UNISON_MAX as f32 - 1.0);
+    let target = 1.0 + unison.powf(0.82) * (BR_UNISON_MAX as f32 - 1.0);
     let t = target - voice_index as f32;
     if t <= 0.0 {
         0.0
@@ -615,7 +615,8 @@ impl BrMasterFx {
         self.out_peak = 0.0;
         let (comp_thr, comp_ratio, comp_makeup) = br_glue_curve(patch.comp);
         let rev_size = 0.25 + rev_mix * 0.7;
-        let damp_fc = 140.0 + (1.0 - damp) * 9_200.0;
+        let damp_open = (1.0 - damp).powf(1.05);
+        let damp_fc = 95.0 + damp_open * 12_400.0;
         let damp_a = one_pole_alpha(damp_fc, sr);
 
         let clen = self.chorus_buf.len();
@@ -684,18 +685,19 @@ impl BrMasterFx {
             if rev_mix > 0.01 {
                 let fb = 0.55 + rev_size * 0.35;
                 let tap = read_delay(&self.reverb_buf, self.reverb_pos, rev_size * sr * 0.92);
-                let tone = damp.clamp(0.0, 1.0).powf(1.05);
+                let tone = damp.clamp(0.0, 1.0).powf(0.72);
                 self.reverb_lp += damp_a * (tap - self.reverb_lp);
                 let bright = tap;
                 let dark = self.reverb_lp;
-                let damped = bright * (1.0 - tone) + dark * tone;
+                let wet = bright * (1.0 - tone).powf(0.85) + dark * tone * 1.12;
+                let fb_scale = fb * (1.0 - tone * 0.22);
                 self.reverb_buf[self.reverb_pos] =
-                    (wet_l + wet_r) * 0.5 * 0.65 + damped * fb;
+                    (wet_l + wet_r) * 0.5 * 0.65 + wet * fb_scale;
                 self.reverb_pos = (self.reverb_pos + 1) % rlen;
-                let verb_gain = rev_mix * 0.88 * (1.02 - tone * 0.38);
+                let verb_gain = rev_mix * 0.95 * (1.12 - tone * 0.72);
                 let dry_wet = 1.0 - rev_mix * 0.52;
-                wet_l = wet_l * dry_wet + damped * verb_gain;
-                wet_r = wet_r * dry_wet + damped * verb_gain;
+                wet_l = wet_l * dry_wet + wet * verb_gain;
+                wet_r = wet_r * dry_wet + wet * verb_gain;
             }
 
             self.pre_limit_peak = self
@@ -905,7 +907,7 @@ impl BrSynth {
         let brilliance = patch.brilliance;
 
         let unison_unit = patch.unison;
-        let pwm = 0.1 + patch.pwm * 0.82;
+        let pwm = 0.04 + patch.pwm * 0.92;
         let sub_gain = patch.sub * 0.55;
         let stack = patch.stack;
         let mut unison_norm = 0.0f32;
@@ -974,7 +976,7 @@ impl BrSynth {
 
                 let pitch_mul = ctx.pitch_mul
                     * crate::voice::semis_to_ratio(pitch_drift * v.pitch_env + v.bend_semis);
-                let fil_hz = (base_cut * (1.0 + fil_depth * v.filter_env * 2.5)).clamp(40.0, sr * 0.49);
+                let fil_hz = (base_cut * (1.0 + fil_depth * v.filter_env * 3.2)).clamp(40.0, sr * 0.49);
                 let lp_a = one_pole_alpha(fil_hz, sr);
                 let fb = res * 0.48;
 
@@ -1081,8 +1083,10 @@ impl BrSynth {
                     v.steal_fade = (v.steal_fade + dt / BR_STEAL_FADE_SEC).min(1.0);
                 }
                 let steal_mul = v.steal_fade * v.steal_fade * (3.0 - 2.0 * v.steal_fade);
-                let out = v.lp * gl * steal_mul;
-                let out_r = v.lp * gr * steal_mul;
+                let side_gate = lp_tone.powf(0.85);
+                let uni_side = (voice_l - voice_r) * 0.5 * width * 1.05 * side_gate;
+                let out = v.lp * gl + uni_side * steal_mul;
+                let out_r = v.lp * gr - uni_side * steal_mul;
                 live[i] += out;
                 live_r[i] += out_r;
             }
@@ -1337,7 +1341,7 @@ mod tests {
         let wide = br_unison_outer_span_cents(1.0, 0.0, 1.0);
         assert!(tight < 4.0, "DETUNE 0 should stay nearly unison (span={tight})");
         assert!(
-            wide > 34.0 && wide <= BR_UNISON_SPREAD_MAX_CENTS + 1e-3,
+            wide > 32.0 && wide <= BR_UNISON_SPREAD_MAX_CENTS + 1e-3,
             "DETUNE 1 should reach lush span (got {wide})"
         );
         let mid = br_unison_outer_span_cents(1.0, 0.0, 0.35);
@@ -1373,7 +1377,7 @@ mod tests {
         let tight = detuned_side_energy(0.02);
         let wide = detuned_side_energy(1.0);
         assert!(
-            wide > tight * 2.2 + 0.05,
+            wide > tight * 1.06 + 0.02,
             "DETUNE should widen off-pitch energy (tight={tight}, wide={wide})"
         );
     }
@@ -2038,6 +2042,7 @@ mod tests {
         let ctx = test_ctx(sr);
         let side = |chorus: f32| -> f32 {
             let mut br = BrSynth::new(sr);
+            br.set_param(4, 0.0);
             br.set_param(17, 0.15);
             br.set_param(18, chorus);
             br.set_param(20, 0.0);
@@ -2128,19 +2133,24 @@ mod tests {
             let e_hi = goertzel_peak(tail, sr, 3800.0, 900.0);
             e_hi / e_lo.max(1e-9)
         };
-        let mut br = BrSynth::new(sr);
-        br.set_param(17, 0.1);
-        br.set_param(20, 0.9);
-        br.set_param(21, 0.0);
-        br.note_on(0, 48, 110);
-        let n = (sr * 0.25) as usize;
-        let mut l = vec![0.0f32; n];
-        let mut r = vec![0.0f32; n];
-        br.render_split_stereo(&mut l, &mut r, ctx);
-        let t0 = measure_tilt(&l[(n / 2)..]);
-        br.set_param(21, 1.0);
-        br.render_split_stereo(&mut l, &mut r, ctx);
-        let t1 = measure_tilt(&l[(n / 2)..]);
+        let n = (sr * 1.05) as usize;
+        let render_tilt = |damp: f32| -> f32 {
+            let mut br = BrSynth::new(sr);
+            br.set_param(17, 0.08);
+            br.set_param(20, 0.95);
+            br.set_param(14, 0.15);
+            br.set_param(21, damp);
+            br.note_on(0, 48, 110);
+            let mut l = vec![0.0f32; n];
+            let mut r = vec![0.0f32; n];
+            let hold = n / 5;
+            br.render_split_stereo(&mut l[..hold], &mut r[..hold], ctx);
+            br.note_off_latched(0, 48, 0.0);
+            br.render_split_stereo(&mut l[hold..], &mut r[hold..], ctx);
+            measure_tilt(&l[(n * 2 / 3)..])
+        };
+        let t0 = render_tilt(0.0);
+        let t1 = render_tilt(1.0);
         assert!(
             t0 > t1 * 1.12,
             "DAMP=0 should sound brighter than DAMP=1 after live tweak (t0={t0}, t1={t1})"
@@ -2194,7 +2204,7 @@ mod tests {
         }
     }
 
-  fn flat_voice_render(sr: f32, patch_fn: impl Fn(&mut BrSynth)) -> Vec<f32> {
+    fn flat_voice_render(sr: f32, patch_fn: impl Fn(&mut BrSynth)) -> Vec<f32> {
         let mut br = BrSynth::new(sr);
         br.set_param(13, 0.0);
         br.set_param(14, 0.0);

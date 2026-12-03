@@ -8078,6 +8078,8 @@ impl NativeModel {
         let label = jambox_core::BR_SLIDER_LABELS[page][slider];
         self.status_line = if param == 15 {
             format!("{label} {}", jambox_core::br_pitch_display(value))
+        } else if (param == 0 || param == 3) && !jambox_core::br_unison_gate_open(self.br_params[2]) {
+            format!("{label} {:.2} — raise UNISON", value)
         } else {
             format!("{label} {:.2}", value)
         };

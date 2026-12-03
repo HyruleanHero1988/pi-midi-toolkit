@@ -189,6 +189,20 @@ Start from ENGINE, already the widest factory patch, or add width to ROAR withou
 3. Raise DETUNE a little if you want that cluster a bit looser.
 4. Raise CHORUS toward ENGINE's 0.72 or a bit higher.
 
+## On-device slider audit (`br-audit`)
+
+Headless sweep of every BR param (min / mid / max from a neutral patch; no WAV files). Metrics include RMS, stereo width, spectral centroid/bands, crest, and reverb tail tilt. Prints a plain-text **PASS / WEAK / DEAD** table to stdout. CI enforces all **PASS** via `cargo test -p jambox-core br_audit_all_sliders_pass`.
+
+From Ray’s PC (after deploy):
+
+```bash
+python deploy/pi_talk.py run -- /home/pi/pi-midi-toolkit/bin/jambox-engine br-audit
+```
+
+On a `ray` home install, swap the path to `/home/ray/pi-midi-toolkit/bin/jambox-engine` if that is where `deploy_master.py` drops binaries.
+
+**UI dependencies:** when **UNISON** is low, **DETUNE** and **SPREAD** labels dim and show `↑U`; the status line says “raise UNISON”. **PWM** always affects the pulse component of the CS-80 blend (no extra hint).
+
 ## Known limits
 
 - **6** sounding notes at once. A new note takes a free slot first so a releasing tail can keep ringing; when all six are busy, it steals the oldest release, then the oldest held note. Unavoidable steals fade in over **8 ms** (`BR_STEAL_FADE_SEC`) and keep the current amp level instead of clicking. Long AMP R values (especially ROAR at 9.12 s) will fill the six slots if you play too many keys.
