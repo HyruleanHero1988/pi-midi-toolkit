@@ -122,6 +122,13 @@ cargo test -p jambox-core --release --lib space::tests::cpu_cost -- --ignored --
 note at `R 90` is louder on the right through the whole engine. `pidi-native`
 tests check the rows, knob mapping, pad placement and layout.
 
+Headless **3D SPACE audit** (memory only, no WAV files): sweeps AZIM at several
+DIST settings plus ELEV and SPREAD, and reports PASS / WEAK / FAIL for ILD, ITD,
+balance, HF elevation tilt, and spread decorrelation.
+
+- Pi / shell: `jambox-engine space-audit`
+- CI: `cargo test -p jambox-core space_audit_all_sliders_pass`
+
 ## Extending to multiple sources
 
 The engine collapses the keys bus to mono and places one source. To place each
