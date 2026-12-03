@@ -64,13 +64,16 @@ impl LibraryState {
         crate::paths::track_library_dir()
     }
 
-    pub fn tick_usb(&mut self, log: Option<&mut dyn FnMut(&str)>) {
+    pub fn tick_usb(&mut self) -> Vec<String> {
         if self.usb_poll_at.elapsed() < MEDIA_SCAN_INTERVAL {
-            return;
+            return Vec::new();
         }
         self.usb_poll_at = Instant::now();
         let prev = self.usb.clone();
-        self.usb = poll_usb_volumes_with_log(log);
+        let mut lines = Vec::new();
+        self.usb = poll_usb_volumes_with_log(Some(&mut |line| {
+            lines.push(line.to_string());
+        }));
         if usb_is_mounted(&prev) && !usb_is_mounted(&self.usb) {
             if self.source == LibrarySource::Usb {
                 self.source = LibrarySource::Local;
@@ -98,6 +101,7 @@ impl LibraryState {
                 self.rescan();
             }
         }
+        lines
     }
 
     fn handle_unplug(&mut self) {
@@ -109,15 +113,16 @@ impl LibraryState {
         self.status_line = "USB removed".into();
     }
 
-    pub fn on_enter(&mut self, log: Option<&mut dyn FnMut(&str)>) {
+    pub fn on_enter(&mut self) -> Vec<String> {
         self.delete_armed = false;
-        self.tick_usb(log);
+        let lines = self.tick_usb();
         if self.source == LibrarySource::Local {
             self.browse_dir = self.local_root.clone();
         } else if let Some(m) = self.last_mount.clone() {
             self.browse_dir = m;
         }
         self.rescan();
+        lines
     }
 
     pub fn toggle_source(&mut self) {

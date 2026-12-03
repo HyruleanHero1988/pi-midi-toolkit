@@ -1424,8 +1424,9 @@ impl NativeModel {
             };
         }
         if mode == UiMode::Library {
-            self.library
-                .on_enter(Some(&mut |line| self.push_log(line)));
+            for line in self.library.on_enter() {
+                self.push_log(line);
+            }
             self.status_line = self.library.status_line.clone();
         }
         if mode == UiMode::Presets {
@@ -2664,8 +2665,9 @@ impl NativeModel {
         }
         self.tick_song_playhead(dt);
         if self.mode == UiMode::Library {
-            self.library
-                .tick_usb(Some(&mut |line| self.push_log(line)));
+            for line in self.library.tick_usb() {
+                self.push_log(line);
+            }
             for flash in &mut self.library_btn_flash {
                 if *flash > 0 {
                     *flash -= 1;
