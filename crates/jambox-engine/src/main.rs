@@ -72,6 +72,8 @@ enum Cmd {
     },
     /// Sweep every BR knob (memory only) and print PASS/WEAK/DEAD metrics.
     BrAudit,
+    /// Sweep 3D SPACE azimuth/distance/elevation/spread and print PASS/WEAK/FAIL.
+    SpaceAudit,
     /// Offline render benchmark — the PLAN's CPU headroom check, no device needed.
     Bench {
         /// Sample rate to simulate.
@@ -132,6 +134,10 @@ fn main() {
         } => bench(sample_rate, block, seconds, voices),
         Cmd::BrAudit => {
             let code = jambox_core::run_br_audit(std::io::stdout());
+            std::process::exit(code);
+        }
+        Cmd::SpaceAudit => {
+            let code = jambox_core::run_space_audit(std::io::stdout());
             std::process::exit(code);
         }
     }

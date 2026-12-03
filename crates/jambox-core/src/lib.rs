@@ -18,6 +18,7 @@ mod arp;
 mod br;
 mod br_audit;
 mod space;
+mod space_audit;
 mod clip;
 mod command;
 mod drums;
@@ -48,6 +49,9 @@ pub use space::{
     SPACE_UI_RANGE, SPACE_UI_ROOM, SPACE_UI_SPREAD,
 };
 pub use br_audit::{br_slider_needs_unison, br_unison_gate_open, run_br_audit, AuditRow, AuditVerdict};
+pub use space_audit::{
+    run_space_audit, SpaceAuditRow, SpaceAuditVerdict,
+};
 pub use br::{
     br_slider_index, br_ui_param_index, pack_br_param, stack_octave_gain, unpack_br_param,
     br_pitch_display, br_pitch_swoop_semis, br_pitch_unit_from_legacy_positive,
