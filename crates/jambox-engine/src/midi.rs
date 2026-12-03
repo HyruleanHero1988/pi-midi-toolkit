@@ -109,6 +109,8 @@ pub struct MidiMap {
     last_drum_note: AtomicU8,
     /// Last absolute 0..=10000 for relative encoders (knobs 0..7, bank2 8..15).
     cc_last: [AtomicU16; 16],
+    /// Bit per `cc_last` slot: an absolute knob has reported its position.
+    cc_seen: AtomicU16,
 }
 
 impl Default for MidiMap {
@@ -136,6 +138,7 @@ impl Default for MidiMap {
             hw_note: std::array::from_fn(|_| AtomicU8::new(0)),
             last_drum_note: AtomicU8::new(0xff),
             cc_last: std::array::from_fn(|_| AtomicU16::new(0)),
+            cc_seen: AtomicU16::new(0),
         }
     }
 }
@@ -508,6 +511,15 @@ impl MidiMap {
                 }
                 let knob = profile.knob_index(controller)?;
                 let param = *jambox_core::DJ_KNOB_PARAMS.get(knob)?;
+                if let jambox_core::DjParam::Tempo(deck) = param {
+                    // Relative, so a knob left elsewhere after SYNC picks up
+                    // from the synced value instead of jumping to its position.
+                    let delta = self.cc_delta(knob, profile.knob_encoding, value);
+                    return Some(Some(Command::Dj(jambox_core::DjCommand::TempoNudge {
+                        deck,
+                        delta,
+                    })));
+                }
                 let mut value = self.cc_unit(knob, profile.knob_encoding, value);
                 if param == jambox_core::DjParam::Crossfader {
                     value = jambox_core::xfade_from_knob(value);
@@ -684,8 +696,23 @@ impl MidiMap {
         let unit = midi_core::apply_knob_cc(encoding, last, value);
         if slot < self.cc_last.len() {
             self.cc_last[slot].store((unit * 10_000.0).round() as u16, Ordering::Relaxed);
+            self.cc_seen.fetch_or(1 << slot, Ordering::Relaxed);
         }
         unit
+    }
+
+    /// How far a knob moved with this CC, in knob travel. The first report of
+    /// an absolute knob only learns where it is (0), so it never jumps.
+    fn cc_delta(&self, slot: usize, encoding: KnobEncoding, value: u8) -> f32 {
+        let prev = (slot < self.cc_last.len()
+            && self.cc_seen.load(Ordering::Relaxed) & (1 << slot) != 0)
+            .then(|| self.cc_last[slot].load(Ordering::Relaxed) as f32 / 10_000.0);
+        let unit = self.cc_unit(slot, encoding, value);
+        match encoding {
+            KnobEncoding::Absolute => prev.map_or(0.0, |p| unit - p),
+            // Not clamped by the knob's virtual end stops.
+            KnobEncoding::RelativeSigned => midi_core::apply_knob_cc(encoding, 0.5, value) - 0.5,
+        }
     }
 
     fn interpret_cc(
@@ -1528,13 +1555,54 @@ mod tests {
                 },
                 0,
             );
-            assert!(
-                matches!(sent.as_slice(), [Command::Dj(DjCommand::Param { param, value })]
-                    if *param == want && *value > 0.99),
-                "K{} → {want:?}, got {sent:?}",
-                knob + 1
-            );
+            let ok = match (want, sent.as_slice()) {
+                (DjParam::Tempo(d), [Command::Dj(DjCommand::TempoNudge { deck, .. })]) => *deck == d,
+                (_, [Command::Dj(DjCommand::Param { param, value })]) => {
+                    *param == want && *value > 0.99
+                }
+                _ => false,
+            };
+            assert!(ok, "K{} → {want:?}, got {sent:?}", knob + 1);
         }
+    }
+
+    #[test]
+    fn dj_tempo_knob_moves_relative_to_where_it_was() {
+        use jambox_core::DjCommand;
+        let map = MidiMap::default();
+        map.set_dj();
+        let profile = ControllerProfile::mpk_mini();
+        let turn = |value: u8| -> f32 {
+            let sent = dj_ingest(
+                &map,
+                MidiEvent::ControlChange {
+                    channel: 0,
+                    controller: profile.knob_ccs[3],
+                    value,
+                },
+                0,
+            );
+            match sent.as_slice() {
+                [Command::Dj(DjCommand::TempoNudge { deck: 0, delta })] => *delta,
+                other => panic!("CC {value}: {other:?}"),
+            }
+        };
+        assert_eq!(turn(100), 0.0, "first report only learns the knob position");
+        assert!((turn(101) - 1.0 / 127.0).abs() < 1e-3);
+        assert!((turn(90) + 11.0 / 127.0).abs() < 1e-3);
+        // A position learned on another page still counts: no jump on return.
+        map.set_drums();
+        let _ = map.interpret_with(
+            &profile,
+            MidiEvent::ControlChange {
+                channel: 0,
+                controller: profile.knob_ccs[3],
+                value: 20,
+            },
+            0,
+        );
+        map.set_dj();
+        assert!((turn(21) - 1.0 / 127.0).abs() < 1e-3);
     }
 
     #[test]

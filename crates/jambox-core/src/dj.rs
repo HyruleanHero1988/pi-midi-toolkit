@@ -15,10 +15,11 @@ use std::sync::Arc;
 use crate::dj_analysis::{detect_beat_grid, overview, BeatGrid, DJ_OVERVIEW_BINS};
 
 pub const DJ_DECKS: usize = 2;
-/// Tempo fader span: ±8 % varispeed (pitch follows).
-pub const DJ_TEMPO_RANGE: f32 = 0.08;
-/// Loop length is `2^exp` beats: 1/16 .. 8.
-pub const DJ_LOOP_EXP_MIN: i8 = -4;
+/// Tempo fader span: ±16 % varispeed (pitch follows). SYNC may set a value
+/// beyond it; TEMPO moves then only bring the deck back toward the range.
+pub const DJ_TEMPO_RANGE: f32 = 0.16;
+/// Loop length is `2^exp` beats: 1/32 .. 8.
+pub const DJ_LOOP_EXP_MIN: i8 = -5;
 pub const DJ_LOOP_EXP_MAX: i8 = 3;
 pub const DJ_LOOP_EXP_DEFAULT: i8 = 2;
 /// LOOP held at least this long is a roll: release resumes where the track
@@ -29,6 +30,10 @@ const JUMP_FADE_SEC: f32 = 0.003;
 const PARAM_SMOOTH_SEC: f32 = 0.015;
 const RATE_SMOOTH_SEC: f64 = 0.06;
 const FILTER_COEF_EVERY: usize = 16;
+/// Shortest loop worth engaging (right at the track start there may be no room).
+const MIN_LOOP_FRAMES: f64 = 32.0;
+/// Shortest loop crossfade (~0.3 ms): still an equal-power fade, not a cut.
+const MIN_LOOP_XF: u32 = 16;
 /// Phase-lock: correct a beat-phase error over about this long, at most ±1 %.
 const PLL_SEC: f64 = 0.5;
 const PLL_MAX: f64 = 0.01;
@@ -170,6 +175,13 @@ pub enum DjCommand {
         deck: u8,
         pos: f32,
     },
+    /// Move TEMPO by `delta` of full fader travel from wherever it is now
+    /// (hardware knob or touch drag), so a control that disagrees with the
+    /// value never makes it jump. Ends continuous sync.
+    TempoNudge {
+        deck: u8,
+        delta: f32,
+    },
 }
 
 /// Knob travel (0..1) below which XFADE is fully deck A: CC 32 of 127.
@@ -214,18 +226,29 @@ pub fn crossfader_gains(x: f32) -> (f32, f32) {
     (t.cos(), t.sin())
 }
 
-/// Tempo knob 0..1 → playback rate (center = 1.0, ±8 %). A tiny center
+/// Tempo fader 0..1 → playback rate (center = 1.0, ±16 %). A tiny center
 /// detent absorbs the MPK's 64/127 ≠ 0.5.
 pub fn tempo_ratio(unit: f32) -> f64 {
-    let mut x = (unit.clamp(0.0, 1.0) - 0.5) * 2.0;
+    tempo_ratio_unclamped(unit.clamp(0.0, 1.0) as f64)
+}
+
+/// [`tempo_ratio`] without the 0..1 clamp, for values SYNC put past the range.
+pub fn tempo_ratio_unclamped(unit: f64) -> f64 {
+    let mut x = (unit - 0.5) * 2.0;
     if x.abs() < 0.008 {
         x = 0.0;
     }
-    1.0 + (x * DJ_TEMPO_RANGE) as f64
+    1.0 + x * DJ_TEMPO_RANGE as f64
+}
+
+/// Fader position for a playback rate; outside 0..1 past the range.
+pub fn tempo_unit(ratio: f64) -> f64 {
+    0.5 + (ratio - 1.0) / (2.0 * DJ_TEMPO_RANGE as f64)
 }
 
 pub fn loop_label(exp: i8) -> &'static str {
     match exp.clamp(DJ_LOOP_EXP_MIN, DJ_LOOP_EXP_MAX) {
+        -5 => "1/32",
         -4 => "1/16",
         -3 => "1/8",
         -2 => "1/4",
@@ -445,8 +468,13 @@ impl DjFilter {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct LoopState {
-    start: f64,
+    /// Anchored on the grid line at or before the LOOP press. Halve / double
+    /// only move the start, so the loop never reaches past the press.
+    end: f64,
     exp: i8,
+    /// Earliest frame the start may reach: the track start, or the cue point
+    /// for a loop made during a CUE preview (only that audio was heard).
+    floor: f64,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -493,7 +521,9 @@ pub struct DjDeck {
     cue: f64,
     cue_preview: bool,
     level: Smoothed,
-    tempo_knob: f32,
+    /// TEMPO as a playback rate (1.0 = native). SYNC writes it; while synced
+    /// it keeps following the leader.
+    tempo: f64,
     rate: f64,
     filter: DjFilter,
     synced: bool,
@@ -521,7 +551,7 @@ impl DjDeck {
             cue: 0.0,
             cue_preview: false,
             level: Smoothed::new(DJ_DEFAULT_LEVEL),
-            tempo_knob: 0.5,
+            tempo: 1.0,
             rate: 1.0,
             filter: DjFilter::new(sr),
             synced: false,
@@ -561,7 +591,22 @@ impl DjDeck {
     fn loop_bounds(&self) -> Option<(f64, f64)> {
         let lp = self.lp?;
         let period = self.grid()?.period();
-        Some((lp.start, lp.start + loop_beats(lp.exp) * period))
+        let beats = loop_beats(lp.exp);
+        let len = beats * period;
+        let start = if lp.end - len >= lp.floor {
+            lp.end - len
+        } else {
+            // Doubling past the floor: stop at the earliest grid line still
+            // above it so the loop stays on the beat.
+            let unit = beats.min(1.0) * period;
+            let whole = ((lp.end - lp.floor) / unit).floor().max(0.0);
+            if whole > 0.0 {
+                lp.end - whole * unit
+            } else {
+                lp.floor
+            }
+        };
+        Some((start, lp.end))
     }
 
     pub fn position(&self) -> f64 {
@@ -585,41 +630,71 @@ impl DjDeck {
     fn jump_frames(&self, sr: f32) -> u32 {
         let mut n = (JUMP_FADE_SEC * sr) as u32;
         if let (Some(lp), Some(g)) = (self.lp, self.grid()) {
-            let quarter = (loop_beats(lp.exp) * g.period() / 4.0) as u32;
-            n = n.min(quarter.max(8));
+            // Tiny loops get a shorter fade so most of each pass is the
+            // looped audio itself (a 1/32 stutter stays sharp).
+            let eighth = (loop_beats(lp.exp) * g.period() / 8.0) as u32;
+            n = n.min(eighth.max(MIN_LOOP_XF));
         }
         n.max(2)
     }
 
-    fn engage_loop(&mut self, exp: i8) {
+    /// Backward-looking loop: it ends on the grid line at or before the
+    /// playhead (the loop's own resolution for sub-beat loops) and repeats
+    /// audio already heard. Returns false when there is no room before it.
+    fn engage_loop(&mut self, exp: i8, floor: f64, sr: f32) -> bool {
         let Some(g) = self.grid() else {
-            return;
+            return false;
         };
         let exp = exp.clamp(DJ_LOOP_EXP_MIN, DJ_LOOP_EXP_MAX);
-        // Start on the grid line at or before the playhead, at the loop's own
-        // resolution for sub-beat loops, so engaging never jumps.
         let step = loop_beats(exp).min(1.0);
-        let beat = g.beat_at(self.pos);
-        let start_beat = (beat / step).floor() * step;
-        self.lp = Some(LoopState {
-            start: g.frame_of_beat(start_beat),
+        let end_beat = (g.beat_at(self.pos) / step).floor() * step;
+        let end = g.frame_of_beat(end_beat).min(self.pos);
+        let lp = LoopState {
+            end,
             exp,
-        });
+            floor: floor.max(0.0),
+        };
+        self.lp = Some(lp);
+        match self.loop_bounds() {
+            Some((start, end)) if end - start >= MIN_LOOP_FRAMES => {
+                // Same beat phase, one loop back.
+                let to = start + (self.pos - end).rem_euclid(end - start);
+                let xf = self.jump_frames(sr);
+                self.jump(to, xf);
+                true
+            }
+            _ => {
+                self.lp = None;
+                false
+            }
+        }
     }
 
-    /// Halve (`-1`) or double (`+1`) a running loop. Start stays on its grid line.
+    /// Halve (`-1`) or double (`+1`) a running loop. The end stays put; only
+    /// the start moves.
     fn resize_loop(&mut self, delta: i8, sr: f32) {
-        let (Some(lp), Some(g)) = (self.lp, self.grid()) else {
+        let Some(lp) = self.lp else {
             return;
         };
         let exp = (lp.exp + delta).clamp(DJ_LOOP_EXP_MIN, DJ_LOOP_EXP_MAX);
         if exp == lp.exp {
             return;
         }
+        let before = self.loop_bounds();
         self.lp = Some(LoopState { exp, ..lp });
-        let len = loop_beats(exp) * g.period();
-        if self.pos >= lp.start + len {
-            let to = lp.start + (self.pos - lp.start).rem_euclid(len);
+        let (Some((old_start, _)), Some((start, end))) = (before, self.loop_bounds()) else {
+            return;
+        };
+        if delta > 0 && start >= old_start {
+            // Already reaching back to the track start.
+            self.lp = Some(lp);
+            return;
+        }
+        if self.pos < start {
+            // Halved past the playhead: same phase measured back from the end.
+            let len = end - start;
+            let back = (end - self.pos).rem_euclid(len);
+            let to = if back > 0.0 { end - back } else { start };
             let xf = self.jump_frames(sr);
             self.jump(to, xf);
         }
@@ -699,12 +774,12 @@ impl DjMixer {
     ) -> Option<Arc<DjTrack>> {
         let sr = self.sr;
         let d = &mut self.decks[deck.min(DJ_DECKS - 1)];
-        let tempo = d.tempo_knob;
+        let tempo = d.tempo;
         let level = d.level;
         let filter_knob = d.filter.knob.target;
         let old = std::mem::replace(&mut *d, DjDeck::new(sr)).track;
-        d.tempo_knob = tempo;
-        d.rate = tempo_ratio(tempo);
+        d.tempo = tempo;
+        d.rate = tempo;
         d.level = level;
         d.filter.set(filter_knob);
         d.filter.snap();
@@ -726,6 +801,7 @@ impl DjMixer {
                 d.loop_base = exp.clamp(DJ_LOOP_EXP_MIN, DJ_LOOP_EXP_MAX);
             }
             DjCommand::Seek { deck, pos } => self.seek(deck as usize, pos),
+            DjCommand::TempoNudge { deck, delta } => self.nudge_tempo(deck as usize, delta),
             DjCommand::Pad { deck, button, down } => {
                 let deck = (deck as usize).min(DJ_DECKS - 1);
                 match button {
@@ -753,8 +829,25 @@ impl DjMixer {
             DjParam::Master => self.master.target = value,
             DjParam::Level(d) => self.decks[(d as usize).min(DJ_DECKS - 1)].level.target = value,
             DjParam::Filter(d) => self.decks[(d as usize).min(DJ_DECKS - 1)].filter.set(value),
-            DjParam::Tempo(d) => self.decks[(d as usize).min(DJ_DECKS - 1)].tempo_knob = value,
+            DjParam::Tempo(d) => {
+                let d = &mut self.decks[(d as usize).min(DJ_DECKS - 1)];
+                d.synced = false;
+                d.tempo = tempo_ratio(value);
+            }
         }
+    }
+
+    /// Relative TEMPO move: no jump however far the control is from the value.
+    /// Past the range (from SYNC) it can only head back toward it.
+    fn nudge_tempo(&mut self, deck: usize, delta: f32) {
+        if !delta.is_finite() {
+            return;
+        }
+        let d = &mut self.decks[deck.min(DJ_DECKS - 1)];
+        d.synced = false;
+        let from = tempo_unit(d.tempo);
+        let to = (from + delta as f64).clamp(from.min(0.0), from.max(1.0));
+        d.tempo = tempo_ratio_unclamped(to);
     }
 
     fn seek(&mut self, deck: usize, pos: f32) {
@@ -865,6 +958,7 @@ impl DjMixer {
             return;
         }
         if self.decks[deck].synced {
+            // Keeps the matched TEMPO; only stops following the leader.
             self.decks[deck].synced = false;
             return;
         }
@@ -885,7 +979,8 @@ impl DjMixer {
         d.synced = true;
         d.sync_mult = best;
         d.pll = 0.0;
-        d.rate = leader_bpm * best / mine.bpm;
+        d.tempo = leader_bpm * best / mine.bpm;
+        d.rate = d.tempo;
         if self.decks[other].playing && self.decks[deck].playing {
             self.align_phase(deck, true);
         }
@@ -904,10 +999,16 @@ impl DjMixer {
                 d.loop_press_engaged = false;
             } else {
                 let base = d.loop_base;
-                d.engage_loop(base);
-                d.slip = Some(d.pos);
-                d.loop_pressed_at = Some(clock);
-                d.loop_press_engaged = true;
+                let pressed_at = d.pos;
+                let floor = if d.cue_preview { d.cue } else { 0.0 };
+                if d.engage_loop(base, floor, sr) {
+                    // A loop made while previewing keeps playing when CUE is
+                    // let go, like CUE held + PLAY.
+                    d.cue_preview = false;
+                    d.slip = Some(pressed_at);
+                    d.loop_pressed_at = Some(clock);
+                    d.loop_press_engaged = true;
+                }
             }
         } else if d.loop_press_engaged {
             d.loop_press_engaged = false;
@@ -970,10 +1071,10 @@ impl DjMixer {
         if d.synced {
             let o = &self.decks[1 - deck];
             if let (Some(mine), Some(theirs)) = (d.grid(), o.grid()) {
-                return o.rate * theirs.bpm * d.sync_mult / mine.bpm;
+                return o.tempo * theirs.bpm * d.sync_mult / mine.bpm;
             }
         }
-        tempo_ratio(d.tempo_knob)
+        d.tempo
     }
 
     fn update_pll(&mut self, deck: usize) {
@@ -1009,6 +1110,8 @@ impl DjMixer {
 
         let targets = [self.target_rate(0), self.target_rate(1)];
         for deck in 0..DJ_DECKS {
+            // Continuous sync shows up as the follower's TEMPO value.
+            self.decks[deck].tempo = targets[deck];
             self.update_pll(deck);
         }
 
@@ -1074,10 +1177,19 @@ impl DjMixer {
                     *shadow += inc;
                 }
                 if let Some((start, end)) = d.loop_bounds() {
-                    if d.pos >= end && end > start {
-                        let to = start + (d.pos - start).rem_euclid(end - start);
+                    let len = end - start;
+                    if len > 0.0 && d.pos >= end {
+                        let to = start + (d.pos - end).rem_euclid(len);
                         let xf = loop_xf(d);
                         d.jump(to, xf);
+                    } else if len > 0.0 && d.xf_left == 0 && d.pos + loop_xf(d) as f64 * inc >= end
+                    {
+                        // Fade the outgoing head out by the loop end, so audio
+                        // past the LOOP press never plays; the incoming head
+                        // arrives at the start in step with it.
+                        let remaining = end - d.pos;
+                        let xf = ((remaining / inc).ceil() as u32).max(2);
+                        d.jump(start - remaining, xf);
                     }
                 }
                 if d.pos >= frames {
@@ -1127,7 +1239,8 @@ impl DjMixer {
             s.track_id = d.track_id;
             s.level = d.level.target;
             s.filter = d.filter.knob.target;
-            s.tempo = d.tempo_knob;
+            s.tempo = tempo_unit(d.tempo).clamp(0.0, 1.0) as f32;
+            s.tempo_pct = ((d.tempo - 1.0) * 100.0) as f32;
             s.synced = d.synced;
             s.loop_exp = d.lp.map(|l| l.exp).unwrap_or(d.loop_base);
             let Some(track) = d.track.as_ref() else {
@@ -1139,11 +1252,11 @@ impl DjMixer {
             s.position_sec = (d.pos / tsr) as f32;
             s.duration_sec = track.duration_secs() as f32;
             s.cue_sec = (d.cue / tsr) as f32;
-            s.tempo_pct = ((d.rate - 1.0) * 100.0) as f32;
             if let Some(g) = track.grid {
                 s.has_grid = true;
                 s.bpm = g.bpm as f32;
-                s.effective_bpm = (g.bpm * d.rate) as f32;
+                // TEMPO, not the live rate: phase-lock wobble would make it flicker.
+                s.effective_bpm = (g.bpm * d.tempo) as f32;
                 s.beat = g.beat_at(d.pos) as f32;
             }
             if let Some((start, end)) = d.loop_bounds() {
@@ -1337,16 +1450,19 @@ mod tests {
     }
 
     #[test]
-    fn tempo_knob_is_plus_minus_eight_percent() {
-        assert!((tempo_ratio(0.0) - 0.92).abs() < 1e-6);
-        assert!((tempo_ratio(1.0) - 1.08).abs() < 1e-6);
+    fn tempo_knob_is_plus_minus_sixteen_percent() {
+        assert!((tempo_ratio(0.0) - 0.84).abs() < 1e-6);
+        assert!((tempo_ratio(1.0) - 1.16).abs() < 1e-6);
         assert_eq!(tempo_ratio(0.5), 1.0);
         assert_eq!(tempo_ratio(64.0 / 127.0), 1.0, "MPK center detent");
+        for unit in [0.0, 0.2, 0.75, 1.0] {
+            assert!((tempo_unit(tempo_ratio(unit)) - unit as f64).abs() < 1e-6);
+        }
     }
 
     #[test]
     fn varispeed_shifts_pitch_and_speed_together() {
-        for (knob, ratio) in [(1.0f32, 1.08f64), (0.0, 0.92), (0.5, 1.0)] {
+        for (knob, ratio) in [(1.0f32, 1.16f64), (0.0, 0.84), (0.5, 1.0)] {
             let mut m = mixer_with(0, DjTrack::with_grid(sine(440.0, 10.0, 0.5), SR, None));
             m.apply(DjCommand::Param {
                 param: DjParam::Tempo(0),
@@ -1422,22 +1538,28 @@ mod tests {
     }
 
     #[test]
-    fn loop_starts_on_the_grid_and_wraps() {
+    fn loop_ends_at_the_press_and_repeats_what_was_heard() {
         let first = 1_234.0;
         let mut m = looping_mixer(first);
-        seek_and_play(&mut m, 0, first + 10.3 * PERIOD_120);
+        let press = first + 10.3 * PERIOD_120;
+        seek_and_play(&mut m, 0, press);
         tap(&mut m, 0, DjButton::Loop);
         let (start, end) = m.deck(0).loop_bounds().expect("loop");
         assert_eq!(
-            start,
+            end,
             first + 10.0 * PERIOD_120,
-            "start snaps to the beat line"
+            "end snaps back to the passed beat"
         );
         assert_eq!(end - start, 4.0 * PERIOD_120, "4-beat default");
+        let p = m.deck(0).position();
+        assert!(
+            (p - (start + 0.3 * PERIOD_120)).abs() < 1e-6,
+            "jumps one loop back, same beat phase: {p}"
+        );
         for _ in 0..40 {
             let _ = render(&mut m, 7_919);
             let p = m.deck(0).position();
-            assert!(p >= start && p < end, "playhead {p} left the loop");
+            assert!(p >= start - 200.0 && p < end, "playhead {p} left the loop");
         }
         let status = m.status().decks[0];
         assert!(status.loop_active && !status.loop_rolling);
@@ -1449,30 +1571,33 @@ mod tests {
     }
 
     #[test]
-    fn halving_keeps_start_and_stays_on_the_grid() {
+    fn halve_and_double_keep_the_end_and_move_the_start() {
         let first = 777.0;
         let mut m = looping_mixer(first);
         m.apply(DjCommand::LoopBase { deck: 0, exp: 0 });
         seek_and_play(&mut m, 0, first + 10.7 * PERIOD_120);
         tap(&mut m, 0, DjButton::Loop);
-        let start = first + 10.0 * PERIOD_120;
-        assert_eq!(m.deck(0).loop_bounds().unwrap().0, start);
+        let end = first + 10.0 * PERIOD_120;
+        assert_eq!(
+            m.deck(0).loop_bounds().unwrap(),
+            (first + 9.0 * PERIOD_120, end)
+        );
         for exp in (DJ_LOOP_EXP_MIN..0).rev() {
             let before = m.deck(0).position();
             tap(&mut m, 0, DjButton::Cue); // CUE = HALVE while looping
             let (s, e) = m.deck(0).loop_bounds().unwrap();
             let len = loop_beats(exp) * PERIOD_120;
-            assert_eq!(s, start, "start fixed at exp {exp}");
+            assert_eq!(e, end, "end fixed at exp {exp}");
             assert!((e - s - len).abs() < 1e-9);
             let p = m.deck(0).position();
             assert!(p >= s && p < e);
-            let want = start + (before - start).rem_euclid(len);
+            let want = end - (end - before).rem_euclid(len);
             assert!(
-                (p - want).abs() < 1e-6,
+                (p - want).abs() < 1e-6 || before >= s,
                 "halving keeps the phase inside the loop"
             );
             // Every loop edge is a grid line at that resolution.
-            let edges = (e - first) / len;
+            let edges = (s - first) / len;
             assert!((edges - edges.round()).abs() < 1e-9);
             let _ = render(&mut m, 3_001);
         }
@@ -1480,9 +1605,10 @@ mod tests {
         assert_eq!(
             m.status().decks[0].loop_exp,
             DJ_LOOP_EXP_MIN,
-            "1/16 is the floor"
+            "1/32 is the floor"
         );
-        assert_eq!(loop_label(DJ_LOOP_EXP_MIN), "1/16");
+        assert_eq!(loop_label(DJ_LOOP_EXP_MIN), "1/32");
+        assert_eq!(loop_label(-4), "1/16");
         for _ in 0..12 {
             tap(&mut m, 0, DjButton::Sync); // SYNC = DOUBLE while looping
         }
@@ -1491,7 +1617,196 @@ mod tests {
             DJ_LOOP_EXP_MAX,
             "8 beats is the ceiling"
         );
-        assert_eq!(m.deck(0).loop_bounds().unwrap().0, start);
+        assert_eq!(
+            m.deck(0).loop_bounds().unwrap(),
+            (first + 2.0 * PERIOD_120, end)
+        );
+    }
+
+    #[test]
+    fn doubling_stops_at_the_track_start_on_the_beat() {
+        let first = 777.0;
+        let mut m = looping_mixer(first);
+        m.apply(DjCommand::LoopBase { deck: 0, exp: 0 });
+        seek_and_play(&mut m, 0, first + 2.5 * PERIOD_120);
+        tap(&mut m, 0, DjButton::Loop);
+        let end = first + 2.0 * PERIOD_120;
+        tap(&mut m, 0, DjButton::Sync); // 2 beats: fits
+        assert_eq!(m.deck(0).loop_bounds().unwrap(), (first, end));
+        tap(&mut m, 0, DjButton::Sync); // 4 beats would start before 0
+        assert_eq!(
+            m.deck(0).loop_bounds().unwrap(),
+            (first, end),
+            "clamped to the first beat"
+        );
+        assert_eq!(m.status().decks[0].loop_exp, 1, "no phantom doubling");
+        // Before the first full beat: the loop is the lead-in from frame 0.
+        let mut m = looping_mixer(first);
+        seek_and_play(&mut m, 0, first + 0.5);
+        tap(&mut m, 0, DjButton::Loop);
+        assert_eq!(m.deck(0).loop_bounds(), Some((0.0, first)));
+        // No room at all before the press: LOOP does nothing.
+        let mut m = looping_mixer(10.0);
+        seek_and_play(&mut m, 0, 10.5);
+        tap(&mut m, 0, DjButton::Loop);
+        assert!(m.deck(0).loop_bounds().is_none());
+        assert!(!m.status().decks[0].loop_active);
+    }
+
+    #[test]
+    fn a_32nd_note_stutter_is_sharp_and_click_free() {
+        let bpm = 174.0;
+        let track = DjTrack::with_grid(sine(200.0, 30.0, 0.5), SR, grid(bpm, 0.0));
+        let mut m = mixer_with(0, track);
+        m.apply(DjCommand::LoopBase {
+            deck: 0,
+            exp: DJ_LOOP_EXP_MIN,
+        });
+        seek_and_play(&mut m, 0, 20.37 * 60.0 * SR as f64 / bpm);
+        let steady = render(&mut m, 9_600);
+        pad(&mut m, 0, DjButton::Loop, true);
+        let s = m.status().decks[0];
+        assert_eq!(loop_label(s.loop_exp), "1/32");
+        let (start, end) = m.deck(0).loop_bounds().unwrap();
+        let len = end - start;
+        assert!(
+            (len - 60.0 * SR as f64 / bpm / 32.0).abs() < 1e-6,
+            "{len} frames"
+        );
+        let xf = m.deck(0).jump_frames(SR as f32);
+        assert!(
+            xf as f64 <= len / 8.0 && xf >= MIN_LOOP_XF,
+            "fade {xf} of a {len}-frame loop"
+        );
+        let out = render(&mut m, SR as usize);
+        let rms = |x: &[f32]| (x.iter().map(|s| s * s).sum::<f32>() / x.len() as f32).sqrt();
+        assert!(
+            rms(&out) > 0.85 * rms(&steady),
+            "fades must not eat the loop: {} vs {}",
+            rms(&out),
+            rms(&steady)
+        );
+        assert!(max_step(&out) < 0.05, "click: step {}", max_step(&out));
+        for _ in 0..50 {
+            let _ = render(&mut m, 997);
+            let p = m.deck(0).position();
+            assert!(p >= start - len && p < end, "stays in the 1/32 loop: {p}");
+        }
+        pad(&mut m, 0, DjButton::Loop, false);
+        assert!(!m.status().decks[0].loop_active);
+    }
+
+    #[test]
+    fn loop_during_cue_preview_survives_the_cue_release() {
+        for roll in [false, true] {
+            let mut m = looping_mixer(0.0);
+            let cue = 4.0 * PERIOD_120;
+            m.decks[0].pos = cue;
+            pad(&mut m, 0, DjButton::Cue, true); // sets the cue, previews from it
+            let _ = render(&mut m, (2.6 * PERIOD_120) as usize);
+            let press = m.deck(0).position();
+            pad(&mut m, 0, DjButton::Loop, true);
+            if !roll {
+                pad(&mut m, 0, DjButton::Loop, false);
+            }
+            let (start, end) = m.deck(0).loop_bounds().expect("loop over the preview");
+            assert_eq!(end, 6.0 * PERIOD_120, "end on the beat before the press");
+            assert_eq!(start, cue, "4 beats would reach before the cue: clamped");
+            tap(&mut m, 0, DjButton::Sync); // DOUBLE can't reach past it either
+            assert_eq!(m.deck(0).loop_bounds().unwrap(), (cue, end));
+            pad(&mut m, 0, DjButton::Cue, false);
+            let s = m.status().decks[0];
+            assert!(
+                s.playing && s.loop_active,
+                "roll {roll}: CUE release keeps the loop"
+            );
+            assert_eq!(s.loop_rolling, roll);
+            for _ in 0..10 {
+                let _ = render(&mut m, 9_001);
+                let p = m.deck(0).position();
+                assert!(p >= start - 200.0 && p < end, "roll {roll}: playhead {p}");
+            }
+            assert_eq!(m.deck(0).cue, cue, "cue point unchanged");
+            if roll {
+                pad(&mut m, 0, DjButton::Loop, false);
+                let elapsed = 10.0 * 9_001.0;
+                let p = m.deck(0).position();
+                assert!(
+                    (p - (press + elapsed)).abs() < 1.0,
+                    "roll release resumes where the preview would be, not the cue: {p}"
+                );
+                assert!(m.status().decks[0].playing);
+            }
+        }
+    }
+
+    /// A loud constant "vocal" starts right after the press; before it, a
+    /// quiet sine. Nothing louder than the sine may come out once the press's
+    /// own 3 ms fade is over, whatever HALVE / DOUBLE / roll does.
+    #[test]
+    fn loop_never_plays_past_the_press_under_any_halve_double_sequence() {
+        let first = 501.0;
+        let lead_in = 9.37 * PERIOD_120;
+        let press = (first + lead_in).floor() as usize;
+        let mut pcm = sine(200.0, 30.0, 0.2);
+        for (i, s) in pcm.iter_mut().enumerate() {
+            if i / 2 >= press {
+                *s = 0.9;
+            }
+        }
+        let mut seed = 0x2545_f491_u32;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed
+        };
+        for round in 0..12 {
+            let mut m = mixer_with(0, DjTrack::with_grid(pcm.clone(), SR, grid(120.0, first)));
+            m.apply(DjCommand::LoopBase {
+                deck: 0,
+                exp: (next() % 8) as i8 + DJ_LOOP_EXP_MIN,
+            });
+            let start_at = press - 4_000;
+            m.decks[0].pos = start_at as f64;
+            tap(&mut m, 0, DjButton::Play);
+            let roll = round % 3 == 0;
+            let _ = render(&mut m, press - start_at);
+            assert_eq!(m.deck(0).position(), press as f64);
+            pad(&mut m, 0, DjButton::Loop, true);
+            if !roll {
+                pad(&mut m, 0, DjButton::Loop, false);
+            }
+            let mut out = render(&mut m, 200);
+            out.clear();
+            for _ in 0..40 {
+                let button = if next() % 2 == 0 {
+                    DjButton::Cue
+                } else {
+                    DjButton::Sync
+                };
+                tap(&mut m, 0, button);
+                let (s, e) = m.deck(0).loop_bounds().expect("still looping");
+                assert!(
+                    e <= press as f64 && s >= 0.0 && s < e,
+                    "round {round}: {s}..{e}"
+                );
+                out.extend(render(&mut m, 200 + (next() % 9_000) as usize));
+                assert!(
+                    m.deck(0).position() < press as f64,
+                    "round {round}: playhead past press"
+                );
+            }
+            let loudest = out.iter().fold(0.0f32, |a, s| a.max(s.abs()));
+            assert!(
+                loudest < 0.2 * 1.5,
+                "round {round}: audio past the press leaked ({loudest})"
+            );
+            if roll {
+                pad(&mut m, 0, DjButton::Loop, false);
+                assert!(!m.status().decks[0].loop_active, "roll released");
+            }
+        }
     }
 
     #[test]
@@ -1746,11 +2061,132 @@ mod tests {
             "locked after a tempo move: {}",
             phase_err_ms(&m, 1)
         );
-        // SYNC again releases the follower back to its own tempo knob.
+        // SYNC again stops following but keeps the matched tempo.
+        let matched = m.status().decks[1].effective_bpm;
         tap(&mut m, 1, DjButton::Sync);
         let _ = render(&mut m, SR as usize);
         assert!(!m.status().decks[1].synced);
-        assert!((m.status().decks[1].effective_bpm - 126.0).abs() < 0.05);
+        assert!((m.status().decks[1].effective_bpm - matched).abs() < 0.01);
+    }
+
+    fn nudge(m: &mut DjMixer, deck: u8, delta: f32) {
+        m.apply(DjCommand::TempoNudge { deck, delta });
+    }
+
+    #[test]
+    fn sync_writes_the_matching_tempo_value() {
+        let mut m = sync_pair(120.0, 107.0);
+        tap(&mut m, 1, DjButton::Sync);
+        let s = m.status().decks[1];
+        let want = (120.0 / 107.0 - 1.0) * 100.0;
+        assert!(s.synced);
+        assert!(
+            (s.tempo_pct as f64 - want).abs() < 0.01,
+            "{} %",
+            s.tempo_pct
+        );
+        assert!((s.tempo_pct - 12.15).abs() < 0.01);
+        assert!(
+            (s.tempo as f64 - tempo_unit(120.0 / 107.0)).abs() < 1e-5,
+            "fader shows it"
+        );
+        assert!((s.effective_bpm - 120.0).abs() < 0.01);
+        assert!(
+            (s.bpm - 107.0).abs() < 1e-3,
+            "the track's own tempo is unchanged"
+        );
+        // Continuous sync: the leader moves, the follower's TEMPO follows.
+        m.apply(DjCommand::Param {
+            param: DjParam::Tempo(0),
+            value: tempo_unit(1.05) as f32,
+        });
+        let _ = render(&mut m, 512);
+        let s = m.status().decks[1];
+        assert!(s.synced);
+        assert!(
+            (s.effective_bpm - 126.0).abs() < 0.02,
+            "{}",
+            s.effective_bpm
+        );
+    }
+
+    #[test]
+    fn moving_tempo_after_sync_starts_from_the_synced_value() {
+        let mut m = sync_pair(120.0, 107.0);
+        tap(&mut m, 1, DjButton::Sync);
+        let synced = m.status().decks[1].tempo_pct;
+        // One MPK knob step down, wherever the physical knob is.
+        nudge(&mut m, 1, -1.0 / 127.0);
+        let s = m.status().decks[1];
+        assert!(!s.synced, "taking TEMPO drops continuous sync");
+        let step = 2.0 * DJ_TEMPO_RANGE * 100.0 / 127.0;
+        assert!(
+            (synced - s.tempo_pct - step).abs() < 0.01,
+            "{synced} → {}",
+            s.tempo_pct
+        );
+        // The leader no longer drags it along.
+        m.apply(DjCommand::Param {
+            param: DjParam::Tempo(0),
+            value: 0.9,
+        });
+        let _ = render(&mut m, 512);
+        assert!((m.status().decks[1].tempo_pct - s.tempo_pct).abs() < 1e-4);
+        // Easing all the way back lands exactly on the native tempo (detent).
+        for _ in 0..200 {
+            nudge(&mut m, 1, -1.0 / 127.0);
+            if m.status().decks[1].tempo_pct <= 0.0 {
+                break;
+            }
+        }
+        let s = m.status().decks[1];
+        assert_eq!(s.tempo_pct, 0.0);
+        assert!((s.effective_bpm - 107.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn tempo_nudges_glide_without_clicks() {
+        let mut m = sync_pair(120.0, 107.0);
+        tap(&mut m, 0, DjButton::Play); // follower alone
+        tap(&mut m, 1, DjButton::Sync);
+        let mut out = render(&mut m, 4_800);
+        for _ in 0..20 {
+            nudge(&mut m, 1, -1.0 / 127.0);
+            out.extend(render(&mut m, 480));
+        }
+        let slope = (TAU * 150.0 * 1.2 / SR as f64 * 0.3) as f32;
+        assert!(max_step(&out) < slope * 3.0, "step {}", max_step(&out));
+    }
+
+    #[test]
+    fn sync_past_the_range_keeps_the_match_and_only_eases_back() {
+        let mut m = sync_pair(125.0, 100.0);
+        tap(&mut m, 1, DjButton::Sync);
+        let s = m.status().decks[1];
+        assert!((s.tempo_pct - 25.0).abs() < 0.01, "{}", s.tempo_pct);
+        assert_eq!(s.tempo, 1.0, "fader pinned at the end");
+        assert!((s.effective_bpm - 125.0).abs() < 0.01);
+        nudge(&mut m, 1, 0.1);
+        assert!(
+            (m.status().decks[1].tempo_pct - 25.0).abs() < 0.01,
+            "no further out"
+        );
+        nudge(&mut m, 1, -0.1);
+        let pct = m.status().decks[1].tempo_pct;
+        assert!((pct - (25.0 - 0.1 * 32.0)).abs() < 0.01, "{pct}");
+    }
+
+    #[test]
+    fn an_absolute_tempo_set_also_ends_sync() {
+        let mut m = sync_pair(120.0, 107.0);
+        tap(&mut m, 1, DjButton::Sync);
+        m.apply(DjCommand::Param {
+            param: DjParam::Tempo(1),
+            value: 0.5,
+        });
+        let s = m.status().decks[1];
+        assert!(!s.synced);
+        assert_eq!(s.tempo_pct, 0.0);
     }
 
     #[test]

@@ -156,6 +156,10 @@ pub enum Request {
         deck: u8,
         pos: f32,
     },
+    DjTempoNudge {
+        deck: u8,
+        delta: f32,
+    },
     DjInfo,
     Status,
     /// Inject MIDI as if it arrived on the hardware input (touch/KAOSS, tests).
@@ -1048,6 +1052,12 @@ pub fn decode(request: Request) -> Result<Decoded, String> {
             Decoded::Command(Command::Dj(jambox_core::DjCommand::Seek {
                 deck: deck.min(jambox_core::DJ_DECKS as u8 - 1),
                 pos: if pos.is_finite() { pos.clamp(0.0, 1.0) } else { 0.0 },
+            }))
+        }
+        Request::DjTempoNudge { deck, delta } => {
+            Decoded::Command(Command::Dj(jambox_core::DjCommand::TempoNudge {
+                deck: deck.min(jambox_core::DJ_DECKS as u8 - 1),
+                delta: if delta.is_finite() { delta.clamp(-1.0, 1.0) } else { 0.0 },
             }))
         }
         Request::DjInfo => Decoded::DjInfo,

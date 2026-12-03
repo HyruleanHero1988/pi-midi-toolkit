@@ -4196,6 +4196,15 @@ impl NativeModel {
 
     fn apply_dj_slider(&mut self, index: usize, px: i32, outbox: &mut Outbox) {
         let track = self.layout.dj_slider(index);
+        if matches!(
+            jambox_core::DJ_KNOB_PARAMS.get(index),
+            Some(jambox_core::DjParam::Tempo(_))
+        ) {
+            self.dj
+                .drag_tempo(&self.status.dj, index, px, track.w, outbox);
+            self.mark_dirty();
+            return;
+        }
         let mut t = ((px - track.x) as f32 / track.w.max(1) as f32).clamp(0.0, 1.0);
         if jambox_core::DJ_KNOB_PARAMS.get(index) == Some(&jambox_core::DjParam::Crossfader) {
             t = jambox_core::xfade_from_knob(t);
@@ -6253,6 +6262,7 @@ impl NativeModel {
                         surface: Surface::DjSlider { index },
                         gate_on: false,
                     };
+                    self.dj.start_tempo_drag(index, px);
                     self.apply_dj_slider(index, px, outbox);
                 }
             }
@@ -18023,7 +18033,7 @@ mod tests {
         let mut model = NativeModel::new();
         model.set_mode(UiMode::Dj);
         let mut out = Outbox::new();
-        let track = model.layout.dj_slider(3);
+        let track = model.layout.dj_slider(1); // A LEVEL
         model.finger_down(1, track.x + track.w / 4, track.y + 10, &mut out);
         // Leaving the row vertically keeps the drag.
         model.finger_move(1, track.x + track.w, track.y - 40, &mut out);
@@ -18032,17 +18042,57 @@ mod tests {
             .take()
             .into_iter()
             .filter_map(|r| match r {
-                Request::DjParam { param, deck: 0, value } if param == "tempo" => Some(value),
+                Request::DjParam { param, deck: 0, value } if param == "level" => Some(value),
                 _ => None,
             })
             .collect();
         assert_eq!(values.len(), 2);
         assert!((values[0] - 0.25).abs() < 0.02 && values[1] > 0.99);
-        model.finger_down(2, track.x + 4, track.y + 10, &mut out);
+        let tempo = model.layout.dj_slider(3);
+        model.finger_down(2, tempo.x + 4, tempo.y + 10, &mut out);
         model.finger_up(2, &mut out);
+        model.finger_down(3, tempo.x + 4, tempo.y + 10, &mut out);
+        model.finger_up(3, &mut out);
         assert!(out.take().iter().any(
             |r| matches!(r, Request::DjParam { param, value, .. } if param == "tempo" && *value == 0.5)
-        ));
+        ), "double-tap TEMPO returns to the native tempo");
+    }
+
+    #[test]
+    fn dj_tempo_slider_moves_relative_to_the_synced_value() {
+        let mut model = NativeModel::new();
+        model.set_mode(UiMode::Dj);
+        model.status.dj.decks[0].loaded = true;
+        model.status.dj.decks[0].synced = true;
+        model.status.dj.decks[0].tempo_pct = 12.15;
+        let mut out = Outbox::new();
+        let track = model.layout.dj_slider(3); // A TEMPO
+        // Touch far left of the synced thumb: nothing moves.
+        model.finger_down(1, track.x + 10, track.y + 10, &mut out);
+        assert!(
+            !out.take().iter().any(|r| matches!(
+                r,
+                Request::DjParam { .. } | Request::DjTempoNudge { .. }
+            )),
+            "touching TEMPO never jumps it"
+        );
+        let step = track.w / 10;
+        model.finger_move(1, track.x + 10 - step, track.y + 10, &mut out);
+        model.finger_up(1, &mut out);
+        let nudges: Vec<f32> = out
+            .take()
+            .into_iter()
+            .filter_map(|r| match r {
+                Request::DjTempoNudge { deck: 0, delta } => Some(delta),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(nudges.len(), 1);
+        assert!((nudges[0] + 0.1).abs() < 0.01, "{nudges:?}");
+        let shown = model.dj.shown_slider(&model.status.dj, 3);
+        let pct = (jambox_core::tempo_ratio_unclamped(shown as f64) - 1.0) * 100.0;
+        let want = 12.15 + nudges[0] as f64 * 2.0 * jambox_core::DJ_TEMPO_RANGE as f64 * 100.0;
+        assert!((pct - want).abs() < 0.05, "eases down from the synced value: {pct} vs {want}");
     }
 
     #[test]
