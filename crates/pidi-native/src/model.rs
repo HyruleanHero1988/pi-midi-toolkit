@@ -528,6 +528,8 @@ pub struct NativeModel {
     pub song_files: Vec<PathBuf>,
     pub song_selected: usize,
     pub song_scroll: usize,
+    /// Last absolute CC per MPK knob on SONGS/LIBRARY (edge triggers for actions).
+    song_knob_prev: [u8; 8],
     pub library: crate::library::LibraryState,
     pub song_playing: bool,
     pub song_loop: bool,
@@ -995,6 +997,7 @@ impl NativeModel {
             song_files: Vec::new(),
             song_selected: 0,
             song_scroll: 0,
+            song_knob_prev: [64; 8],
             library: crate::library::LibraryState::new(crate::paths::track_library_dir()),
             song_playing: false,
             song_loop: false,
@@ -4031,6 +4034,9 @@ impl NativeModel {
         if self.apply_fm_midi(notice, outbox) {
             return;
         }
+        if crate::song_list_midi::apply(self, notice, outbox) {
+            return;
+        }
         if self.apply_phrase_pad_midi(notice, outbox) {
             return;
         }
@@ -4131,7 +4137,7 @@ impl NativeModel {
             .unwrap_or(from_connected)
     }
 
-    fn profile_for_notice(&self, notice: &MidiNotice) -> midi_core::ControllerProfile {
+    pub(crate) fn profile_for_notice(&self, notice: &MidiNotice) -> midi_core::ControllerProfile {
         if let Some(id) = notice.controller.as_deref() {
             midi_core::installed_profiles()
                 .into_iter()
@@ -9985,7 +9991,7 @@ impl NativeModel {
         );
     }
 
-    fn nudge_kaoss_bpm(&mut self, delta: f32, outbox: &mut Outbox) {
+    pub(crate) fn nudge_kaoss_bpm(&mut self, delta: f32, outbox: &mut Outbox) {
         // Whole-BPM steps so ±1 can land on 120 after coarse song tempos, etc.
         self.commit_kaoss_bpm(self.bpm.round() + delta, outbox);
     }
@@ -12576,7 +12582,7 @@ impl NativeModel {
     }
 
 
-    fn save_seq_as_song(&mut self) {
+    pub(crate) fn save_seq_as_song(&mut self) {
         let Some((events, length_ticks, _)) = self.seq.snapshot() else {
             self.status_line = "SEQ empty — record first".into();
             return;
@@ -12601,7 +12607,7 @@ impl NativeModel {
         }
     }
 
-    fn delete_selected_song(&mut self) {
+    pub(crate) fn delete_selected_song(&mut self) {
         if self.song_selected >= self.song_files.len() {
             self.status_line = "no song selected".into();
             return;
@@ -12615,7 +12621,7 @@ impl NativeModel {
         }
     }
 
-    fn select_song(&mut self, idx: usize, outbox: &mut Outbox) {
+    pub(crate) fn select_song(&mut self, idx: usize, outbox: &mut Outbox) {
         if idx >= self.song_files.len() {
             return;
         }
@@ -12642,7 +12648,7 @@ impl NativeModel {
         outbox.tempo(self.bpm);
     }
 
-    fn play_selected_song(&mut self, outbox: &mut Outbox) {
+    pub(crate) fn play_selected_song(&mut self, outbox: &mut Outbox) {
         let Some(path) = self.song_files.get(self.song_selected).cloned() else {
             self.status_line = "no songs in songs/".into();
             return;
@@ -12698,7 +12704,7 @@ impl NativeModel {
         true
     }
 
-    fn toggle_song_viz(&mut self) {
+    pub(crate) fn toggle_song_viz(&mut self) {
         if self.song_viz_open {
             self.close_song_viz();
             return;
@@ -12731,7 +12737,7 @@ impl NativeModel {
         self.song_origin = Some(Instant::now() + self.song_launch_delay());
     }
 
-    fn stop_song_clock(&mut self) {
+    pub(crate) fn stop_song_clock(&mut self) {
         self.song_playing = false;
         self.song_origin = None;
         self.song_elapsed_ticks = 0.0;

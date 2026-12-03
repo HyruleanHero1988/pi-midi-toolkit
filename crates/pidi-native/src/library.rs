@@ -194,6 +194,47 @@ impl LibraryState {
         }
     }
 
+    pub fn go_parent(&mut self) {
+        let Some(idx) = self
+            .entries
+            .iter()
+            .position(|e| e.kind == BrowseKind::Parent)
+        else {
+            return;
+        };
+        let parent = self.entries[idx].path.clone();
+        self.browse_dir = parent;
+        self.scroll = 0;
+        self.selected = 0;
+        self.rescan();
+        self.status_line = "up".into();
+    }
+
+    pub fn activate_selection(&mut self) {
+        let Some(entry) = self.entries.get(self.selected).cloned() else {
+            return;
+        };
+        match entry.kind {
+            BrowseKind::Parent => {
+                self.browse_dir = entry.path;
+                self.scroll = 0;
+                self.selected = 0;
+                self.rescan();
+            }
+            BrowseKind::Directory => {
+                self.browse_dir = entry.path;
+                self.scroll = 0;
+                self.selected = 0;
+                self.rescan();
+            }
+            BrowseKind::Track => {
+                if let Some(meta) = &entry.meta {
+                    self.status_line = meta.list_line();
+                }
+            }
+        }
+    }
+
     pub fn select_row(&mut self, row: usize) {
         let idx = self.scroll + row;
         if idx >= self.entries.len() {
