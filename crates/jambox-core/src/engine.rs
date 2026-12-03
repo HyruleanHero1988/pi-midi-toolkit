@@ -280,7 +280,7 @@ pub struct JamboxEngine {
     drum_level: f32,
     /// Mic / line gain. Starts at 0 so a hot USB mic cannot feedback until armed.
     input_level: f32,
-    /// 0 = hard left, 0.5 = center, 1 = hard right. Kaoss SWEEP / pan.
+    /// 0 = hard left, 0.5 = center, 1 = hard right. Kaoss FX PAN (output balance).
     sweep: f32,
     /// 0 = dual-mono keys, 1 = wavetable A/B split plus keyboard pan.
     stereo_width: f32,

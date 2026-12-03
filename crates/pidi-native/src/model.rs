@@ -600,7 +600,7 @@ pub struct NativeModel {
     pub drum_level: f32,
     /// USB mic / line trim (FX MIC / MIX MIC). Default 0 = muted.
     pub input_level: f32,
-    /// Left/right sweep (0 = L, 0.5 = center, 1 = R). Kaoss SWEEP.
+    /// Left/right sweep (0 = L, 0.5 = center, 1 = R). Kaoss FX PAN.
     pub sweep: f32,
     /// SEQ / songs key trim (MIX KEY). Phrase pads use `phrases[i].gain`.
     pub seq_level: f32,
@@ -9481,7 +9481,7 @@ impl NativeModel {
                 self.status_line = format!(
                     "F{} ← {}",
                     slot + 1,
-                    kaoss_ui::program(self.kaoss_program).label
+                    kaoss_ui::program(self.kaoss_program).display_label()
                 );
                 self.session_dirty = true;
                 self.mark_dirty();
@@ -9497,7 +9497,7 @@ impl NativeModel {
                 self.status_line = format!(
                     "F{} → {}",
                     slot + 1,
-                    kaoss_ui::program(self.kaoss_program).label
+                    kaoss_ui::program(self.kaoss_program).display_label()
                 );
             }
         }
@@ -9956,7 +9956,7 @@ impl NativeModel {
                     .position(|q| q.id == p.id)
                     .unwrap_or(0);
                 self.set_kaoss_program(idx, outbox);
-                self.status_line = format!("program {}", p.label);
+                self.status_line = format!("program {}", p.display_label());
             }
             KaossPicker::Scale => {
                 let s = kaoss_ui::scale_at(self.kaoss_show_all, index);
@@ -13584,7 +13584,7 @@ mod tests {
         );
         assert!(
             !batch.iter().any(|r| matches!(r, Request::Touch { .. })),
-            "SWEEP must not start a local pad note: {batch:?}"
+            "FX PAN must not start a local pad note: {batch:?}"
         );
         // Far right → hard right.
         model.finger_move(1, k.x + k.w - 4, k.y + k.h / 2, &mut out);
@@ -21444,5 +21444,46 @@ mod tests {
         let mut fresh = NativeModel::new();
         fresh.apply_session(&saved, &mut out);
         assert_eq!(fresh.kaoss_prog_favs[0] as usize, filter);
+    }
+
+    #[test]
+    fn kaoss_pan_status_lines_name_their_category() {
+        use kaoss_ui::KaossProgramFilter;
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        model.set_mode(UiMode::Kaoss);
+        let abs = |id: &str| {
+            kaoss_ui::KAOSS_PROGRAMS
+                .iter()
+                .position(|p| p.id == id)
+                .unwrap()
+        };
+        let (fx_pan, midi_pan) = (abs("sweep"), abs("pan"));
+
+        for (filter, target, want) in [
+            (KaossProgramFilter::Fx, fx_pan, "program FX PAN"),
+            (KaossProgramFilter::Midi, midi_pan, "program MIDI PAN"),
+        ] {
+            model.kaoss_prog_filter = filter;
+            model.toggle_kaoss_picker(KaossPicker::Program);
+            let row = kaoss_ui::program_picker_index(model.kaoss_show_all, filter, target)
+                .expect("PAN listed under its own filter");
+            model.apply_kaoss_picker(row, &mut out);
+            assert_eq!(model.kaoss_program, target);
+            assert_eq!(model.status_line, want);
+        }
+
+        model.toggle_kaoss_picker(KaossPicker::Program);
+        model.kaoss_prog_favs[0] = kaoss_ui::KAOSS_FAV_EMPTY;
+        model.kaoss_prog_favs[1] = kaoss_ui::KAOSS_FAV_EMPTY;
+        let (f1, f2) = (model.layout.kaoss_fav_cell(0), model.layout.kaoss_fav_cell(1));
+        tap(&mut model, 1, f1, &mut out);
+        assert_eq!(model.status_line, "F1 ← MIDI PAN");
+        model.set_kaoss_program(fx_pan, &mut out);
+        tap(&mut model, 2, f2, &mut out);
+        assert_eq!(model.status_line, "F2 ← FX PAN");
+        tap(&mut model, 3, f1, &mut out);
+        assert_eq!(model.kaoss_program, midi_pan);
+        assert_eq!(model.status_line, "F1 → MIDI PAN");
     }
 }

@@ -1373,7 +1373,7 @@ fn draw_kaoss(scene: &mut Scene, model: &NativeModel) {
             let label = if fav == kaoss_ui::KAOSS_FAV_EMPTY {
                 format!("F{}", i + 1)
             } else {
-                kaoss_ui::program(fav as usize).label.to_string()
+                kaoss_ui::program(fav as usize).display_label()
             };
             scene.text_centered(cell, &label, 0xffffff, 1);
         }
