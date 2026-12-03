@@ -480,6 +480,40 @@ impl Outbox {
         self.reliable.push_back(Request::TrackPreviewStop);
     }
 
+    /// Decode `path` into a DJ deck on the engine. Empty `path` ejects.
+    pub fn dj_load(&mut self, deck: u8, path: &Path, title: &str) {
+        self.reliable.push_back(Request::DjLoad {
+            deck,
+            path: path.to_string_lossy().into_owned(),
+            title: title.to_string(),
+        });
+    }
+
+    pub fn dj_pad(&mut self, deck: u8, button: jambox_core::DjButton, down: bool) {
+        self.reliable.push_back(Request::DjPad {
+            deck,
+            button: button.wire().to_string(),
+            down,
+        });
+    }
+
+    pub fn dj_param(&mut self, param: jambox_core::DjParam, value: f32) {
+        let (name, deck) = param.wire();
+        self.reliable.push_back(Request::DjParam {
+            param: name.to_string(),
+            deck,
+            value,
+        });
+    }
+
+    pub fn dj_loop_len(&mut self, deck: u8, exp: i8) {
+        self.reliable.push_back(Request::DjLoopLen { deck, exp });
+    }
+
+    pub fn dj_info(&mut self) {
+        self.reliable.push_back(Request::DjInfo);
+    }
+
     pub fn hello(&mut self) {
         self.reliable.push_front(Request::Hello {
             protocol: PROTOCOL_VERSION,
@@ -524,6 +558,8 @@ pub struct NativeClient {
     pub scope_sent: Instant,
     pub last_midi_ports: MidiPortsReply,
     pub last_audio_devices: AudioDevicesReply,
+    /// Newest `dj_info` reply, taken by the main loop.
+    pub last_dj_info: Option<jambox_protocol::DjInfoReply>,
     pub midi_inbox: Vec<MidiNotice>,
     /// Lab automation actions relayed via `{"cmd":"ui","action":…}`.
     pub ui_inbox: Vec<String>,
@@ -544,6 +580,7 @@ impl NativeClient {
             scope_sent: Instant::now(),
             last_midi_ports: MidiPortsReply::default(),
             last_audio_devices: AudioDevicesReply::default(),
+            last_dj_info: None,
             midi_inbox: Vec::new(),
             ui_inbox: Vec::new(),
             connected: false,
@@ -644,6 +681,7 @@ impl NativeClient {
                             Response::Midi(notice) => self.midi_inbox.push(notice),
                             Response::MidiPorts(ports) => self.last_midi_ports = ports,
                             Response::AudioDevices(devs) => self.last_audio_devices = devs,
+                            Response::DjInfo(info) => self.last_dj_info = Some(info),
                             Response::Ui { action } => self.ui_inbox.push(action),
                             _ => {}
                         }

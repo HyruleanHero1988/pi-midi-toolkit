@@ -548,6 +548,7 @@ pub fn build(model: &NativeModel) -> Scene {
             UiMode::Presets => draw_presets(&mut scene, model),
             UiMode::Songs => draw_songs(&mut scene, model),
             UiMode::Library => draw_library(&mut scene, model),
+            UiMode::Dj => draw_dj(&mut scene, model),
             UiMode::Map => draw_map(&mut scene, model),
             UiMode::Ports => draw_ports(&mut scene, model),
             UiMode::Settings => draw_settings(&mut scene, model),
@@ -4006,6 +4007,316 @@ fn draw_library(scene: &mut Scene, model: &NativeModel) {
     }
 }
 
+fn lighten(color: u32, amount: u32) -> u32 {
+    let ch = |shift: u32| (((color >> shift) & 0xff) + amount).min(0xff) << shift;
+    ch(16) | ch(8) | ch(0)
+}
+
+/// Longest prefix of `s` (with `…`) that fits `max_w` px at `scale`.
+fn fit_text(scene: &Scene, s: &str, max_w: i32, scale: i32) -> String {
+    if scene.measure_text(s, scale).0 <= max_w {
+        return s.to_string();
+    }
+    let chars: Vec<char> = s.chars().collect();
+    let mut keep = chars.len();
+    while keep > 0 {
+        keep -= 1;
+        let mut out: String = chars[..keep].iter().collect();
+        out.push('…');
+        if scene.measure_text(&out, scale).0 <= max_w {
+            return out;
+        }
+    }
+    String::new()
+}
+
+/// Left-aligned single line, vertically centred, clipped to `rect`.
+fn text_in(scene: &mut Scene, rect: Rect, s: &str, color: u32, scale: i32) {
+    let line = fit_text(scene, s, rect.w - 4, scale);
+    let (_, h) = scene.measure_text(&line, scale);
+    scene.text_scaled(rect.x + 2, rect.y + (rect.h - h) / 2, &line, color, scale);
+}
+
+fn text_right(scene: &mut Scene, rect: Rect, s: &str, color: u32, scale: i32) {
+    let line = fit_text(scene, s, rect.w - 4, scale);
+    let (w, h) = scene.measure_text(&line, scale);
+    scene.text_scaled(rect.x + rect.w - 2 - w, rect.y + (rect.h - h) / 2, &line, color, scale);
+}
+
+fn draw_dj(scene: &mut Scene, model: &NativeModel) {
+    let layout = model.layout;
+    let status = &model.status.dj;
+    if let Some(deck) = model.dj.picker {
+        draw_dj_picker(scene, model, deck as usize);
+    } else {
+        for deck in 0..2 {
+            draw_dj_deck(scene, model, deck);
+        }
+        for index in 0..Layout::DJ_SLIDER_COUNT {
+            let value = model.dj.shown_slider(status, index);
+            let label = crate::dj::slider_label(index, value);
+            let (color, bipolar) = match jambox_core::DJ_KNOB_PARAMS[index] {
+                jambox_core::DjParam::Crossfader => (0x98971a, Some(0.5)),
+                jambox_core::DjParam::Master => (0x98971a, None),
+                jambox_core::DjParam::Level(d) => (crate::dj::deck_color(d as usize), None),
+                jambox_core::DjParam::Filter(d) | jambox_core::DjParam::Tempo(d) => {
+                    (crate::dj::deck_color(d as usize), Some(0.5))
+                }
+            };
+            draw_row_slider(scene, layout.dj_slider(index), &label, value, color, bipolar);
+        }
+    }
+    for index in 0..8 {
+        let Some((deck, button)) = jambox_core::dj_grid_cell(index) else {
+            continue;
+        };
+        let deck = deck as usize;
+        let st = &status.decks[deck];
+        let cell = layout.dj_pad_cell(index);
+        let base = match button {
+            jambox_core::DjButton::Play if st.playing => 0x689d6a,
+            jambox_core::DjButton::Play => 0x3a5040,
+            jambox_core::DjButton::Cue | jambox_core::DjButton::Sync if st.loop_active => 0x7c6f64,
+            jambox_core::DjButton::Cue => 0x504945,
+            jambox_core::DjButton::Sync if st.synced => 0x076678,
+            jambox_core::DjButton::Sync => 0x3c3836,
+            jambox_core::DjButton::Loop if st.loop_rolling => 0xd79921,
+            jambox_core::DjButton::Loop if st.loop_active => 0xb57614,
+            jambox_core::DjButton::Loop => 0x3c3836,
+        };
+        let lit = model.dj.pad_flash[index] > 0 || model.dj.pad_held[index];
+        scene.fill_rect(cell, if lit { lighten(base, 0x30) } else { base });
+        scene.fill_rect(
+            Rect {
+                h: 4,
+                ..cell
+            },
+            crate::dj::deck_color(deck),
+        );
+        let label = crate::dj::pad_label(st, deck, button);
+        scene.text_centered(cell, &label, 0xffffff, 2);
+    }
+}
+
+fn draw_dj_deck(scene: &mut Scene, model: &NativeModel, deck: usize) {
+    let layout = model.layout;
+    let st = &model.status.dj.decks[deck];
+    let info = model.dj.deck_info(deck);
+    let color = crate::dj::deck_color(deck);
+    scene.fill_rect(layout.dj_deck_strip(deck), 0x1c1c28);
+
+    let load = layout.dj_load_btn(deck);
+    scene.fill_rect(load, color);
+    let letter = crate::dj::deck_letter(deck).to_string();
+    scene.text_centered(
+        Rect {
+            h: 48,
+            ..load
+        },
+        &letter,
+        0xffffff,
+        4,
+    );
+    scene.text_centered(
+        Rect {
+            y: load.y + 50,
+            h: load.h - 52,
+            ..load
+        },
+        "LOAD",
+        0xffffff,
+        2,
+    );
+
+    let (title, title_color) = match info {
+        Some(i) if i.loading => (format!("LOADING {}", i.title), 0xfabd2f),
+        Some(i) if !i.error.is_empty() => (format!("ERROR {}", i.error), 0xfb4934),
+        Some(i) if st.loaded && !i.title.is_empty() => (i.title.clone(), 0xfbf1c7),
+        _ if st.loaded => ("(untitled)".to_string(), 0xfbf1c7),
+        _ => ("EMPTY: TAP LOAD".to_string(), 0x928374),
+    };
+    text_in(scene, layout.dj_title_rect(deck), &title, title_color, 2);
+    let bpm = if !st.loaded {
+        String::new()
+    } else if st.bpm <= 0.0 {
+        "NO GRID".to_string()
+    } else if st.synced {
+        format!("SYNC {:.1}", st.bpm)
+    } else {
+        format!("{:.1} BPM", st.bpm)
+    };
+    if !bpm.is_empty() {
+        let bpm_color = if st.synced { 0x83a598 } else { 0xebdbb2 };
+        text_right(scene, layout.dj_bpm_rect(deck), &bpm, bpm_color, 2);
+    }
+
+    let wave = layout.dj_overview_rect(deck);
+    scene.fill_rect(wave, 0x14141c);
+    let dur = st.duration_sec.max(info.map(|i| i.duration_sec).unwrap_or(0.0));
+    let x_of = |sec: f32| -> i32 {
+        if dur <= 0.0 {
+            wave.x
+        } else {
+            wave.x + ((sec / dur).clamp(0.0, 1.0) * (wave.w - 1) as f32) as i32
+        }
+    };
+    if st.loop_active && st.loop_end_sec > st.loop_start_sec {
+        let x0 = x_of(st.loop_start_sec);
+        let x1 = x_of(st.loop_end_sec).max(x0 + 2);
+        scene.fill_rect(
+            Rect {
+                x: x0,
+                y: wave.y,
+                w: x1 - x0,
+                h: wave.h,
+            },
+            0x3c3020,
+        );
+    }
+    let play_x = x_of(st.position_sec);
+    if let Some(overview) = info.map(|i| &i.overview).filter(|o| !o.is_empty()) {
+        let mid = wave.y + wave.h / 2;
+        let mut x = 0;
+        while x < wave.w {
+            let bin = (x as usize * overview.len()) / wave.w.max(1) as usize;
+            let v = overview[bin.min(overview.len() - 1)] as i32;
+            let h = (v * (wave.h - 2) / 255).max(1);
+            let past = wave.x + x < play_x;
+            scene.fill_rect(
+                Rect {
+                    x: wave.x + x,
+                    y: mid - h / 2,
+                    w: 2,
+                    h,
+                },
+                if past { color } else { 0x665c54 },
+            );
+            x += 2;
+        }
+    }
+    if st.loaded {
+        let cue_x = x_of(st.cue_sec);
+        scene.fill_rect(
+            Rect {
+                x: cue_x,
+                y: wave.y,
+                w: 2,
+                h: wave.h,
+            },
+            0xfabd2f,
+        );
+        scene.fill_rect(
+            Rect {
+                x: play_x.min(wave.x + wave.w - 2),
+                y: wave.y,
+                w: 2,
+                h: wave.h,
+            },
+            0xffffff,
+        );
+    }
+
+    let beat_now = if st.loaded && st.bpm > 0.0 {
+        Some((st.beat.floor() as i64).rem_euclid(4) as usize)
+    } else {
+        None
+    };
+    for beat in 0..4 {
+        let fill = match beat_now {
+            Some(b) if b == beat && beat == 0 => lighten(color, 0x40),
+            Some(b) if b == beat => color,
+            _ => 0x303040,
+        };
+        scene.fill_rect(layout.dj_beat_cell(deck, beat), fill);
+    }
+    if st.loaded {
+        let mut time = format!(
+            "{}/{}",
+            crate::dj::clock(st.position_sec),
+            crate::dj::clock(dur)
+        );
+        if st.cue_sec > 0.0 {
+            time.push_str(&format!("  CUE {}", crate::dj::clock(st.cue_sec)));
+        }
+        text_in(scene, layout.dj_time_rect(deck), &time, 0xebdbb2, 2);
+    }
+
+    let chip = layout.dj_loop_chip(deck);
+    let exp = if st.loop_active {
+        st.loop_exp
+    } else {
+        model.dj.loop_base(&model.status.dj, deck)
+    };
+    let chip_fill = if st.loop_rolling {
+        0xd79921
+    } else if st.loop_active {
+        0xb57614
+    } else {
+        0x303040
+    };
+    scene.fill_rect(chip, chip_fill);
+    let chip_label = format!("LOOP {}", jambox_core::loop_label(exp));
+    scene.text_centered(chip, &chip_label, 0xffffff, 2);
+}
+
+fn draw_dj_picker(scene: &mut Scene, model: &NativeModel, deck: usize) {
+    let layout = model.layout;
+    let lib = &model.library;
+    scene.fill_rect(layout.dj_picker_rect(), 0x1c1c28);
+    let title = format!(
+        "LOAD DECK {}  {} tracks",
+        crate::dj::deck_letter(deck),
+        lib.entries.len()
+    );
+    text_in(
+        scene,
+        layout.dj_picker_title(),
+        &title,
+        crate::dj::deck_color(deck) | 0x404040,
+        2,
+    );
+    let cancel = layout.dj_picker_cancel();
+    scene.fill_rect(cancel, 0x504945);
+    scene.text_centered(cancel, "CANCEL", 0xffffff, 2);
+
+    let loaded_path = model.dj.deck_info(deck).map(|i| i.path.as_str()).unwrap_or("");
+    let visible = layout.dj_picker_visible_rows();
+    for row in 0..visible {
+        let idx = model.dj.picker_scroll + row;
+        let cell = layout.dj_picker_row(row);
+        let Some(entry) = lib.entries.get(idx) else {
+            scene.fill_rect(cell, 0x14141c);
+            if row == 0 && lib.entries.is_empty() {
+                text_in(scene, cell, "No tracks yet: copy some in LIBRARY", 0x928374, 2);
+            }
+            continue;
+        };
+        let current = !loaded_path.is_empty() && entry.path.to_string_lossy() == loaded_path;
+        scene.fill_rect(cell, if current { 0x3d4f6a } else { 0x282838 });
+        let label = lib.row_label(idx);
+        text_in(
+            scene,
+            Rect {
+                x: cell.x + 8,
+                w: cell.w - 8,
+                ..cell
+            },
+            &label,
+            0xfbf1c7,
+            2,
+        );
+    }
+    let can_up = model.dj.picker_scroll > 0;
+    let can_down = model.dj.picker_scroll + visible < lib.entries.len();
+    for (rect, label, live) in [
+        (layout.dj_picker_up(), "UP", can_up),
+        (layout.dj_picker_down(), "DOWN", can_down),
+    ] {
+        scene.fill_rect(rect, if live { 0x3d4f6a } else { 0x24242e });
+        scene.text_centered(rect, label, if live { 0xffffff } else { 0x665c54 }, 2);
+    }
+}
+
 fn draw_songs(scene: &mut Scene, model: &NativeModel) {
     let layout = model.layout;
     scene.fill_rect(layout.song_list, 0x1c1c28);
@@ -5528,6 +5839,172 @@ mod tests {
         let (x0, y0, x1, y1) = glyph_box(g);
         let (cx, cy) = ((x0 + x1) * 0.5, (y0 + y1) * 0.5);
         cx >= r.x as f32 && cx < (r.x + r.w) as f32 && cy >= r.y as f32 && cy < (r.y + r.h) as f32
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    enum DjCase {
+        Empty,
+        Loaded,
+        Extreme,
+        Picker,
+    }
+
+    fn dj_model(style: FontStyle, case: DjCase) -> NativeModel {
+        use jambox_protocol::{DjDeckInfo, DjDeckStatusReply, DjInfoReply};
+        let mut m = NativeModel::new();
+        m.font_style = style;
+        m.set_mode(UiMode::Dj);
+        let long = "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW";
+        let extreme = matches!(case, DjCase::Extreme | DjCase::Picker);
+        if !matches!(case, DjCase::Empty) {
+            m.dj.set_info(DjInfoReply {
+                gen: 1,
+                decks: (0..2)
+                    .map(|d| DjDeckInfo {
+                        path: format!("/music/{d}.mp3"),
+                        title: if extreme { long.into() } else { "Track Two - Artist".into() },
+                        bpm: 174.0,
+                        duration_sec: 899.0,
+                        overview: (0..480).map(|i| (i * 7 % 256) as u8).collect(),
+                        loading: extreme && d == 1,
+                        error: String::new(),
+                    })
+                    .collect(),
+            });
+            for d in 0..2 {
+                m.status.dj.decks[d] = DjDeckStatusReply {
+                    loaded: true,
+                    playing: true,
+                    position_sec: 898.0,
+                    duration_sec: 899.0,
+                    cue_sec: if extreme { 897.0 } else { 0.0 },
+                    bpm: 187.9,
+                    beat: 3.5,
+                    tempo_pct: 8.0,
+                    level: 1.0,
+                    filter: if d == 0 { 0.0 } else { 1.0 },
+                    tempo: if extreme { 0.0 } else { 1.0 },
+                    synced: d == 1,
+                    loop_active: extreme,
+                    loop_rolling: extreme && d == 0,
+                    loop_exp: if extreme { jambox_core::DJ_LOOP_EXP_MIN } else { 2 },
+                    loop_start_sec: 890.0,
+                    loop_end_sec: 890.1,
+                };
+            }
+            m.status.dj.crossfader = 1.0;
+            m.status.dj.master = 1.0;
+        }
+        if matches!(case, DjCase::Picker) {
+            m.library.entries = (0..9)
+                .map(|i| pidi_tracks::BrowseEntry {
+                    kind: pidi_tracks::BrowseKind::Track,
+                    path: format!("/music/{i}.mp3").into(),
+                    name: format!("{i} {long}.mp3"),
+                    meta: None,
+                })
+                .collect();
+            m.dj.open_picker(0);
+            m.dj.picker_scroll = 2;
+        }
+        m
+    }
+
+    #[test]
+    fn dj_screen_text_stays_in_its_box_and_never_overlaps() {
+        for style in [FontStyle::Retro, FontStyle::Smooth] {
+            for case in [DjCase::Empty, DjCase::Loaded, DjCase::Extreme, DjCase::Picker] {
+                let model = dj_model(style, case);
+                let layout = model.layout;
+                let scene = build(&model);
+                let tag = format!("{style:?} {case:?}");
+                let body: Vec<&GlyphQuad> = scene
+                    .glyphs
+                    .iter()
+                    .filter(|g| g.y >= HUD_H as f32)
+                    .collect();
+                assert!(!body.is_empty(), "{tag}: no text");
+                for g in &body {
+                    assert!(
+                        g.x >= 0.0 && g.x + g.w <= SCREEN_W as f32 && g.y + g.h <= SCREEN_H as f32,
+                        "{tag}: glyph off screen {:?}",
+                        glyph_box(g)
+                    );
+                }
+                // Retro is monospace, so any glyph overlap is two strings on top
+                // of each other. Smooth kerns lowercase pairs ("mp") by a pixel
+                // or two; there the per-box check below carries the guarantee
+                // (layout tests already prove the boxes are disjoint).
+                if style == FontStyle::Retro {
+                    for (i, a) in body.iter().enumerate() {
+                        let (ax0, ay0, ax1, ay1) = glyph_box(a);
+                        for b in &body[i + 1..] {
+                            let (bx0, by0, bx1, by1) = glyph_box(b);
+                            let ow = ax1.min(bx1) - ax0.max(bx0);
+                            let oh = ay1.min(by1) - ay0.max(by0);
+                            assert!(
+                                !(ow > 1.5 && oh > 1.5),
+                                "{tag}: glyphs overlap at {:?} / {:?}",
+                                glyph_box(a),
+                                glyph_box(b)
+                            );
+                        }
+                    }
+                }
+
+                // Every labelled box keeps its text inside, and every glyph
+                // belongs to one of them.
+                let mut boxes: Vec<Rect> = (0..8).map(|i| layout.dj_pad_cell(i)).collect();
+                if model.dj.picker.is_some() {
+                    boxes.push(layout.dj_picker_title());
+                    boxes.push(layout.dj_picker_cancel());
+                    boxes.push(layout.dj_picker_up());
+                    boxes.push(layout.dj_picker_down());
+                    for row in 0..layout.dj_picker_visible_rows() {
+                        boxes.push(layout.dj_picker_row(row));
+                    }
+                    for rect in [layout.dj_picker_cancel(), layout.dj_picker_up()] {
+                        assert!(body.iter().any(|g| center_in(g, rect)), "{tag}: {rect:?} unlabeled");
+                    }
+                } else {
+                    for index in 0..Layout::DJ_SLIDER_COUNT {
+                        let rect = layout.dj_slider(index);
+                        assert!(body.iter().any(|g| center_in(g, rect)), "{tag}: slider {index} unlabeled");
+                        boxes.push(rect);
+                    }
+                    for deck in 0..2 {
+                        boxes.push(layout.dj_load_btn(deck));
+                        boxes.push(layout.dj_title_rect(deck));
+                        boxes.push(layout.dj_bpm_rect(deck));
+                        boxes.push(layout.dj_time_rect(deck));
+                        boxes.push(layout.dj_loop_chip(deck));
+                        assert!(
+                            body.iter().any(|g| center_in(g, layout.dj_loop_chip(deck))),
+                            "{tag}: loop length must be on screen"
+                        );
+                    }
+                }
+                for g in &body {
+                    let owner = boxes.iter().find(|r| center_in(g, **r));
+                    let Some(owner) = owner else {
+                        panic!("{tag}: stray glyph {:?}", glyph_box(g));
+                    };
+                    assert!(inside(g, *owner), "{tag}: text spills out of {owner:?}: {:?}", glyph_box(g));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn dj_shows_loop_length_and_halve_double_labels() {
+        let model = dj_model(FontStyle::Retro, DjCase::Extreme);
+        let scene = build(&model);
+        let chip = model.layout.dj_loop_chip(0);
+        let chars = scene.glyphs.iter().filter(|g| center_in(g, chip)).count();
+        assert_eq!(chars, "LOOP 1/16".chars().count());
+        let st = &model.status.dj.decks[0];
+        assert_eq!(crate::dj::pad_label(st, 0, jambox_core::DjButton::Cue), "A HALVE");
+        assert_eq!(crate::dj::pad_label(st, 0, jambox_core::DjButton::Loop), "A ROLL 1/16");
     }
 
     fn fm_model(style: FontStyle, extreme: bool, keys: bool) -> NativeModel {

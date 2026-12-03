@@ -1,0 +1,321 @@
+//! DJ page: touch remote for the engine's two decks plus the track picker.
+//!
+//! Audio, beat analysis, and MPK pad/knob routing all live in jambox-engine
+//! (`knob_map "dj"`); this side only sends requests and draws status.
+
+use std::time::{Duration, Instant};
+
+use jambox_core::{dj_grid_cell, loop_label, DjButton, DjParam, DJ_KNOB_PARAMS, DJ_LOOP_EXP_MAX};
+use jambox_protocol::{DjDeckStatusReply, DjInfoReply, DjStatusReply};
+
+use crate::client::Outbox;
+
+/// Shortest loop the length chip offers; shorter ones come from HALVE.
+pub const DJ_CHIP_EXP_MIN: i8 = -2;
+/// A touched slider shows the finger's value this long before status takes over.
+const SLIDER_HOLD: Duration = Duration::from_millis(300);
+const PAD_FLASH_FRAMES: u8 = 10;
+
+#[derive(Debug, Default)]
+pub struct DjUi {
+    /// Deck the picker is loading, if open.
+    pub picker: Option<u8>,
+    /// First visible library entry in the picker.
+    pub picker_scroll: usize,
+    pub info: DjInfoReply,
+    info_requested: Option<u32>,
+    pub pad_flash: [u8; 8],
+    /// Screen pads held down right now.
+    pub pad_held: [bool; 8],
+    pub slider_tap: Option<(usize, Instant)>,
+    slider_local: [Option<(f32, Instant)>; 8],
+    /// Chip taps not yet reflected in status (rapid taps keep stepping).
+    loop_base_local: [Option<(i8, Instant)>; 2],
+}
+
+pub fn deck_letter(deck: usize) -> char {
+    if deck == 0 {
+        'A'
+    } else {
+        'B'
+    }
+}
+
+pub fn deck_color(deck: usize) -> u32 {
+    if deck == 0 {
+        0x458588
+    } else {
+        0xd65d0e
+    }
+}
+
+/// `m:ss`, clamped to non-negative.
+pub fn clock(sec: f32) -> String {
+    let total = sec.max(0.0) as u32;
+    format!("{}:{:02}", total / 60, total % 60)
+}
+
+pub fn slider_value(status: &DjStatusReply, index: usize) -> f32 {
+    match DJ_KNOB_PARAMS[index.min(7)] {
+        DjParam::Crossfader => status.crossfader,
+        DjParam::Master => status.master,
+        DjParam::Level(d) => status.decks[d as usize].level,
+        DjParam::Filter(d) => status.decks[d as usize].filter,
+        DjParam::Tempo(d) => status.decks[d as usize].tempo,
+    }
+}
+
+/// Short label with the live value, in knob order.
+pub fn slider_label(index: usize, value: f32) -> String {
+    match DJ_KNOB_PARAMS[index.min(7)] {
+        DjParam::Crossfader => "XFADE".to_string(),
+        DjParam::Master => format!("MASTER {:.0}%", value * 100.0),
+        DjParam::Level(d) => format!("{} LEVEL {:.0}", deck_letter(d as usize), value * 100.0),
+        DjParam::Filter(d) => {
+            let letter = deck_letter(d as usize);
+            let off = (value - 0.5).abs() < 0.03;
+            if off {
+                format!("{letter} FILTER")
+            } else if value < 0.5 {
+                format!("{letter} LP {:.0}", (0.5 - value) * 200.0)
+            } else {
+                format!("{letter} HP {:.0}", (value - 0.5) * 200.0)
+            }
+        }
+        DjParam::Tempo(d) => format!(
+            "{} TEMPO {:+.1}%",
+            deck_letter(d as usize),
+            (jambox_core::tempo_ratio(value) - 1.0) * 100.0
+        ),
+    }
+}
+
+/// Pad label: CUE / SYNC turn into HALVE / DOUBLE while that deck loops.
+pub fn pad_label(deck: &DjDeckStatusReply, deck_index: usize, button: DjButton) -> String {
+    let letter = deck_letter(deck_index);
+    let looping = deck.loop_active;
+    match button {
+        DjButton::Play if deck.playing => format!("{letter} PAUSE"),
+        DjButton::Play => format!("{letter} PLAY"),
+        DjButton::Cue if looping => format!("{letter} HALVE"),
+        DjButton::Cue => format!("{letter} CUE"),
+        DjButton::Sync if looping => format!("{letter} DOUBLE"),
+        DjButton::Sync => format!("{letter} SYNC"),
+        DjButton::Loop if deck.loop_rolling => format!("{letter} ROLL {}", loop_label(deck.loop_exp)),
+        DjButton::Loop => format!("{letter} LOOP {}", loop_label(deck.loop_exp)),
+    }
+}
+
+impl DjUi {
+    pub fn set_info(&mut self, info: DjInfoReply) {
+        self.info = info;
+    }
+
+    pub fn deck_info(&self, deck: usize) -> Option<&jambox_protocol::DjDeckInfo> {
+        self.info.decks.get(deck)
+    }
+
+    /// Per frame on the DJ page: refetch titles/overviews when the engine's
+    /// generation moves, and fade pad flashes.
+    pub fn tick(&mut self, status: &DjStatusReply, outbox: &mut Outbox) {
+        if status.info_gen != self.info.gen && self.info_requested != Some(status.info_gen) {
+            self.info_requested = Some(status.info_gen);
+            outbox.dj_info();
+        }
+        for flash in &mut self.pad_flash {
+            *flash = flash.saturating_sub(1);
+        }
+    }
+
+    pub fn flash_pad(&mut self, index: usize) {
+        if let Some(f) = self.pad_flash.get_mut(index) {
+            *f = PAD_FLASH_FRAMES;
+        }
+    }
+
+    pub fn pad(&mut self, index: usize, down: bool, outbox: &mut Outbox) {
+        let Some((deck, button)) = dj_grid_cell(index) else {
+            return;
+        };
+        self.pad_held[index] = down;
+        if down {
+            self.flash_pad(index);
+        }
+        outbox.dj_pad(deck, button, down);
+    }
+
+    pub fn set_slider(&mut self, index: usize, value: f32, outbox: &mut Outbox) {
+        let value = value.clamp(0.0, 1.0);
+        let Some(param) = DJ_KNOB_PARAMS.get(index).copied() else {
+            return;
+        };
+        self.slider_local[index] = Some((value, Instant::now()));
+        outbox.dj_param(param, value);
+    }
+
+    pub fn reset_slider(&mut self, index: usize, outbox: &mut Outbox) {
+        if let Some(param) = DJ_KNOB_PARAMS.get(index) {
+            self.set_slider(index, param.default_value(), outbox);
+        }
+    }
+
+    pub fn shown_slider(&self, status: &DjStatusReply, index: usize) -> f32 {
+        match self.slider_local.get(index).copied().flatten() {
+            Some((value, at)) if at.elapsed() < SLIDER_HOLD => value,
+            _ => slider_value(status, index),
+        }
+    }
+
+    /// Length the next loop starts at (`2^exp` beats).
+    pub fn loop_base(&self, status: &DjStatusReply, deck: usize) -> i8 {
+        let deck = deck.min(1);
+        match self.loop_base_local[deck] {
+            Some((exp, at)) if at.elapsed() < SLIDER_HOLD => exp,
+            _ => status.decks[deck].loop_exp,
+        }
+    }
+
+    /// Length chip: 1/4 → 1/2 → 1 → 2 → 4 → 8 → 1/4. Applies to the next loop.
+    pub fn cycle_loop_base(&mut self, status: &DjStatusReply, deck: usize, outbox: &mut Outbox) -> i8 {
+        let deck = deck.min(1);
+        let current = self.loop_base(status, deck);
+        let next = if current >= DJ_LOOP_EXP_MAX {
+            DJ_CHIP_EXP_MIN
+        } else {
+            (current + 1).max(DJ_CHIP_EXP_MIN)
+        };
+        self.loop_base_local[deck] = Some((next, Instant::now()));
+        outbox.dj_loop_len(deck as u8, next);
+        next
+    }
+
+    pub fn open_picker(&mut self, deck: u8) {
+        self.picker = Some(deck.min(1));
+        self.picker_scroll = 0;
+    }
+
+    pub fn close_picker(&mut self) {
+        self.picker = None;
+    }
+
+    pub fn scroll_picker(&mut self, delta: isize, visible: usize, total: usize) {
+        let max = total.saturating_sub(visible);
+        let next = (self.picker_scroll as isize + delta).clamp(0, max as isize);
+        self.picker_scroll = next as usize;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jambox_protocol::Request;
+
+    #[test]
+    fn info_is_fetched_once_per_generation() {
+        let mut ui = DjUi::default();
+        let mut outbox = Outbox::new();
+        let mut status = DjStatusReply::default();
+        ui.tick(&status, &mut outbox);
+        assert!(outbox.take().is_empty(), "nothing loaded yet");
+        status.info_gen = 3;
+        ui.tick(&status, &mut outbox);
+        ui.tick(&status, &mut outbox);
+        let sent = outbox.take();
+        assert_eq!(sent.iter().filter(|r| matches!(r, Request::DjInfo)).count(), 1);
+        ui.set_info(DjInfoReply {
+            gen: 3,
+            decks: Vec::new(),
+        });
+        ui.tick(&status, &mut outbox);
+        assert!(outbox.take().is_empty());
+    }
+
+    #[test]
+    fn screen_pads_mirror_the_mpk() {
+        let mut ui = DjUi::default();
+        let mut outbox = Outbox::new();
+        ui.pad(4, true, &mut outbox);
+        ui.pad(3, false, &mut outbox);
+        let sent = outbox.take();
+        assert!(matches!(
+            &sent[0],
+            Request::DjPad { deck: 0, button, down: true } if button == "play"
+        ));
+        assert!(matches!(
+            &sent[1],
+            Request::DjPad { deck: 1, button, down: false } if button == "loop"
+        ));
+    }
+
+    #[test]
+    fn sliders_send_knob_order_params() {
+        let mut ui = DjUi::default();
+        let mut outbox = Outbox::new();
+        for index in 0..8 {
+            ui.set_slider(index, 0.25, &mut outbox);
+        }
+        let names: Vec<(String, u8)> = outbox
+            .take()
+            .into_iter()
+            .filter_map(|r| match r {
+                Request::DjParam { param, deck, .. } => Some((param, deck)),
+                _ => None,
+            })
+            .collect();
+        let want = [
+            ("xfade", 0),
+            ("level", 0),
+            ("level", 1),
+            ("filter", 0),
+            ("filter", 1),
+            ("tempo", 0),
+            ("tempo", 1),
+            ("master", 0),
+        ];
+        assert_eq!(names.len(), 8);
+        for ((name, deck), (wn, wd)) in names.iter().zip(want) {
+            assert_eq!((name.as_str(), *deck), (wn, wd));
+        }
+        assert_eq!(ui.shown_slider(&DjStatusReply::default(), 3), 0.25);
+    }
+
+    #[test]
+    fn loop_chip_cycles_quarter_to_eight_beats() {
+        let mut ui = DjUi::default();
+        let mut outbox = Outbox::new();
+        let mut status = DjStatusReply::default();
+        status.decks[0].loop_exp = jambox_core::DJ_LOOP_EXP_DEFAULT;
+        let mut seen = Vec::new();
+        for _ in 0..6 {
+            seen.push(loop_label(ui.cycle_loop_base(&status, 0, &mut outbox)));
+        }
+        assert_eq!(seen, ["8", "1/4", "1/2", "1", "2", "4"]);
+        let sent = outbox.take();
+        assert!(matches!(sent.last(), Some(Request::DjLoopLen { deck: 0, exp: 2 })));
+    }
+
+    #[test]
+    fn pads_relabel_while_looping() {
+        let mut deck = DjDeckStatusReply {
+            loop_exp: -3,
+            ..Default::default()
+        };
+        assert_eq!(pad_label(&deck, 0, DjButton::Cue), "A CUE");
+        deck.loop_active = true;
+        assert_eq!(pad_label(&deck, 0, DjButton::Cue), "A HALVE");
+        assert_eq!(pad_label(&deck, 0, DjButton::Sync), "A DOUBLE");
+        assert_eq!(pad_label(&deck, 0, DjButton::Loop), "A LOOP 1/8");
+        deck.loop_rolling = true;
+        assert_eq!(pad_label(&deck, 1, DjButton::Loop), "B ROLL 1/8");
+    }
+
+    #[test]
+    fn picker_scroll_stays_in_range() {
+        let mut ui = DjUi::default();
+        ui.open_picker(1);
+        ui.scroll_picker(5, 5, 7);
+        assert_eq!(ui.picker_scroll, 2);
+        ui.scroll_picker(-10, 5, 7);
+        assert_eq!(ui.picker_scroll, 0);
+    }
+}

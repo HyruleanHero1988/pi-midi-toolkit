@@ -17,6 +17,8 @@ pub enum UiMode {
     Arp,
     Songs,
     Library,
+    /// Two-deck DJ mixer (audio lives in jambox-engine).
+    Dj,
     Presets,
     Fx,
     Effects,
@@ -30,7 +32,7 @@ pub enum UiMode {
 }
 
 impl UiMode {
-    pub const ALL: [UiMode; 24] = [
+    pub const ALL: [UiMode; 25] = [
         UiMode::Home,
         UiMode::Synth,
         UiMode::Fm,
@@ -45,6 +47,7 @@ impl UiMode {
         UiMode::Arp,
         UiMode::Songs,
         UiMode::Library,
+        UiMode::Dj,
         UiMode::Presets,
         UiMode::Fx,
         UiMode::Effects,
@@ -73,6 +76,7 @@ impl UiMode {
             Self::Arp => "ARP",
             Self::Songs => "SNG",
             Self::Library => "LIB",
+            Self::Dj => "DJ",
             Self::Presets => "PRE",
             Self::Fx => "FX",
             Self::Effects => "EFX",
@@ -102,6 +106,7 @@ impl UiMode {
             Self::Arp => "ARP",
             Self::Songs => "SONGS",
             Self::Library => "LIBRARY",
+            Self::Dj => "DJ",
             Self::Presets => "PRESETS",
             Self::Fx => "FX",
             Self::Effects => "EFFECTS",
@@ -130,7 +135,7 @@ mod tests {
 
     #[test]
     fn all_modes_round_trip() {
-        assert_eq!(UiMode::ALL.len(), 24);
+        assert_eq!(UiMode::ALL.len(), 25);
         for (i, mode) in UiMode::ALL.iter().enumerate() {
             assert_eq!(UiMode::from_index(i), Some(*mode));
             assert_eq!(mode.index(), i);

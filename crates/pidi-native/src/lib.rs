@@ -6,6 +6,7 @@
 pub mod arp;
 pub mod chords;
 pub mod client;
+pub mod dj;
 pub mod font;
 #[cfg(feature = "sdl")]
 pub mod gles;
