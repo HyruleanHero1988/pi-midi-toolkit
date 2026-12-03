@@ -103,6 +103,17 @@ impl DjParam {
             Self::Crossfader | Self::Filter(_) | Self::Tempo(_) => 0.5,
         }
     }
+
+    /// `(name, deck)` for the `dj_param` request; inverse of [`Self::parse`].
+    pub fn wire(self) -> (&'static str, u8) {
+        match self {
+            Self::Crossfader => ("xfade", 0),
+            Self::Master => ("master", 0),
+            Self::Level(d) => ("level", d),
+            Self::Filter(d) => ("filter", d),
+            Self::Tempo(d) => ("tempo", d),
+        }
+    }
 }
 
 /// MPK K1–K8 (CC 70–77) and the on-screen slider order.
@@ -1525,6 +1536,14 @@ mod tests {
         tap(&mut m, 0, DjButton::Sync);
         let s = m.status();
         assert!(s.decks[0].synced && !s.decks[1].synced);
+    }
+
+    #[test]
+    fn param_wire_names_round_trip() {
+        for param in DJ_KNOB_PARAMS {
+            let (name, deck) = param.wire();
+            assert_eq!(DjParam::parse(name, deck), Some(param));
+        }
     }
 
     #[test]
