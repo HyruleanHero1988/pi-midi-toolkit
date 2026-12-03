@@ -150,10 +150,20 @@ pub fn dj_grid_cell(index: usize) -> Option<(u8, DjButton)> {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum DjCommand {
-    Pad { deck: u8, button: DjButton, down: bool },
-    Param { param: DjParam, value: f32 },
+    Pad {
+        deck: u8,
+        button: DjButton,
+        down: bool,
+    },
+    Param {
+        param: DjParam,
+        value: f32,
+    },
     /// Length for the next loop (`2^exp` beats). Ignored while a loop runs.
-    LoopBase { deck: u8, exp: i8 },
+    LoopBase {
+        deck: u8,
+        exp: i8,
+    },
 }
 
 /// Equal-power crossfader gains `(a, b)` for `x` in 0..1.
@@ -384,11 +394,7 @@ impl DjFilter {
             let v2 = self.ic2[ch] + a2 * self.ic1[ch] + a3 * v3;
             self.ic1[ch] = 2.0 * v1 - self.ic1[ch];
             self.ic2[ch] = 2.0 * v2 - self.ic2[ch];
-            let filtered = if self.highpass {
-                *x - k * v1 - v2
-            } else {
-                v2
-            };
+            let filtered = if self.highpass { *x - k * v1 - v2 } else { v2 };
             *x += self.wet * (filtered - *x);
         }
         (out[0], out[1])
@@ -1329,7 +1335,11 @@ mod tests {
         seek_and_play(&mut m, 0, first + 10.3 * PERIOD_120);
         tap(&mut m, 0, DjButton::Loop);
         let (start, end) = m.deck(0).loop_bounds().expect("loop");
-        assert_eq!(start, first + 10.0 * PERIOD_120, "start snaps to the beat line");
+        assert_eq!(
+            start,
+            first + 10.0 * PERIOD_120,
+            "start snaps to the beat line"
+        );
         assert_eq!(end - start, 4.0 * PERIOD_120, "4-beat default");
         for _ in 0..40 {
             let _ = render(&mut m, 7_919);
@@ -1364,19 +1374,30 @@ mod tests {
             let p = m.deck(0).position();
             assert!(p >= s && p < e);
             let want = start + (before - start).rem_euclid(len);
-            assert!((p - want).abs() < 1e-6, "halving keeps the phase inside the loop");
+            assert!(
+                (p - want).abs() < 1e-6,
+                "halving keeps the phase inside the loop"
+            );
             // Every loop edge is a grid line at that resolution.
             let edges = (e - first) / len;
             assert!((edges - edges.round()).abs() < 1e-9);
             let _ = render(&mut m, 3_001);
         }
         tap(&mut m, 0, DjButton::Cue);
-        assert_eq!(m.status().decks[0].loop_exp, DJ_LOOP_EXP_MIN, "1/16 is the floor");
+        assert_eq!(
+            m.status().decks[0].loop_exp,
+            DJ_LOOP_EXP_MIN,
+            "1/16 is the floor"
+        );
         assert_eq!(loop_label(DJ_LOOP_EXP_MIN), "1/16");
         for _ in 0..12 {
             tap(&mut m, 0, DjButton::Sync); // SYNC = DOUBLE while looping
         }
-        assert_eq!(m.status().decks[0].loop_exp, DJ_LOOP_EXP_MAX, "8 beats is the ceiling");
+        assert_eq!(
+            m.status().decks[0].loop_exp,
+            DJ_LOOP_EXP_MAX,
+            "8 beats is the ceiling"
+        );
         assert_eq!(m.deck(0).loop_bounds().unwrap().0, start);
     }
 
@@ -1397,12 +1418,20 @@ mod tests {
         let slope = (TAU * 200.0 / SR as f64 * 0.5) as f32;
         // Equal-power crossfades of an in-phase-agnostic sine stay well below
         // a hard edge (up to 2× amplitude).
-        assert!(max_step(&out) < 0.05, "max step {} (sine slope {slope})", max_step(&out));
+        assert!(
+            max_step(&out) < 0.05,
+            "max step {} (sine slope {slope})",
+            max_step(&out)
+        );
     }
 
     #[test]
     fn roll_release_resumes_where_the_track_would_be() {
-        let track = Arc::new(DjTrack::with_grid(sine(200.0, 60.0, 0.5), SR, grid(120.0, 321.0)));
+        let track = Arc::new(DjTrack::with_grid(
+            sine(200.0, 60.0, 0.5),
+            SR,
+            grid(120.0, 321.0),
+        ));
         let mut m = DjMixer::new(SR as f32);
         m.set_track(0, Some(Arc::clone(&track)), 1);
         m.set_track(1, Some(track), 2);
@@ -1430,7 +1459,11 @@ mod tests {
         let phase_a = m.deck(0).beat().unwrap().rem_euclid(1.0);
         let phase_b = m.deck(1).beat().unwrap().rem_euclid(1.0);
         assert!((phase_a - phase_b).abs() < 1e-9, "on beat after the roll");
-        assert_eq!(m.status().decks[0].loop_exp, 0, "rolls don't change the next loop length");
+        assert_eq!(
+            m.status().decks[0].loop_exp,
+            0,
+            "rolls don't change the next loop length"
+        );
     }
 
     #[test]
@@ -1442,7 +1475,10 @@ mod tests {
         let (start, end) = m.deck(0).loop_bounds().expect("latched");
         tap(&mut m, 0, DjButton::Loop);
         let p = m.deck(0).position();
-        assert!(p >= start && p < end, "latched exit continues from inside the loop");
+        assert!(
+            p >= start && p < end,
+            "latched exit continues from inside the loop"
+        );
     }
 
     #[test]
@@ -1463,12 +1499,20 @@ mod tests {
         let mut m = DjMixer::new(SR as f32);
         m.set_track(
             0,
-            Some(Arc::new(DjTrack::with_grid(sine(100.0, 120.0, 0.3), SR, grid(bpm_a, 500.0)))),
+            Some(Arc::new(DjTrack::with_grid(
+                sine(100.0, 120.0, 0.3),
+                SR,
+                grid(bpm_a, 500.0),
+            ))),
             1,
         );
         m.set_track(
             1,
-            Some(Arc::new(DjTrack::with_grid(sine(150.0, 120.0, 0.3), SR, grid(bpm_b, 9_000.0)))),
+            Some(Arc::new(DjTrack::with_grid(
+                sine(150.0, 120.0, 0.3),
+                SR,
+                grid(bpm_b, 9_000.0),
+            ))),
             2,
         );
         m.decks[0].pos = 3.0 * SR as f64;
@@ -1482,13 +1526,24 @@ mod tests {
     #[test]
     fn sync_matches_tempo_and_phase() {
         let mut m = sync_pair(120.0, 126.0);
-        assert!(phase_err_ms(&m, 1) > 5.0, "test needs a phase offset to start");
+        assert!(
+            phase_err_ms(&m, 1) > 5.0,
+            "test needs a phase offset to start"
+        );
         tap(&mut m, 1, DjButton::Sync);
         let _ = render(&mut m, SR as usize);
         let s = m.status();
         assert!(s.decks[1].synced);
-        assert!((s.decks[1].effective_bpm - 120.0).abs() < 0.01, "{}", s.decks[1].effective_bpm);
-        assert!(phase_err_ms(&m, 1) < 0.5, "aligned: {} ms", phase_err_ms(&m, 1));
+        assert!(
+            (s.decks[1].effective_bpm - 120.0).abs() < 0.01,
+            "{}",
+            s.decks[1].effective_bpm
+        );
+        assert!(
+            phase_err_ms(&m, 1) < 0.5,
+            "aligned: {} ms",
+            phase_err_ms(&m, 1)
+        );
         let _ = render(&mut m, 20 * SR as usize);
         assert!(phase_err_ms(&m, 1) < 0.5, "still aligned after 20 s");
         // Leader tempo move: the follower tracks it and stays locked.
@@ -1499,7 +1554,11 @@ mod tests {
         let _ = render(&mut m, 5 * SR as usize);
         let s = m.status();
         assert!((s.decks[0].effective_bpm - s.decks[1].effective_bpm).abs() < 0.02);
-        assert!(phase_err_ms(&m, 1) < 2.0, "locked after a tempo move: {}", phase_err_ms(&m, 1));
+        assert!(
+            phase_err_ms(&m, 1) < 2.0,
+            "locked after a tempo move: {}",
+            phase_err_ms(&m, 1)
+        );
         // SYNC again releases the follower back to its own tempo knob.
         tap(&mut m, 1, DjButton::Sync);
         let _ = render(&mut m, SR as usize);
@@ -1513,7 +1572,11 @@ mod tests {
         tap(&mut m, 1, DjButton::Sync);
         let _ = render(&mut m, 2 * SR as usize);
         let s = m.status();
-        assert!((s.decks[1].effective_bpm - 174.0).abs() < 0.02, "{}", s.decks[1].effective_bpm);
+        assert!(
+            (s.decks[1].effective_bpm - 174.0).abs() < 0.02,
+            "{}",
+            s.decks[1].effective_bpm
+        );
         assert!(phase_err_ms(&m, 1) < 0.5);
     }
 
@@ -1576,7 +1639,11 @@ mod tests {
         for deck in 0..2 {
             m.set_track(
                 deck,
-                Some(Arc::new(DjTrack::with_grid(sine(100.0, 3.0, 1.0), SR, None))),
+                Some(Arc::new(DjTrack::with_grid(
+                    sine(100.0, 3.0, 1.0),
+                    SR,
+                    None,
+                ))),
                 deck as u32 + 1,
             );
             m.apply(DjCommand::Param {

@@ -273,8 +273,8 @@ pub(crate) mod tests {
             for i in 0..click_len.min(frames - start) {
                 let t = i as f64 / sr as f64;
                 let env = (-t * 120.0).exp();
-                let s = (env * ((TAU * 2_000.0 * t).sin() * 0.3 + (TAU * 60.0 * t).sin() * 0.6))
-                    as f32;
+                let s =
+                    (env * ((TAU * 2_000.0 * t).sin() * 0.3 + (TAU * 60.0 * t).sin() * 0.6)) as f32;
                 out[(start + i) * 2] += s;
                 out[(start + i) * 2 + 1] += s;
             }

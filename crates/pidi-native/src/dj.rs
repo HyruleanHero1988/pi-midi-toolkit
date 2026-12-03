@@ -101,7 +101,9 @@ pub fn pad_label(deck: &DjDeckStatusReply, deck_index: usize, button: DjButton) 
         DjButton::Cue => format!("{letter} CUE"),
         DjButton::Sync if looping => format!("{letter} DOUBLE"),
         DjButton::Sync => format!("{letter} SYNC"),
-        DjButton::Loop if deck.loop_rolling => format!("{letter} ROLL {}", loop_label(deck.loop_exp)),
+        DjButton::Loop if deck.loop_rolling => {
+            format!("{letter} ROLL {}", loop_label(deck.loop_exp))
+        }
         DjButton::Loop => format!("{letter} LOOP {}", loop_label(deck.loop_exp)),
     }
 }
@@ -176,7 +178,12 @@ impl DjUi {
     }
 
     /// Length chip: 1/4 → 1/2 → 1 → 2 → 4 → 8 → 1/4. Applies to the next loop.
-    pub fn cycle_loop_base(&mut self, status: &DjStatusReply, deck: usize, outbox: &mut Outbox) -> i8 {
+    pub fn cycle_loop_base(
+        &mut self,
+        status: &DjStatusReply,
+        deck: usize,
+        outbox: &mut Outbox,
+    ) -> i8 {
         let deck = deck.min(1);
         let current = self.loop_base(status, deck);
         let next = if current >= DJ_LOOP_EXP_MAX {
@@ -221,7 +228,10 @@ mod tests {
         ui.tick(&status, &mut outbox);
         ui.tick(&status, &mut outbox);
         let sent = outbox.take();
-        assert_eq!(sent.iter().filter(|r| matches!(r, Request::DjInfo)).count(), 1);
+        assert_eq!(
+            sent.iter().filter(|r| matches!(r, Request::DjInfo)).count(),
+            1
+        );
         ui.set_info(DjInfoReply {
             gen: 3,
             decks: Vec::new(),
@@ -291,7 +301,10 @@ mod tests {
         }
         assert_eq!(seen, ["8", "1/4", "1/2", "1", "2", "4"]);
         let sent = outbox.take();
-        assert!(matches!(sent.last(), Some(Request::DjLoopLen { deck: 0, exp: 2 })));
+        assert!(matches!(
+            sent.last(),
+            Some(Request::DjLoopLen { deck: 0, exp: 2 })
+        ));
     }
 
     #[test]
