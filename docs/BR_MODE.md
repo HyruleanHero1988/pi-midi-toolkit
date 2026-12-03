@@ -1,6 +1,6 @@
 # PiDI BR mode reference
 
-What each BR preset and slider does to the sound, in plain words, with every range, default, and preset value taken from the PiDI code on branch `cursor/br-mode-fixes-99d6` (PR #133).
+What each BR preset and slider does to the sound, in plain words. FX labels match the engine: the **DRIVE** bar changes drive, not brilliance. Ranges, defaults, and preset values are taken from current `master` (`crates/jambox-core/src/br.rs`, `crates/pidi-native` BR UI).
 
 ## Contents
 
@@ -32,9 +32,9 @@ Every slider is a 0 to 1 knob. The bar on screen is just a fill; the status line
 | Unison copies per note | Up to 4 (`BR_UNISON_MAX`), blended continuously |
 | Pages | OSC, TONE, FX — 8 full-row sliders each (FX uses 6) |
 | Presets | SWELL (default on boot), ROAR, ENGINE |
-| Double-tap reset | Restores that slider to the **currently selected preset** factory value (SWELL, ROAR, or ENGINE) |
+| Double-tap reset | Restores that slider to the **currently selected preset** factory value (within 300 ms) |
 
-Signal path, in order. There is no slider for the limiter; it is always on.
+Signal path, in order. There is no slider for the limiter; it is always on. Brilliance is a light metallic edge on the voice itself, applied before this chain, even though its slider lives on the FX page.
 
 ```mermaid
 flowchart LR
@@ -53,15 +53,15 @@ What makes this sound big is several slightly out-of-tune copies of each note (u
 
 ## How to open and play it
 
-1. **Open BR from the HOME tile.** The tile is labeled **BR**. BR is **not** in the top jam tab row (SYN, FM, SEQ, PAD, KAO, CHD) so **POWER** and **REC** stay fully visible on the 800×480 bar (landed in PR #132).
+1. **Open BR from the HOME tile.** The tile is labeled **BR**. BR is **not** in the top jam tab row (SYN, FM, SEQ, PAD, KAO, CHD) so **POWER** and **REC** stay fully visible on the 800×480 bar. That change landed in [PR #132](https://github.com/HyruleanHero1988/pi-midi-toolkit/pull/132).
 2. **Pick a preset, then a page.** SWELL, ROAR, and ENGINE sit on the left; OSC, TONE, and FX on the right. Picking a preset reloads every slider from that factory patch and writes the preset hint on the status line (for example `SWELL — Slow brass — hold chords, ride filter`).
-3. **Play from the keybed or the on-screen keyboard.** OCT- and OCT+ shift the on-screen keys. If a hardware keybed is connected, the on-screen keys do not play. Playing harder is louder (velocity). A sustain pedal holds notes. Hardware knobs 1–8 follow the sliders on the current page, in the same order as on screen. On FX, knobs 7 and 8 do nothing because those two rows are blank.
+3. **Play from the keybed or the on-screen keyboard.** OCT- and OCT+ shift the on-screen keys. If a hardware keybed is connected, the on-screen keys do not play. Playing harder is louder (velocity). A sustain pedal holds notes. Hardware knobs 1–8 follow the sliders on the current page, in the same order as on screen, including the corrected FX wiring. On FX, knobs 7 and 8 do nothing because those two rows are blank.
 
 Opening BR turns on the BR engine and turns off FM. BR stays the melody engine if you leave for SEQ or most other pages; it turns off when you switch to SYNTH or FM. There is no SAVE button for BR patches, and these sliders are not stored in the session file, so a tweak lasts until you pick another preset or restart PiDI.
 
 ## Presets
 
-Three factory starting points, defined in `BR_PRESETS`. The table shows the on-screen 0–1 value and what the engine turns that into. `BrPatch::default()` is SWELL.
+Three factory starting points, defined in `BR_PRESETS`. The table shows the on-screen 0–1 value and what the engine turns that into. SWELL is also `BrPatch::default()`. Unison width is a tight cluster around the played note (a few cents, never the old sour +37-cent ghost).
 
 ### SWELL
 
@@ -69,18 +69,18 @@ Hint in the code: "Slow brass — hold chords, ride filter." This is the long, b
 
 ### ROAR
 
-Hint in the code: "Low oppressive drone — few notes, long release." This is the closest factory match to a heavy engine in your chest. Play few notes, in the low register, and let them overlap. Attack is almost instant (32 ms), release is 9.12 s, unison is high (target 3.64 voices, fourth copy at ~70% mix), sub and drive are high, and the filter is darker. Use few notes on purpose: that long tail will occupy all 6 slots if you keep stacking.
+Hint in the code: "Low oppressive drone — few notes, long release." This is the closest factory match to a heavy engine in your chest. Play few notes, in the low register, and let them overlap. Attack is almost instant (32 ms), release is 9.12 s, unison is high (target 3.64 copies, with the fourth one mostly in), sub and drive are high, and the filter is darker. Use few notes on purpose: that long tail will occupy all 6 slots if you keep stacking.
 
 ### ENGINE
 
-Hint in the code: "Distant motorway pad — wide, filtered, saturated." This is the far-away highway: widest keyboard pan, largest unison spacing, most chorus and reverb, and a higher high-pass that thins the mud so it feels more distant. Pitch swoop is the biggest of the three. Hold long notes or simple intervals, mid-to-low register. **STACK 0.25** now feeds a **+12 semitone** saw layer at **50%** of full stack gain (`stack_octave_gain` smoothstep), not silence.
+Hint in the code: "Distant motorway pad — wide, filtered, saturated." This is the far-away highway: widest keyboard pan, most chorus and reverb, and a higher high-pass that thins the mud so it feels more distant. Pitch swoop is the biggest of the three. Hold long notes or simple intervals, mid-to-low register. STACK at 0.25 adds a half-strength octave-up saw, not silence.
 
 | Slider | SWELL | ROAR | ENGINE |
 | --- | --- | --- | --- |
 | DETUNE | 0.28 | 0.22 | 0.35 |
 | PWM | 0.38 (width 0.41) | 0.55 (width 0.55) | 0.42 (width 0.44) |
-| UNISON | 0.72 (target 3.16 voices) | 0.88 (target 3.64) | 0.62 (target 2.86) |
-| SPREAD | 0.38 | 0.48 | 0.52 |
+| UNISON | 0.72 (target 3.16 copies) | 0.88 (target 3.64) | 0.62 (target 2.86) |
+| SPREAD | 0.38 (~7.5 cents span) | 0.48 (~9.3 cents span) | 0.52 (~6.7 cents span) |
 | WIDTH | 0.82 | 0.65 | 0.92 |
 | SUB | 0.22 | 0.72 | 0.45 |
 | STACK | 0.35 (+12 at 78%) | 0.55 (+12 full, +24 ~3%) | 0.25 (+12 at 50%) |
@@ -88,7 +88,7 @@ Hint in the code: "Distant motorway pad — wide, filtered, saturated." This is 
 | LP | 0.35 (2495 Hz base) | 0.28 (1847 Hz base) | 0.42 (3197 Hz base) |
 | RES | 0.48 | 0.62 | 0.35 |
 | HP | 0.12 (58 Hz) | 0.08 (46 Hz) | 0.22 (90 Hz) |
-| FIL ENV | 0.72 (peak 6986 Hz) | 0.55 (peak 4386 Hz) | 0.48 (peak 7033 Hz) |
+| FIL ENV | 0.72 (peak 6985 Hz) | 0.55 (peak 4386 Hz) | 0.48 (peak 7033 Hz) |
 | FIL A | 0.68 (1.18 s) | 0.35 (0.16 s) | 0.55 (0.54 s) |
 | AMP A | 0.62 (0.41 s) | 0.22 (0.032 s) | 0.48 (0.17 s) |
 | AMP R | 0.88 (6.22 s) | 0.95 (9.12 s) | 0.75 (3.05 s) |
@@ -102,107 +102,106 @@ Hint in the code: "Distant motorway pad — wide, filtered, saturated." This is 
 
 ## OSC page
 
-On-screen labels, in order: DETUNE, PWM, UNISON, SPREAD, WIDTH, SUB, STACK, LEVEL. The raw tone is a fixed mix of 62% sawtooth and 38% pulse; that mix is not a slider. A sawtooth is a buzzy wave with lots of harmonics. A pulse is a hollow on/off wave whose thickness PWM changes.
+On-screen labels, in order: DETUNE, PWM, UNISON, SPREAD, WIDTH, SUB, STACK, LEVEL. The raw tone is a fixed mix of 62% sawtooth and 38% pulse; that mix is not a slider. A sawtooth is a buzzy wave with lots of harmonics. A pulse is a hollow on/off wave whose thickness PWM changes. The waves are band-limited so high notes and thick unison stay less scratchy, and a tiny slow pitch wobble (about ±2.2 cents, no slider) is always on, like slight analog drift (`BR_ANALOG_DRIFT_CENTS`).
 
 | Label | Range | What it does | Up / down | For big sounds |
 | --- | --- | --- | --- | --- |
-| DETUNE | 0–1 (squared in engine). With UNISON and SPREAD sets unison width via `br_unison_spread_half_cents` (max **14 cents** outer spacing at full). | Widens the symmetric unison spread slightly; no per-voice sine wobble. | Up: wider ensemble. Down: tighter. | Factory values ~0.22–0.35. |
-| PWM | 0–1 maps to pulse width 0.10–0.92. Only the 38% pulse part of the mix changes. | Sets how wide the pulse wave's “on” portion is. Near 0.50 it is closer to a square (hollow). | Up or down away from the middle: thinner, reedier. Toward the middle: rounder and hollower. | Presets sit around 0.38–0.55. |
-| UNISON | 0–1 continuous. Engine uses `unison_voice_mix`: **target = 1 + knob × 3** (1.0–4.0). Each of the 4 copies gets gain = smoothstep(target − voice_index), then the sum is normalized. | Voices fade in smoothly from the bottom of the knob — at 0.05 the second copy is already ~7% in; no step at ~0.17. Fourth copy reaches full mix only near the top. | Up: thicker, more CPU. Down: thinner. Cap remains 4 copies. | 0.72–0.88 on the presets is already “big.” 4 copies × 6 notes is the budget cap. |
-| SPREAD | 0–1 (squared). Same spread law as DETUNE; voices sit at symmetric slots with small fixed irrational ratios (`0.997…1.006`) so beating is not one steady wobble. | Primary width control paired with UNISON². | Up: wider. Down: near-unison thickening only. | SWELL **0.38**, ENGINE **0.52**. |
-| WIDTH | 0–1. Keyboard pan, not a generic widener. | Low notes lean left, high notes lean right; 0 = centered (`width_gains`). | Up: landscape stereo. Down: mono center. | ENGINE is 0.92. |
-| SUB | 0–1 maps to gain `knob × 0.55`. Off below ~0.02 (`sub_gain > 0.01`). | Square one octave below the note. | Up: chest rumble. Down: lighter. | ROAR 0.72. |
-| STACK | 0–1 continuous via `stack_octave_gain`. **+12 st:** knob 0.0–0.5 smoothstepped; **+24 st:** 0.5–1.0 smoothstepped. Layer level × **0.42** before mix. No 0.20 / 0.33 cutoff. Octaves track the played pitch, not a detuned unison copy. | One finger stacks higher octave saws. At 0.25 you get half-strength +12; at 0.35 ~78% +12; +24 only grows above 0.5. | Up: brighter, bigger. Down: thinner. | SWELL 0.35 adds strong +12 only; ROAR 0.55 is full +12. |
-| LEVEL | 0–1 maps to voice gain 0.35–0.90 before FX. | Loudness into drive / chorus / glue / verb. Limiter follows. | Up: hotter. Down: headroom. | Presets 0.72–0.85. |
+| DETUNE | 0–1, used together with UNISON and SPREAD. Outer copies never sit more than 14 cents apart, even at full (`BR_UNISON_SPREAD_MAX_CENTS`). | Nudge the unison copies a little farther apart in pitch. 100 cents is one piano key, so 14 cents is a tight chorus, not a sour second pitch. | Up: a slightly wider ensemble. Down: tighter, closer to one pitch. | Factory values are already in a musical range (about 0.22–0.35). Safe to turn up; it will not recreate the old sharp ghost note. |
+| PWM | 0–1 maps to pulse width 0.10–0.92. Only the 38% pulse part of the mix changes. | Sets how wide the pulse wave's “on” portion is. Near 0.50 it is closer to a square (hollow). Toward either end it gets thinner and more nasal. | Up or down away from the middle: thinner, reedier, more buzz. Toward the middle: rounder and hollower. | A little off-center (the presets sit around 0.38–0.55) keeps the brass from sounding too polite. |
+| UNISON | 0–1 continuous. Target copies = 1 + knob × 3 (1.0 to 4.0). Extra copies fade in smoothly via `unison_voice_mix` (smoothstep); there is no hard step at 0.17 or 0.50. The fourth copy is fully in only near the top. | How many slightly detuned copies of each note sound at once, like a small choir on one key. Each copy is also panned a little left or right by a fixed amount (not the WIDTH slider). Loudness is scaled so adding copies thickens the sound without jumping as hard in volume. | Up: bigger, thicker, more CPU. Down: thinner and clearer, cheaper on the Pi. | The presets already sit in the “big” zone (0.62–0.88). 4 copies times 6 notes is the budget cap. |
+| SPREAD | 0–1, used with UNISON and DETUNE. Same 14-cent cap. Copies sit in a balanced cluster around the played note. | How far apart in pitch those unison copies are. This is the main width control for the choir. At low settings you mostly get thickening; at high settings you hear a gentle detuned wash, not a second out-of-tune melody. | Up: wider, more chorused. Down: the copies huddle on the same pitch. | Use with UNISON turned up. Factory spans are about 7–9 cents. You can raise this freely now. |
+| WIDTH | 0–1. This is not a general stereo widener. | Pans by keyboard position: C4 (middle C) stays centered; lower notes lean left, higher notes lean right. At 0, every note is centered. Even at 1 the pan is gentle (about halfway, not hard-left / hard-right). Drive keeps that left/right image instead of collapsing it to mono. | Up: low and high notes pull apart across the speakers. Down: the image collapses to the center. | Turn up for a landscape that feels wide. Chorus and unison already add their own stereo, so this is extra left/right geography. |
+| SUB | 0–1 maps to gain of knob × 0.55. Off when that gain is at or below 0.01 (knob about 0.02 or lower). | Adds a simple low square under the note — the rumble an octave down. That is the motorcycle chest-thump. | Up: more weight and growl in the low end. Down: lighter, less bass. | Raise this for engine growl. ROAR is already 0.72. Watch the speakers; this is a lot of low energy. |
+| STACK | 0–1, continuous, no dead zone. A saw one octave up fades in from 0 to 0.50; a second saw two octaves up fades in from 0.50 to 1.00. Each layer is mixed at 42%. | Stacks extra sawtooths at higher octaves on the same key, so one finger sounds like several octaves at once. | Up: brighter, bigger, more “orchestra.” Down: thinner, just the main tone. | SWELL at 0.35 is a strong +1 octave. ENGINE at 0.25 is a half-strength +1 octave. The +2 octave layer only really appears above 0.50. |
+| LEVEL | 0–1 maps to a voice gain of 0.35–0.90, applied before the FX chain. | How loud this voice is going into drive, chorus, glue, and reverb. The limiter after that will catch peaks, so turning LEVEL all the way up may get denser rather than much louder. | Up: hotter into the drive and compressor. Down: cleaner headroom, quieter. | Leave room for drive and glue to work. The presets already sit high (0.72–0.85). |
 
 ## TONE page
 
-On-screen labels, in order: LP, RES, HP, FIL ENV, FIL A, AMP A, AMP R, PITCH.
+On-screen labels, in order: LP, RES, HP, FIL ENV, FIL A, AMP A, AMP R, PITCH. Think of the filter as a tone knob that can move by itself when you press or release a key. An envelope is just a timed fade: attack is how long it takes to fade in, release is how long it takes to fade out after you lift.
 
 | Label | Range | What it does | Up / down | For big sounds |
 | --- | --- | --- | --- | --- |
-| LP | 0–1 → base 80 Hz–10580 Hz (`knob^1.4`). Peak cutoff × (1 + 2.5 × FIL ENV), clamp 40–16000 Hz. | Low-pass brightness. | Up: brighter. Down: darker. | “Ride filter” on SWELL. |
-| RES | 0–1 → resonance 0–3.2 (feedback × 0.35). | Peak at cutoff — growl. | Up: snarl. Down: smooth. | ROAR 0.62. |
-| HP | 0–1 → 20–340 Hz. Before LP. | Removes rumble. | Up: thinner/distant. Down: weight. | ENGINE 90 Hz. |
-| FIL ENV | 0–1. Peak multiplier up to 3.5× base cutoff. Release follows AMP R. | Filter opens while key held. | Up: bloom. Down: static. | SWELL 0.72. |
-| FIL A | 0–1 → 0.02–8.0 s exponential. | Filter attack time. | Up: slower swell. Down: fast open. | SWELL 1.18 s. |
-| AMP A | 0–1 → 0.008–4.5 s exponential. | Volume attack. | Up: soft rise. Down: hit. | ROAR 32 ms. |
-| AMP R | 0–1 → 0.05–12.0 s exponential; also filter release. | Tail length. | Up: huge tails, voice hogging. Down: short. | ROAR 9.12 s — few notes. |
-| PITCH | 0–1 → swoop 0–0.55 st above target; time **0.08 + 0.6 × offset** s. | Note starts sharp, slides down. | Up: more scoop. Down: tighter pitch. | ENGINE 0.30 st / 0.26 s. |
+| LP | 0–1 maps to a base cutoff of 80 Hz–10580 Hz, with a curved (power 1.4) taper. The sounding cutoff is also pushed up by FIL ENV, then capped at 16000 Hz (and never below 40 Hz). | Low-pass cutoff: frequencies above this are reduced, so the tone gets darker. This is the main “brightness vs darkness” knob. The hint for SWELL (“ride filter”) means move this while a chord is held. | Up: brighter, more open, more treble. Down: darker, muffled, more distant or threatening. | Keep it mid-to-low and let FIL ENV open it as the note swells. Too high and it stops feeling far away. |
+| RES | 0–1 maps to a resonance amount of 0–3.2 (feedback is 0.35 times that, and the feedback is softened so high settings snarl instead of screaming). | Emphasizes the frequencies right around the LP cutoff, adding a focused peak — a honk or growl in the midrange. | Up: more nasal, more growl, more “engine harmonic.” Down: smoother, less pointed. | ROAR sits at 0.62 for a reason. A little resonance is the difference between a pad and a snarl. |
+| HP | 0–1 maps to 20 Hz–340 Hz. | High-pass cutoff: frequencies below this are reduced, so rumble and mud go away. The high-pass comes before the low-pass. | Up: thinner, tighter, more distant (less chest). Down: fuller bass, more weight, more mud if SUB is also high. | Raise it to push the motorcycle down the mountain road (ENGINE is already 90 Hz). Lower it for in-your-face roar. |
+| FIL ENV | 0–1. At the peak of the fade-in, cutoff is multiplied by 1 + 2.5 × this knob (up to 3.5×), then clamped to 16000 Hz. | How much the filter opens as you hold the note (and closes as you release). At 0, the filter stays on the LP setting. The release of this fade uses AMP R's time, not FIL A. | Up: the note starts darker and blooms brighter. Down: less movement; more static tone. | High FIL ENV plus a slow FIL A is the classic brass swell. SWELL uses 0.72. |
+| FIL A | 0–1 maps exponentially from 0.02 s to 8.0 s. | How long the filter takes to open after you press a key. | Up: a slower brightness swell (more cinematic). Down: the tone opens quickly. | For a slower swell, turn this up. SWELL is already 1.18 s; the top of the knob is 8 s. |
+| AMP A | 0–1 maps exponentially from 0.008 s to 4.5 s. | How long the volume takes to fade in after you press a key. | Up: a slower, softer rise. Down: a faster, more immediate hit. ROAR is 32 ms, almost a switch-on. | Long AMP A plus long FIL A is the slow brass arrival. Short AMP A is the engine already at speed. |
+| AMP R | 0–1 maps exponentially from 0.05 s to 12.0 s. This time also fades the filter closed. | How long volume (and the filter bloom) take to fade out after you lift, or after sustain is released. | Up: a long tail that hangs in the reverb. Down: a quicker stop. | Long tails feel huge, but they also occupy the 6 voice slots. ROAR at 9.12 s needs few notes. |
+| PITCH | 0–1 maps to a starting offset of 0–0.55 semitones above the note. The swoop time is 0.08 s + 0.60 × that offset (0.08–0.41 s). There is no separate time slider. | Each note starts slightly sharp and slides down into pitch — a small dive, like a tape or a brass scoop. The comment in the engine is “Pitch swoop (drift into the note from above).” | Up: a more noticeable scoop, and a slightly longer scoop. Down: the note starts closer to in-tune, faster. | A modest swoop (ENGINE is 0.30 semitones over 0.26 s) adds drama without sounding out of tune. |
 
 ## FX page
 
-On-screen order: **DRIVE, CHORUS, GLUE, VERB, DAMP, BRILL** (rows 7–8 blank). Labels match engine parameters via `br_ui_param_index` (PR #133). Hardware knobs K1–K6 follow the same order.
+> **FX labels now match the sliders.** The DRIVE bar changes drive, CHORUS changes chorus, and so on, including hardware knobs 1–6 via `br_ui_param_index` ([PR #133](https://github.com/HyruleanHero1988/pi-midi-toolkit/pull/133)). If your Pi still feels like DRIVE is changing brilliance, it is running a build from before that fix — redeploy current master.
 
-Chain after the voice: **drive → chorus → glue (compressor) → dark reverb → limiter** (limiter has no slider). Brilliance is applied on the voice before this chain (ring-mod touch), but its slider lives on the FX page.
+On-screen labels, in order: DRIVE, CHORUS, GLUE, VERB, DAMP, BRILL. Rows 7 and 8 are blank. Chain after the voice: drive, then chorus, then glue (compressor), then dark reverb, then a limiter with no slider. The limiter starts catching peaks above 0.88. Chorus is off below 0.001; reverb is off below 0.01. Brilliance is a voice effect (a light metallic shimmer), not a post-effect, even though it lives on this page.
 
-| Label | Param | Range | What it does | Up / down | For big sounds |
-| --- | --- | --- | --- | --- | --- |
-| DRIVE | 17 | 0–1 → pre-gain **1 + knob^1.1 × 18**, then `soft_saturate`. | Saturation / heat. | Up: rasp. Down: clean. | ROAR 0.78 (~14.7× pre). |
-| CHORUS | 18 | Off &lt; 0.001. **0.12–0.50 Hz** LFO; **22 ms** base delay plus shallow **1 ms** modulation; three staggered BBD-style taps (no comb feedback). Wet mix uses the same perceptual curve as SYN insert chorus; stereo width from panning the taps, not wet+dry polarity flip. | Slow ensemble thickening. | Up: lush width. Down: dry. Gentle from the bottom of the slider. | ENGINE 0.72. |
-| GLUE | 19 | Threshold **0.64–0.14**; ratio **1:1–6:1** (`1 + knob×5`); static makeup holds level at envelope 0.4. 0 = bypass. | Compressor “glue.” | Up: denser, less peak. Down: more dynamic. | Presets 0.32–0.55. |
-| VERB | 20 | Off &lt; 0.01. Size **0.25–0.95**; **1.8 s** delay line. | Dark reverb mix. | Up: farther. Down: close. | ENGINE 0.82. |
-| DAMP | 21 | Maps to LP on reverb wet only: **400 Hz–4900 Hz** (`400 + (1−knob)×4500`). | Dark tail. | Up: gloomier tail. Down: brighter tail. | ROAR 0.82 → 1210 Hz. |
-| BRILL | 16 | Off ≤ **0.05**. Ring-mod via **2.02×** note frequency. | Metallic edge on the voice. | Up: razor. Down: off. | ROAR 0.32; keep low for distance. |
+| Label | Range | What it does | Up / down | For big sounds |
+| --- | --- | --- | --- | --- |
+| DRIVE | 0–1 maps to a pre-gain of **1 + knob^1.1 × 18**, then soft clip and stereo-linked auto-level. Chords automatically get poly headroom so they do not grind as hard as a single loud note. | Pushes the signal into saturation so extra harmonics appear — grit, heat, and the sense that something is working too hard. This is the exhaust rasp. Stereo width survives this stage, so WIDTH and unison panning still read after you turn drive up. | Up: dirtier, more harmonic edge, louder into the later effects. Down: cleaner, more polite. | Turn this up for motorcycle growl. ROAR is 0.78 (pre-gain about 14.7). The limiter will hold the ceiling. |
+| CHORUS | 0–1. Off below 0.001. Rate is a slow 0.12–0.50 Hz swirl (one cycle every 2–8 seconds). Delay sits around 22 ms with only 1 ms of wobble, and three staggered BBD-style taps spread the sound left and right. The wet mix eases in gently from the bottom of the slider. | A slow, small pitch/time wobble that makes one sound feel like several, and spreads it across the speakers. This is motion and ensemble thickening, not a room. | Up: more swirl, more stereo, a slightly detuned shimmer. Down: more still and centered. Off at 0. | ENGINE uses 0.72 for that wide motorway wash. Too much can feel seasick; too little feels dry and close. |
+| GLUE | 0–1. Threshold falls from 0.64 to 0.14 as the knob rises; ratio rises from 1:1 to 6:1 (`1 + knob × 5`). Attack is about 4 ms, release about 65 ms. | A compressor that evens out loud and quiet parts so the sound feels solid and “glued” together, more like a finished record than a raw wave. | Up: more even, more dense, peaks get squashed harder. Down: more dynamics, more up-and-down in level. | Factory glue spans 0.32–0.55 (ROAR is 0.32 at 2.60:1). That helps sound loud without the limiter doing all the work. |
+| VERB | 0–1. Off below 0.01. Size is 0.25–0.95; the delay line itself is 1.8 s long. | How much of the dark reverb is mixed in, and how large that space is. Reverb is the sound of the note continuing in a room or a canyon after the dry sound. | Up: wetter, bigger, further away. Down: drier and closer. Off at 0. | High reverb is the mountain-road distance. ENGINE is 0.82. Pair it with DAMP so the space stays dark, not bright and splashy. |
+| DAMP | 0–1 maps to a reverb tone control of 4900 Hz down to 400 Hz (`400 + (1 − knob) × 4500`). Higher knob means a lower cutoff, so the reverb gets darker. | A low-pass on the reverb only (not the dry sound). This is why the engine calls it a dark verb: the reflections lose treble. | Up: darker, gloomier, more distant space. Down: brighter, more audible shimmer in the tail. | Keep this high for far-away mountains. ROAR is the darkest at 1210 Hz (knob 0.82). |
+| BRILL | 0–1. The effect is skipped at or below 0.05. | Adds a thin metallic edge on the voice itself by multiplying the tone with a sine almost two octaves up (2.02 times the note). 2.02 is slightly off a clean octave, so the shimmer is a little inharmonic — a razor, not a pretty bell. | Up: more metallic, more “razor” in the highs. Down: plainer. At or below 0.05: off. | A little goes a long way. ROAR is the brightest at 0.32. For a darker distance, keep this low or off. |
 
 ## Recipes
 
-Start from a preset, then adjust only the sliders named below.
+Start from a preset, then change only the sliders below. The names here are the words on the bars.
 
 ### More motorcycle growl
 
-Start from **ROAR**. Few low notes.
+Start from ROAR (or ENGINE if you already like the distance). Play few notes in the low register.
 
-1. Raise **SUB** toward 0.80–1.00.
-2. Raise **DRIVE** toward 0.85–1.00.
-3. Raise **RES** toward 0.70–0.85; lower **LP** slightly if needed.
-4. Raise **UNISON** toward 1.00 (all four copies in).
-5. Keep **AMP A** short (ROAR is already 32 ms).
+1. Raise SUB toward 0.80–1.00 for more octave-down rumble.
+2. Raise DRIVE toward 0.85–1.00 for exhaust rasp.
+3. Raise RES toward 0.70–0.85 so the filter snarls around the cutoff.
+4. Lower LP a little (from ROAR's 0.28 toward 0.20) if it is still too open.
+5. Raise UNISON toward 1.00 if you want all four copies fully in.
+6. Keep AMP A short (ROAR's 0.22 is already 32 ms) so it feels like the engine is already at speed.
 
 ### Slower swell
 
-Start from **SWELL**. Hold chords.
+Start from SWELL. Hold chords and wait for the fade-in to finish before you change anything else.
 
-1. Raise **AMP A** toward 0.75–1.00 (up to 4.5 s).
-2. Raise **FIL A** toward 0.80–1.00 (up to 8 s).
-3. Keep **FIL ENV** high (0.72+).
-4. Raise **AMP R** for longer tails (up to 12 s at 1.00).
+1. Raise AMP A toward 0.75–1.00 (up to 4.5 s) so volume arrives more slowly.
+2. Raise FIL A toward 0.80–1.00 (up to 8 s) so brightness blooms even later.
+3. Raise or keep FIL ENV high (0.72 or above) so that slow filter move is dramatic.
+4. Raise AMP R if you want the chord to hang longer after you lift (up to 12 s at 1.00).
 
 ### Darker and farther away
 
-Start from **ENGINE**.
+Start from ENGINE, which is already the distant motorway pad.
 
-1. Lower **LP**.
-2. Raise **HP** if you want less chest (already 90 Hz).
-3. Raise **VERB** toward 0.90–1.00.
-4. Raise **DAMP** for darker tail (toward ROAR's 0.82).
-5. Lower **BRILL** toward 0.05.
-6. Optionally lower **LEVEL** so reverb dominates.
+1. Lower LP so less treble comes from the dry sound.
+2. Raise HP (ENGINE is already 0.22 / 90 Hz) to thin the close-up bass.
+3. Raise VERB toward 0.90–1.00.
+4. Raise DAMP so the tail gets darker (closer to ROAR's 0.82 / 1210 Hz, or higher).
+5. Lower BRILL toward 0.05 or below to kill the metallic edge.
+6. Optionally lower LEVEL a little so the reverb, not the dry attack, is what you notice.
 
 ### Wider
 
-Start from **ENGINE** or widen **ROAR**.
+Start from ENGINE, already the widest factory patch, or add width to ROAR without losing the growl.
 
-1. Raise **WIDTH** toward 1.00.
-2. Raise **SPREAD** (0.85–1.00) with **UNISON** high.
-3. Raise **DETUNE** slightly.
-4. Raise **CHORUS** toward 0.72+.
+1. Raise WIDTH toward 1.00 so low notes sit left and high notes sit right.
+2. Raise SPREAD and keep UNISON high. Both are safe to turn up now; the copies stay in a tight cluster.
+3. Raise DETUNE a little if you want that cluster a bit looser.
+4. Raise CHORUS toward ENGINE's 0.72 or a bit higher.
 
 ## Known limits
 
-- **6** sounding notes at once. A new note takes any **inactive** slot first so a releasing tail keeps ringing; when all six are busy, allocation steals the **oldest release** (highest `release_age`), then the oldest held note. Unavoidable steals ramp output over **8 ms** (`BR_STEAL_FADE_SEC`) and keep the current amp level instead of snapping to zero. Long **AMP R** fills slots quickly.
-- Up to **4** unison copies per note, blended continuously — still the main CPU cost. Drop **UNISON** first if the Pi glitches.
-- Not a dual-layer CS-80: one voice slot per note plus unison, sub, and stack layers.
-- **DETUNE** / **SPREAD** matter most when multiple unison copies are audible.
-- Filter release follows **AMP R**. Pitch swoop time follows **PITCH** amount. Oscillator mix 62/38 and the limiter have no sliders.
-- BR patches are not session-saved; no SAVE button. **Double-tap** (within 300 ms) restores the **selected preset's** value for that slider, not always SWELL.
+- **6** sounding notes at once. A new note takes a free slot first so a releasing tail can keep ringing; when all six are busy, it steals the oldest release, then the oldest held note. Unavoidable steals fade in over **8 ms** (`BR_STEAL_FADE_SEC`) and keep the current amp level instead of clicking. Long AMP R values (especially ROAR at 9.12 s) will fill the six slots if you play too many keys.
+- At most **4** unison copies per note, blended continuously. That is still the main CPU cost. If the unit gets noisy or stutters, drop UNISON first, then play fewer overlapping notes.
+- There is no true 8-voice, dual-layer CS-80 mode in this code. One note is one voice, plus unison copies, a sub, and optional octave saws — not two independently patched layers.
+- **DETUNE** and **SPREAD** matter most when more than one unison copy is audible.
+- Filter release is locked to **AMP R**. Pitch swoop time is locked to the **PITCH** amount. The dry/wet oscillator mix (62% saw, 38% pulse), the small analog drift, and the limiter have no sliders.
+- BR patches are not saved in the session and have no SAVE button. Double-tap restores the **selected preset's** value for that slider, not always SWELL.
 
-Values and behavior are from `crates/jambox-core/src/br.rs` and the pidi-native BR UI as of PR #133.
+Values and labels are from current `master`: `crates/jambox-core/src/br.rs` and the pidi-native BR UI. FX label wiring was fixed in [PR #133](https://github.com/HyruleanHero1988/pi-midi-toolkit/pull/133). [PR #134](https://github.com/HyruleanHero1988/pi-midi-toolkit/pull/134) is open and only adds navigation regression tests; it does not change the FX page.
 
 ## Sources
 
-- [crates/jambox-core/src/br.rs](https://github.com/HyruleanHero1988/pi-midi-toolkit/blob/cursor/br-mode-fixes-99d6/crates/jambox-core/src/br.rs)
-- [crates/pidi-native/src/model.rs](https://github.com/HyruleanHero1988/pi-midi-toolkit/blob/cursor/br-mode-fixes-99d6/crates/pidi-native/src/model.rs)
-- [docs/BR_MODE.md](BR_MODE.md) — this file
-- [PR #133](https://github.com/HyruleanHero1988/pi-midi-toolkit/pull/133) — FX mapping, unison/stack curves, preset reset
-- [PR #132](https://github.com/HyruleanHero1988/pi-midi-toolkit/pull/132) — remove BR from top jam tabs (HOME entry)
+- [crates/jambox-core/src/br.rs](https://github.com/HyruleanHero1988/pi-midi-toolkit/blob/master/crates/jambox-core/src/br.rs)
+- [crates/pidi-native/src/model.rs](https://github.com/HyruleanHero1988/pi-midi-toolkit/blob/master/crates/pidi-native/src/model.rs)
+- [crates/pidi-native/src/scene.rs](https://github.com/HyruleanHero1988/pi-midi-toolkit/blob/master/crates/pidi-native/src/scene.rs)
