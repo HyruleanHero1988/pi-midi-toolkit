@@ -11,6 +11,63 @@ pub const MAX_BR_VOICES: usize = 6;
 pub const BR_UNISON_MAX: usize = 4;
 pub const BR_PRESET_COUNT: usize = 3;
 
+/// Bipolar slider centres (CC 64) — filter, attack pitch, release pitch.
+pub const BR_FILTER_CENTER_UNIT: f32 = 0.5;
+pub const BR_PITCH_CENTER_UNIT: f32 = 0.5;
+
+const BR_FILTER_DEADZONE: f32 = 0.06;
+
+/// Build a bipolar FILTER value from legacy separate LP/HP preset fields.
+pub fn br_filter_from_legacy(lp: f32, hp: f32) -> f32 {
+    let lp = lp.clamp(0.0, 1.0);
+    let hp = hp.clamp(0.0, 1.0);
+    if lp > hp + 0.02 {
+        (BR_FILTER_CENTER_UNIT - lp * 0.5).clamp(0.0, 1.0)
+    } else if hp > lp + 0.02 {
+        (BR_FILTER_CENTER_UNIT + hp * 0.5).clamp(0.0, 1.0)
+    } else if lp > 0.02 {
+        (BR_FILTER_CENTER_UNIT - lp * 0.45).clamp(0.0, 1.0)
+    } else if hp > 0.02 {
+        (BR_FILTER_CENTER_UNIT + hp * 0.45).clamp(0.0, 1.0)
+    } else {
+        BR_FILTER_CENTER_UNIT
+    }
+}
+
+/// Split bipolar FILTER into FX-style LP amount (0=open, 1=dark) and HP (0=bypass, 1=thin).
+pub fn br_filter_lp_hp_amounts(unit: f32) -> (f32, f32) {
+    let u = unit.clamp(0.0, 1.0);
+    let signed = (u - BR_FILTER_CENTER_UNIT) * 2.0;
+    if signed.abs() < BR_FILTER_DEADZONE {
+        return (0.0, 0.0);
+    }
+    let sign = signed.signum();
+    let mag = ((signed.abs() - BR_FILTER_DEADZONE) / (1.0 - BR_FILTER_DEADZONE)).clamp(0.0, 1.0);
+    let amt = mag.powf(0.82);
+    if sign < 0.0 {
+        (amt, 0.0)
+    } else {
+        (0.0, amt)
+    }
+}
+
+/// Signed readout: `0`, `-85%` (LP), `+72%` (HP).
+pub fn br_filter_display(unit: f32) -> String {
+    let u = unit.clamp(0.0, 1.0);
+    let signed = (u - BR_FILTER_CENTER_UNIT) * 2.0;
+    if signed.abs() < BR_FILTER_DEADZONE {
+        return "0".into();
+    }
+    let mag = ((signed.abs() - BR_FILTER_DEADZONE) / (1.0 - BR_FILTER_DEADZONE))
+        .clamp(0.0, 1.0)
+        .powf(0.82);
+    if signed < 0.0 {
+        format!("-{:.0}%", mag * 100.0)
+    } else {
+        format!("+{:.0}%", mag * 100.0)
+    }
+}
+
 /// Factory starting points (not extra sliders — selected on the BR UI).
 #[derive(Debug, Clone, Copy)]
 pub struct BrPreset {
@@ -32,9 +89,9 @@ pub static BR_PRESETS: [BrPreset; BR_PRESET_COUNT] = [
             sub: 0.22,
             stack: 0.35,
             level: 0.78,
-            lp_cut: 0.35,
+            filter: 0.325,
             lp_res: 0.48,
-            hp_cut: 0.12,
+            release_pitch: BR_PITCH_CENTER_UNIT,
             filter_env: 0.72,
             filter_atk: 0.68,
             amp_atk: 0.62,
@@ -60,9 +117,9 @@ pub static BR_PRESETS: [BrPreset; BR_PRESET_COUNT] = [
             sub: 0.72,
             stack: 0.55,
             level: 0.85,
-            lp_cut: 0.28,
+            filter: 0.36,
             lp_res: 0.62,
-            hp_cut: 0.08,
+            release_pitch: BR_PITCH_CENTER_UNIT,
             filter_env: 0.55,
             filter_atk: 0.35,
             amp_atk: 0.22,
@@ -88,9 +145,9 @@ pub static BR_PRESETS: [BrPreset; BR_PRESET_COUNT] = [
             sub: 0.45,
             stack: 0.25,
             level: 0.72,
-            lp_cut: 0.42,
+            filter: 0.61,
             lp_res: 0.35,
-            hp_cut: 0.22,
+            release_pitch: 0.56,
             filter_env: 0.48,
             filter_atk: 0.55,
             amp_atk: 0.48,
@@ -117,9 +174,11 @@ pub struct BrPatch {
     pub sub: f32,
     pub stack: f32,
     pub level: f32,
-    pub lp_cut: f32,
+    /// Bipolar DJ filter (0.5 = open); param 8.
+    pub filter: f32,
     pub lp_res: f32,
-    pub hp_cut: f32,
+    /// Bipolar release pitch (0.5 = none); param 10.
+    pub release_pitch: f32,
     pub filter_env: f32,
     pub filter_atk: f32,
     pub amp_atk: f32,
@@ -155,9 +214,9 @@ impl BrPatch {
             5 => self.sub = unit,
             6 => self.stack = unit,
             7 => self.level = unit,
-            8 => self.lp_cut = unit,
+            8 => self.filter = unit,
             9 => self.lp_res = unit,
-            10 => self.hp_cut = unit,
+            10 => self.release_pitch = unit,
             11 => self.filter_env = unit,
             12 => self.filter_atk = unit,
             13 => self.amp_atk = unit,
@@ -183,9 +242,9 @@ impl BrPatch {
             5 => self.sub,
             6 => self.stack,
             7 => self.level,
-            8 => self.lp_cut,
+            8 => self.filter,
             9 => self.lp_res,
-            10 => self.hp_cut,
+            10 => self.release_pitch,
             11 => self.filter_env,
             12 => self.filter_atk,
             13 => self.amp_atk,
@@ -212,8 +271,21 @@ pub fn br_ui_param_index(page: usize, slider: usize) -> Option<usize> {
     if label.is_empty() {
         return None;
     }
-    if page < 2 {
-        return Some(page * BR_SLIDERS_PER_PAGE + slider);
+    if page == 0 {
+        return Some(slider);
+    }
+    if page == 1 {
+        return Some(match slider {
+            0 => 8,  // FILTER
+            1 => 9,  // RES
+            2 => 11, // FIL ENV
+            3 => 12, // FIL A
+            4 => 13, // AMP A
+            5 => 14, // AMP R
+            6 => 15, // ATK PITCH
+            7 => 10, // REL PITCH
+            _ => return None,
+        });
     }
     // FX page: labels are DRIVE..BRILL but wire IDs 17..21 then 16.
     Some(match slider {
@@ -315,8 +387,6 @@ const BR_CHORUS_VOICES: usize = 3;
 const BR_CHORUS_ENSEMBLE_GAIN: f32 = 0.92;
 /// Max pitch swoop (semitones at PITCH extremes, curved on magnitude).
 const BR_PITCH_SWOOP_MAX_SEMIS: f32 = 11.0;
-/// Stored unit at neutral (slider/knob centre, MIDI CC 64).
-pub const BR_PITCH_CENTER_UNIT: f32 = 0.5;
 /// Dead zone half-width on the signed bipolar axis (0..1).
 const BR_PITCH_DEADZONE: f32 = 0.06;
 
@@ -389,7 +459,16 @@ pub const BR_PAGE_LABELS: [&str; 3] = ["OSC", "TONE", "FX"];
 
 pub const BR_SLIDER_LABELS: [[&str; BR_SLIDERS_PER_PAGE]; 3] = [
     ["DETUNE", "PWM", "UNISON", "SPREAD", "WIDTH", "SUB", "STACK", "LEVEL"],
-    ["LP", "RES", "HP", "FIL ENV", "FIL A", "AMP A", "AMP R", "PITCH"],
+    [
+        "FILTER",
+        "RES",
+        "FIL ENV",
+        "FIL A",
+        "AMP A",
+        "AMP R",
+        "ATK PITCH",
+        "REL PITCH",
+    ],
     ["DRIVE", "CHORUS", "GLUE", "VERB", "DAMP", "BRILL", "", ""],
 ];
 
@@ -406,6 +485,7 @@ struct BrVoice {
     amp_target: f32,
     filter_env: f32,
     pitch_env: f32,
+    rel_pitch_env: f32,
     bend_semis: f32,
     vel: f32,
     phase: [f64; BR_UNISON_MAX],
@@ -441,6 +521,7 @@ impl BrVoice {
             amp_target: 0.0,
             filter_env: 0.0,
             pitch_env: 0.0,
+            rel_pitch_env: 0.0,
             bend_semis: 0.0,
             vel: 0.0,
             phase: [0.0; BR_UNISON_MAX],
@@ -844,6 +925,7 @@ impl BrSynth {
         v.amp_target = vel;
         v.filter_env = keep_filter;
         v.pitch_env = keep_pitch_env;
+        v.rel_pitch_env = 0.0;
         v.bend_semis = 0.0;
         v.vel = vel;
         v.phase_stack = 0.0;
@@ -880,6 +962,7 @@ impl BrSynth {
                     v.amp_target = 0.0;
                     v.bend_semis = bend_semis;
                     v.release_age = 0.0;
+                    v.rel_pitch_env = 0.0;
                 }
             }
         }
@@ -896,13 +979,14 @@ impl BrSynth {
         let amp_rel = exp_time(patch.amp_rel, 0.05, 12.0);
         let filter_atk = exp_time(patch.filter_atk, 0.02, 8.0);
         let pitch_drift = br_pitch_swoop_semis(patch.pitch_env);
+        let release_drift = br_pitch_swoop_semis(patch.release_pitch);
         let pitch_atk = 0.03 + pitch_drift.abs().powf(0.82) * 0.32;
 
-        let lp_tone = crate::punch::punch_lpf_tone(patch.lp_cut);
+        let (lp_amt, hp_amt) = br_filter_lp_hp_amounts(patch.filter);
+        let lp_tone = crate::punch::punch_lpf_tone(lp_amt);
         let base_cut =
             crate::punch::punch_lpf_cutoff_hz(lp_tone, sr).clamp(40.0, sr * 0.49);
         let res = patch.lp_res * 3.8;
-        let hp_amt = patch.hp_cut;
         let fil_depth = patch.filter_env;
         let brilliance = patch.brilliance;
 
@@ -968,6 +1052,13 @@ impl BrSynth {
                 if v.pitch_env > pitch_tgt {
                     v.pitch_env = (v.pitch_env - p_step).max(pitch_tgt);
                 }
+                if v.releasing {
+                    if v.rel_pitch_env < 1.0 {
+                        v.rel_pitch_env = (v.rel_pitch_env + amp_step_rel).min(1.0);
+                    }
+                } else {
+                    v.rel_pitch_env = 0.0;
+                }
 
                 if v.releasing && v.amp < 1e-5 {
                     v.active = false;
@@ -975,7 +1066,9 @@ impl BrSynth {
                 }
 
                 let pitch_mul = ctx.pitch_mul
-                    * crate::voice::semis_to_ratio(pitch_drift * v.pitch_env + v.bend_semis);
+                    * crate::voice::semis_to_ratio(
+                        pitch_drift * v.pitch_env + release_drift * v.rel_pitch_env + v.bend_semis,
+                    );
                 let fil_hz = (base_cut * (1.0 + fil_depth * v.filter_env * 3.2)).clamp(40.0, sr * 0.49);
                 let lp_a = one_pole_alpha(fil_hz, sr);
                 let fb = res * 0.48;
@@ -1320,7 +1413,9 @@ mod tests {
         assert_eq!(br_ui_param_index(2, 5), Some(16)); // BRILL
         assert_eq!(br_ui_param_index(2, 6), None);
         assert_eq!(br_ui_param_index(0, 3), Some(3)); // OSC linear
-        assert_eq!(br_ui_param_index(1, 7), Some(15)); // TONE linear
+        assert_eq!(br_ui_param_index(1, 0), Some(8)); // FILTER
+        assert_eq!(br_ui_param_index(1, 6), Some(15)); // ATK PITCH
+        assert_eq!(br_ui_param_index(1, 7), Some(10)); // REL PITCH
     }
 
     #[test]
@@ -1950,6 +2045,46 @@ mod tests {
     }
 
     #[test]
+    fn br_filter_center_is_open() {
+        let (lp, hp) = br_filter_lp_hp_amounts(BR_FILTER_CENTER_UNIT);
+        assert!(lp < 1e-4 && hp < 1e-4);
+        assert_eq!(br_filter_display(BR_FILTER_CENTER_UNIT), "0");
+        let (lp_d, _) = br_filter_lp_hp_amounts(0.0);
+        let (_, hp_u) = br_filter_lp_hp_amounts(1.0);
+        assert!(lp_d > 0.9);
+        assert!(hp_u > 0.9);
+    }
+
+    #[test]
+    fn br_release_pitch_glides_on_note_off() {
+        let sr = 48_000.0;
+        let ctx = test_ctx(sr);
+        let fund = crate::voice::midi_to_hz(60) as f32;
+        let tail_hi = |rel: f32| -> f32 {
+            let mut br = BrSynth::new(sr);
+            br.set_param(10, rel);
+            br.set_param(14, 0.55);
+            br.set_param(15, BR_PITCH_CENTER_UNIT);
+            br.note_on(0, 60, 110);
+            let n = 24_000usize;
+            let mut l = vec![0.0f32; n];
+            let mut r = vec![0.0f32; n];
+            br.render_split_stereo(&mut l[..n / 3], &mut r[..n / 3], ctx);
+            br.note_off_latched(0, 60, 0.0);
+            br.render_split_stereo(&mut l[n / 3..], &mut r[n / 3..], ctx);
+            let tail = &l[(n * 2 / 3)..];
+            goertzel_peak(tail, sr, fund * 2f32.powf(5.0 / 12.0), 60.0)
+                / goertzel_peak(tail, sr, fund, 40.0).max(1e-9)
+        };
+        let up = tail_hi(1.0);
+        let ctr = tail_hi(BR_PITCH_CENTER_UNIT);
+        assert!(
+            up > ctr * 1.08 + 0.02,
+            "REL PITCH up should brighten release tail (up={up}, ctr={ctr})"
+        );
+    }
+
+    #[test]
     fn br_pitch_center_is_neutral() {
         assert!(br_pitch_swoop_semis(BR_PITCH_CENTER_UNIT).abs() < 1e-4);
         assert!(br_pitch_swoop_semis(0.52).abs() < 1e-4);
@@ -2249,8 +2384,8 @@ mod tests {
     fn br_lp_open_and_hp_down_are_transparent() {
         let sr = 48_000.0;
         let open = flat_voice_render(sr, |br| {
-            br.set_param(8, 0.0);
-            br.set_param(10, 0.0);
+            br.set_param(8, BR_FILTER_CENTER_UNIT);
+            br.set_param(10, BR_PITCH_CENTER_UNIT);
         });
         let body = &open[(sr * 0.05) as usize..];
         let (hi, lo) = hf_lf_ratio(body, sr);
@@ -2262,24 +2397,22 @@ mod tests {
         let sr = 48_000.0;
         let fx_ratio = fx_lpf_hf_lf_ratio(1.0, sr);
         let br = flat_voice_render(sr, |br| {
-            br.set_param(8, 1.0);
-            br.set_param(10, 0.0);
+            br.set_param(8, 0.0);
         });
         let body = &br[(sr * 0.05) as usize..];
         let (hi, lo) = hf_lf_ratio(body, sr);
         let br_ratio = hi / lo.max(1e-9);
         assert!(
             br_ratio <= fx_ratio * 1.4 + 0.05,
-            "BR LP=1 should darken like FX LPF (br={br_ratio}, fx={fx_ratio})"
+            "BR FILTER full LP should darken like FX LPF (br={br_ratio}, fx={fx_ratio})"
         );
         let open_br = flat_voice_render(sr, |br| {
-            br.set_param(8, 0.0);
-            br.set_param(10, 0.0);
+            br.set_param(8, BR_FILTER_CENTER_UNIT);
         });
         let (hi_o, lo_o) = hf_lf_ratio(&open_br[(sr * 0.05) as usize..], sr);
         assert!(
             hi_o / lo_o.max(1e-9) > br_ratio * 2.5,
-            "LP=0 should be much brighter than LP=1"
+            "FILTER centre should be much brighter than full LP"
         );
     }
 
@@ -2304,9 +2437,9 @@ mod tests {
         let fx_frac = fx_hi / fx_open.max(1e-9);
 
         let br_body = |hp: f32| {
+            let filter = (BR_FILTER_CENTER_UNIT + hp * 0.5).clamp(0.0, 1.0);
             let br = flat_voice_render(sr, |br| {
-                br.set_param(8, 0.0);
-                br.set_param(10, hp);
+                br.set_param(8, filter);
             });
             goertzel_peak(&br[(sr * 0.05) as usize..], sr, 120.0, 80.0)
         };
