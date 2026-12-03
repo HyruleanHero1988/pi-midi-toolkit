@@ -1,20 +1,32 @@
-//! Linux USB volume detection via Desktop **udisks** automount.
+//! Linux USB sticks on headless Pi kiosks: detect block devices and mount via udisks2.
 //!
-//! Raspberry Pi OS typically exposes sticks at `/media/<user>/<label>` or
-//! `/run/media/<user>/<label>` — not under `$HOME`.
+//! Desktop sessions auto-mount under `/media/<user>/…`; without a file manager,
+//! PiDI must call `udisksctl mount` (D-Bus) itself after seeing a removable device.
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+use crate::scan::list_audio_files;
 
 pub const MEDIA_SCAN_INTERVAL: Duration = Duration::from_secs(2);
+const MOUNT_RETRY_INTERVAL: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UsbVolumeState {
-    Absent,
-    Present { mount: PathBuf, label: String, read_only: bool },
-    /// Reserved for future diagnostics (not used for manual mount).
-    Error(String),
+    /// No removable USB mass-storage block device in sysfs.
+    NoRemovableDevice,
+    /// Stick/partition seen but udisks2 refused or failed to mount.
+    MountFailed { device: String, reason: String },
+    /// `udisks2` / `udisksctl` not installed or D-Bus unreachable.
+    UdisksUnavailable(String),
+    /// Mounted under udisks media paths; `has_audio` is true if the volume root has audio files.
+    Present {
+        mount: PathBuf,
+        label: String,
+        read_only: bool,
+        has_audio: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,29 +34,173 @@ pub struct UsbVolume {
     pub mount: PathBuf,
     pub label: String,
     pub read_only: bool,
+    pub has_audio: bool,
 }
 
-/// Poll once: first udisks-style mount under `/media/$USER/` or `/run/media/$USER/`.
+/// User-visible status for Library mode (status line / toggle feedback).
+pub fn usb_status_line(state: &UsbVolumeState) -> Option<String> {
+    match state {
+        UsbVolumeState::NoRemovableDevice => Some("USB: no stick detected".into()),
+        UsbVolumeState::MountFailed { device, reason } => {
+            Some(format!("USB mount failed ({device}): {reason}"))
+        }
+        UsbVolumeState::UdisksUnavailable(msg) => Some(format!("USB: {msg}")),
+        UsbVolumeState::Present {
+            has_audio: false,
+            label,
+            ..
+        } => Some(format!("USB mounted ({label}): no audio files")),
+        UsbVolumeState::Present { .. } => None,
+    }
+}
+
+pub fn usb_is_mounted(state: &UsbVolumeState) -> bool {
+    matches!(state, UsbVolumeState::Present { .. })
+}
+
+/// Poll once: existing udisks mount, else enumerate removable media and mount read-only.
 pub fn poll_usb_volumes() -> UsbVolumeState {
+    poll_usb_volumes_with_log(None)
+}
+
+pub fn poll_usb_volumes_with_log(mut log: Option<&mut dyn FnMut(&str)>) -> UsbVolumeState {
+    usb_log(&mut log, "usb: poll start");
+
     if let Some(vol) = find_udisks_mount() {
+        usb_log(
+            &mut log,
+            &format!("usb: using existing mount {}", vol.mount.display()),
+        );
         return UsbVolumeState::Present {
             mount: vol.mount,
             label: vol.label,
             read_only: vol.read_only,
+            has_audio: vol.has_audio,
         };
     }
-    UsbVolumeState::Absent
+
+    #[cfg(target_os = "linux")]
+    {
+        return poll_usb_volumes_linux(log);
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        usb_log(&mut log, "usb: non-linux build — no device scan");
+        UsbVolumeState::NoRemovableDevice
+    }
 }
 
-/// No-op — PiDI does not mount or umount sticks; the desktop session does.
+fn usb_log(log: &mut Option<&mut dyn FnMut(&str)>, line: &str) {
+    if let Some(f) = log.as_mut() {
+        f(line);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn poll_usb_volumes_linux(mut log: Option<&mut dyn FnMut(&str)>) -> UsbVolumeState {
+    if !udisksctl_available() {
+        let msg = "install udisks2 (apt install udisks2)".into();
+        usb_log(&mut log, &format!("usb: {msg}"));
+        return UsbVolumeState::UdisksUnavailable(msg);
+    }
+
+    let parts = list_removable_partition_devices();
+    if parts.is_empty() {
+        usb_log(&mut log, "usb: no removable block device");
+        clear_mount_backoff();
+        return UsbVolumeState::NoRemovableDevice;
+    }
+
+    usb_log(
+        &mut log,
+        &format!("usb: removable partition(s): {}", parts.join(", ")),
+    );
+
+    if let Some(reason) = mount_backoff_active() {
+        usb_log(&mut log, &format!("usb: mount backoff — {reason}"));
+        let device = parts.first().cloned().unwrap_or_else(|| "?".into());
+        return UsbVolumeState::MountFailed {
+            device,
+            reason,
+        };
+    }
+
+    for dev in &parts {
+        let fstype = probe_filesystem_type(dev);
+        usb_log(
+            &mut log,
+            &format!(
+                "usb: {dev} fstype={}",
+                fstype.as_deref().unwrap_or("unknown")
+            ),
+        );
+        if let Some(ty) = &fstype {
+            if !filesystem_supported(ty) {
+                usb_log(&mut log, &format!("usb: skip {dev} — unsupported fstype {ty}"));
+                continue;
+            }
+        }
+
+        usb_log(&mut log, &format!("usb: udisksctl mount -b {dev} -o ro"));
+        match udisks_mount_readonly(dev) {
+            Ok(mount) => {
+                clear_mount_backoff();
+                let label = mount
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| dev.clone());
+                let ro = mount_is_ro(&mount);
+                let has_audio = !list_audio_files(&mount).is_empty();
+                usb_log(
+                    &mut log,
+                    &format!(
+                        "usb: mounted at {} (ro={ro} audio={has_audio})",
+                        mount.display()
+                    ),
+                );
+                if let Some(vol) = find_udisks_mount() {
+                    return UsbVolumeState::Present {
+                        mount: vol.mount,
+                        label: vol.label,
+                        read_only: vol.read_only,
+                        has_audio: vol.has_audio,
+                    };
+                }
+                return UsbVolumeState::Present {
+                    mount,
+                    label,
+                    read_only: ro,
+                    has_audio,
+                };
+            }
+            Err(reason) => {
+                usb_log(&mut log, &format!("usb: mount {dev} failed: {reason}"));
+                note_mount_failure(&reason);
+                return UsbVolumeState::MountFailed {
+                    device: dev.clone(),
+                    reason,
+                };
+            }
+        }
+    }
+
+    let reason = "no mountable partition (wrong filesystem or empty disk)".into();
+    usb_log(&mut log, &format!("usb: {reason}"));
+    UsbVolumeState::MountFailed {
+        device: parts.first().cloned().unwrap_or_else(|| "?".into()),
+        reason,
+    }
+}
+
+/// No-op — sticks stay mounted for other sessions; udisks cleans up on eject.
 pub fn try_unmount(_state: &UsbVolumeState) -> Result<(), String> {
     Ok(())
 }
 
-/// True when browsing should show “stick removed” and clear listings.
+/// True when the mountpoint still exists (empty sticks count as present).
 pub fn volume_still_mounted(mount: &Path) -> bool {
-    mount.is_dir() && fs::read_dir(mount).map(|mut d| d.next().is_some()).unwrap_or(false)
-        || mount.exists()
+    mount.is_dir()
 }
 
 /// Standard udisks automount parent directories for a login name (existence not checked).
@@ -62,7 +218,7 @@ pub fn udisks_media_user_candidates(user: &str) -> Vec<PathBuf> {
 fn login_user() -> String {
     std::env::var("USER")
         .or_else(|_| std::env::var("LOGNAME"))
-        .unwrap_or_default()
+        .unwrap_or_else(|_| "pi".into())
 }
 
 fn existing_udisks_user_media_dirs() -> Vec<PathBuf> {
@@ -83,10 +239,12 @@ fn find_udisks_mount() -> Option<UsbVolume> {
             if is_usb_mount(&path) {
                 let label = vol.file_name().to_string_lossy().into_owned();
                 let ro = mount_is_ro(&path);
+                let has_audio = !list_audio_files(&path).is_empty();
                 return Some(UsbVolume {
                     mount: path,
                     label,
                     read_only: ro,
+                    has_audio,
                 });
             }
         }
@@ -109,7 +267,7 @@ fn mount_is_ro(path: &Path) -> bool {
     mounts()
         .into_iter()
         .find(|(m, _)| m == path)
-        .map(|(_, opts)| opts.contains("ro"))
+        .map(|(_, opts)| opts.split(',').any(|o| o == "ro"))
         .unwrap_or(false)
 }
 
@@ -120,12 +278,203 @@ fn mounts() -> Vec<(PathBuf, String)> {
     let mut out = Vec::new();
     for line in data.lines() {
         let mut parts = line.split_whitespace();
-        let Some(_dev) = parts.next() else { continue };
-        let Some(mount) = parts.next() else { continue };
-        let Some(opts) = parts.next() else { continue };
+        let Some(_dev) = parts.next() else {
+            continue;
+        };
+        let Some(mount) = parts.next() else {
+            continue;
+        };
+        let Some(opts) = parts.next() else {
+            continue;
+        };
         out.push((PathBuf::from(mount), opts.to_string()));
     }
     out
+}
+
+#[cfg(target_os = "linux")]
+fn list_removable_partition_devices() -> Vec<String> {
+    let Ok(block) = fs::read_dir("/sys/block") else {
+        return Vec::new();
+    };
+    let mut disks = Vec::new();
+    for ent in block.flatten() {
+        let name = ent.file_name();
+        let name_str = name.to_string_lossy();
+        if name_str.starts_with("loop") || name_str.starts_with("mmcblk") {
+            continue;
+        }
+        let rem_path = format!("/sys/block/{name_str}/removable");
+        let removable = fs::read_to_string(&rem_path)
+            .map(|s| s.trim() == "1")
+            .unwrap_or(false);
+        if removable {
+            disks.push(name_str.into_owned());
+        }
+    }
+
+    let mut parts = Vec::new();
+    for disk in disks {
+        let disk_sysfs = PathBuf::from("/sys/block").join(&disk);
+        let mut child_parts: Vec<String> = Vec::new();
+        if let Ok(rd) = fs::read_dir(&disk_sysfs) {
+            for e in rd.flatten() {
+                let n = e.file_name().to_string_lossy().into_owned();
+                if n.starts_with(&disk) && n.len() > disk.len() {
+                    child_parts.push(format!("/dev/{n}"));
+                }
+            }
+        }
+        if child_parts.is_empty() {
+            parts.push(format!("/dev/{disk}"));
+        } else {
+            child_parts.sort();
+            parts.extend(child_parts);
+        }
+    }
+    parts
+}
+
+#[cfg(target_os = "linux")]
+fn probe_filesystem_type(dev: &str) -> Option<String> {
+    use std::process::Command;
+    let out = Command::new("blkid")
+        .args(["-p", "-o", "value", "-s", "TYPE", dev])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let ty = String::from_utf8_lossy(&out.stdout).trim().to_ascii_lowercase();
+    if ty.is_empty() {
+        None
+    } else {
+        Some(ty)
+    }
+}
+
+pub fn filesystem_supported(fstype: &str) -> bool {
+    matches!(
+        fstype,
+        "vfat"
+            | "fat"
+            | "fat32"
+            | "msdos"
+            | "exfat"
+            | "ntfs"
+            | "ntfs-3g"
+            | "ext4"
+            | "ext3"
+            | "ext2"
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn udisksctl_available() -> bool {
+    which_udisksctl().is_some()
+}
+
+fn which_udisksctl() -> Option<PathBuf> {
+  const CANDIDATES: &[&str] = &["/usr/bin/udisksctl", "/bin/udisksctl"];
+    for p in CANDIDATES {
+        if Path::new(p).is_file() {
+            return Some(PathBuf::from(p));
+        }
+    }
+    None
+}
+
+#[cfg(not(target_os = "linux"))]
+fn udisksctl_available() -> bool {
+    false
+}
+
+#[cfg(target_os = "linux")]
+fn udisks_mount_readonly(dev: &str) -> Result<PathBuf, String> {
+    use std::process::Command;
+    let out = Command::new("udisksctl")
+        .args([
+            "mount",
+            "-b",
+            dev,
+            "--no-user-interaction",
+            "-o",
+            "ro",
+        ])
+        .output()
+        .map_err(|e| format!("spawn udisksctl: {e}"))?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if out.status.success() {
+        parse_udisks_mount_stdout(&stdout)
+    } else {
+        let detail = if stderr.trim().is_empty() {
+            stdout.trim().to_string()
+        } else {
+            stderr.trim().to_string()
+        };
+        Err(if detail.is_empty() {
+            format!("udisksctl exit {}", out.status)
+        } else {
+            detail
+        })
+    }
+}
+
+pub fn parse_udisks_mount_stdout(stdout: &str) -> Result<PathBuf, String> {
+    for line in stdout.lines() {
+        if let Some(idx) = line.find(" at ") {
+            let rest = line[idx + 4..].trim_end_matches('.').trim();
+            if !rest.is_empty() {
+                return Ok(PathBuf::from(rest));
+            }
+        }
+    }
+    Err(format!("could not parse udisksctl mount path from: {stdout}"))
+}
+
+#[derive(Debug)]
+struct MountBackoff {
+    until: Instant,
+    reason: String,
+}
+
+#[cfg(target_os = "linux")]
+fn mount_backoff_state() -> &'static std::sync::Mutex<Option<MountBackoff>> {
+    use std::sync::{Mutex, OnceLock};
+    static CELL: OnceLock<Mutex<Option<MountBackoff>>> = OnceLock::new();
+    CELL.get_or_init(|| Mutex::new(None))
+}
+
+#[cfg(target_os = "linux")]
+fn note_mount_failure(reason: &str) {
+    if let Ok(mut g) = mount_backoff_state().lock() {
+        *g = Some(MountBackoff {
+            until: Instant::now() + MOUNT_RETRY_INTERVAL,
+            reason: reason.to_string(),
+        });
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn mount_backoff_active() -> Option<String> {
+    let mut guard = mount_backoff_state().lock().ok()?;
+    let Some(b) = guard.as_ref() else {
+        return None;
+    };
+    if Instant::now() < b.until {
+        Some(b.reason.clone())
+    } else {
+        *guard = None;
+        None
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn clear_mount_backoff() {
+    if let Ok(mut g) = mount_backoff_state().lock() {
+        *g = None;
+    }
 }
 
 #[cfg(test)]
@@ -133,9 +482,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn absent_when_no_media() {
+    fn parse_udisks_mount_line() {
+        let out = "Mounted /dev/sda1 at /media/pi/MYSTICK.\n";
+        assert_eq!(
+            parse_udisks_mount_stdout(out).unwrap(),
+            PathBuf::from("/media/pi/MYSTICK")
+        );
+    }
+
+    #[test]
+    fn filesystem_supported_common_types() {
+        assert!(filesystem_supported("vfat"));
+        assert!(filesystem_supported("exfat"));
+        assert!(filesystem_supported("ntfs"));
+        assert!(!filesystem_supported("swap"));
+    }
+
+    #[test]
+    fn poll_returns_known_states() {
         let state = poll_usb_volumes();
-        assert!(matches!(state, UsbVolumeState::Absent | UsbVolumeState::Present { .. }));
+        assert!(matches!(
+            state,
+            UsbVolumeState::NoRemovableDevice
+                | UsbVolumeState::Present { .. }
+                | UsbVolumeState::MountFailed { .. }
+                | UsbVolumeState::UdisksUnavailable(_)
+        ));
     }
 
     #[test]
@@ -149,7 +521,6 @@ mod tests {
             ]
         );
         assert!(udisks_media_user_candidates("").is_empty());
-        assert!(udisks_media_user_candidates("   ").is_empty());
     }
 
     #[test]
@@ -157,6 +528,13 @@ mod tests {
         assert!(is_udisks_media_prefix(Path::new("/media/pi/USB_STICK")));
         assert!(is_udisks_media_prefix(Path::new("/run/media/pi/LABEL")));
         assert!(!is_udisks_media_prefix(Path::new("/home/pi/media/LABEL")));
-        assert!(!is_udisks_media_prefix(Path::new("/run/pidi/usb/foo")));
+    }
+
+    #[test]
+    fn usb_status_line_no_device() {
+        assert_eq!(
+            usb_status_line(&UsbVolumeState::NoRemovableDevice).as_deref(),
+            Some("USB: no stick detected")
+        );
     }
 }

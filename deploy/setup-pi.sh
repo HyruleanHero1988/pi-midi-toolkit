@@ -20,7 +20,7 @@ case "$ARCH_NOW" in
 esac
 ENABLE_HIFIBERRY="${ENABLE_HIFIBERRY:-$DEFAULT_HIFIBERRY}"
 
-echo "==> packages (ALSA + SDL/KMSDRM runtime)"
+echo "==> packages (ALSA + SDL/KMSDRM runtime + USB library mounts)"
 sudo apt-get update
 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
   alsa-utils \
@@ -30,7 +30,24 @@ sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
   libegl1 \
   libgbm1 \
   libdrm2 \
-  libgl1-mesa-dri
+  libgl1-mesa-dri \
+  udisks2 \
+  dbus \
+  exfatprogs \
+  ntfs-3g
+
+echo "==> USB stick automount (udisks2 + polkit for headless kiosk)"
+sudo usermod -aG plugdev "$USER_NAME" || true
+POLKIT_RULE="$SCRIPT_DIR/polkit/50-pidi-udisks-usb.rules"
+if [[ -f "$POLKIT_RULE" ]]; then
+  tmp="$(mktemp)"
+  sed "s/subject.user == \"pi\"/subject.user == \"$USER_NAME\"/" "$POLKIT_RULE" > "$tmp"
+  sudo cp "$tmp" /etc/polkit-1/rules.d/50-pidi-udisks-usb.rules
+  rm -f "$tmp"
+  sudo systemctl restart polkit || true
+else
+  echo "WARNING: $POLKIT_RULE missing" >&2
+fi
 
 echo "==> directories"
 sudo mkdir -p "$APP_DIR/bin" "$APP_DIR/presets"

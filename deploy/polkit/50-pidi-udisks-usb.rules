@@ -1,0 +1,20 @@
+// Headless PiDI kiosk: allow the kiosk user to mount removable USB sticks via udisks2
+// without a desktop session (no PCManFM / GVfs automount client).
+//
+// Install once on the Pi:
+//   sudo cp deploy/polkit/50-pidi-udisks-usb.rules /etc/polkit-1/rules.d/
+//   sudo systemctl restart polkit
+//
+// Replace "pi" if your kiosk user is different (same as setup-pi.sh USER_NAME).
+
+polkit.addRule(function(action, subject) {
+    if (action.id == "org.freedesktop.udisks2.filesystem-mount" ||
+        action.id == "org.freedesktop.udisks2.filesystem-mount-other-seat") {
+        if (subject.user == "pi" || subject.isInGroup("plugdev")) {
+            var dev = action.lookup("device");
+            if (dev != null && dev.indexOf("/dev/sd") === 0) {
+                return polkit.Result.YES;
+            }
+        }
+    }
+});

@@ -5,9 +5,9 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use pidi_tracks::{
-    copy_track, list_audio_files, poll_usb_volumes, scan_directory, sorted_entries, try_unmount,
-    BrowseEntry, BrowseKind, CopyProgress, CopyResult, SortKey, TrackRamLoader, UsbVolumeState,
-    MEDIA_SCAN_INTERVAL,
+    copy_track, list_audio_files, poll_usb_volumes_with_log, scan_directory, sorted_entries,
+    try_unmount, usb_is_mounted, usb_status_line, BrowseEntry, BrowseKind, CopyProgress,
+    CopyResult, SortKey, TrackRamLoader, UsbVolumeState, MEDIA_SCAN_INTERVAL,
 };
 
 use crate::client::Outbox;
@@ -47,7 +47,7 @@ impl LibraryState {
             entries: Vec::new(),
             scroll: 0,
             selected: 0,
-            usb: UsbVolumeState::Absent,
+            usb: UsbVolumeState::NoRemovableDevice,
             usb_poll_at: Instant::now() - MEDIA_SCAN_INTERVAL,
             last_mount: None,
             status_line: String::new(),
@@ -64,21 +64,27 @@ impl LibraryState {
         crate::paths::track_library_dir()
     }
 
-    pub fn tick_usb(&mut self) {
+    pub fn tick_usb(&mut self, log: Option<&mut dyn FnMut(&str)>) {
         if self.usb_poll_at.elapsed() < MEDIA_SCAN_INTERVAL {
             return;
         }
         self.usb_poll_at = Instant::now();
         let prev = self.usb.clone();
-        self.usb = poll_usb_volumes();
-        if matches!(prev, UsbVolumeState::Present { .. })
-            && matches!(self.usb, UsbVolumeState::Absent)
-        {
+        self.usb = poll_usb_volumes_with_log(log);
+        if usb_is_mounted(&prev) && !usb_is_mounted(&self.usb) {
             if self.source == LibrarySource::Usb {
                 self.source = LibrarySource::Local;
                 self.browse_dir = self.local_root.clone();
                 self.status_line = "USB removed".into();
                 self.rescan();
+            }
+        }
+        if let Some(line) = usb_status_line(&self.usb) {
+            if self.source == LibrarySource::Local
+                || !usb_is_mounted(&self.usb)
+                || matches!(&self.usb, UsbVolumeState::Present { has_audio: false, .. })
+            {
+                self.status_line = line;
             }
         }
         if let UsbVolumeState::Present { mount, .. } = self.usb.clone() {
@@ -103,9 +109,9 @@ impl LibraryState {
         self.status_line = "USB removed".into();
     }
 
-    pub fn on_enter(&mut self) {
+    pub fn on_enter(&mut self, log: Option<&mut dyn FnMut(&str)>) {
         self.delete_armed = false;
-        self.tick_usb();
+        self.tick_usb(log);
         if self.source == LibrarySource::Local {
             self.browse_dir = self.local_root.clone();
         } else if let Some(m) = self.last_mount.clone() {
@@ -122,7 +128,9 @@ impl LibraryState {
                     self.browse_dir = mount.clone();
                     LibrarySource::Usb
                 } else {
-                    self.status_line = "no USB stick".into();
+                    self.status_line = usb_status_line(&self.usb).unwrap_or_else(|| {
+                        "USB: no stick detected".into()
+                    });
                     return;
                 }
             }
