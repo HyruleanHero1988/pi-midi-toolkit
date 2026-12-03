@@ -85,6 +85,9 @@ enum Cmd {
         /// Held notes during the bench.
         #[arg(long, default_value_t = 8)]
         voices: u8,
+        /// Also run both DJ decks (synthetic in-memory tracks, filters, sync, a loop).
+        #[arg(long)]
+        dj: bool,
     },
 }
 
@@ -128,7 +131,8 @@ fn main() {
             block,
             seconds,
             voices,
-        } => bench(sample_rate, block, seconds, voices),
+            dj,
+        } => bench(sample_rate, block, seconds, voices, dj),
     }
 }
 
@@ -274,9 +278,110 @@ fn run(
 }
 
 /// Render a worst-case jam offline and report the realtime ratio.
-fn bench(sample_rate: u32, block: usize, seconds: f64, voices: u8) {
+/// Four minutes of kick + hats at `bpm`, built in memory (nothing is written).
+fn synthetic_dj_track(sample_rate: u32, bpm: f64) -> Vec<f32> {
+    let frames = sample_rate as usize * 240;
+    let period = 60.0 / bpm * sample_rate as f64;
+    let mut seed = 0x1234_5678u32;
+    let mut out = Vec::with_capacity(frames * 2);
+    for i in 0..frames {
+        let beat_pos = (i as f64 % period) / sample_rate as f64;
+        let kick = (std::f64::consts::TAU * 55.0 * beat_pos).sin() * (-beat_pos * 18.0).exp();
+        let off = ((i as f64 + period / 2.0) % period) / sample_rate as f64;
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let noise = (seed >> 9) as f64 / (1u32 << 23) as f64 * 2.0 - 1.0;
+        let hat = noise * (-off * 60.0).exp() * 0.25;
+        let s = (0.7 * kick + hat) as f32;
+        out.push(s);
+        out.push(s);
+    }
+    out
+}
+
+fn dj_bench_setup(sample_rate: u32) -> Vec<(usize, jambox_core::DjTrack)> {
+    [(0usize, 128.0), (1, 124.0)]
+        .into_iter()
+        .map(|(deck, bpm)| {
+            let pcm = synthetic_dj_track(sample_rate, bpm);
+            let started = std::time::Instant::now();
+            let track = jambox_core::DjTrack::new(pcm, 2, sample_rate);
+            println!(
+                "dj analyze   : deck {} 240 s track in {:.0} ms → {:?} BPM",
+                if deck == 0 { 'A' } else { 'B' },
+                started.elapsed().as_secs_f64() * 1000.0,
+                track.grid.map(|g| (g.bpm * 100.0).round() / 100.0)
+            );
+            (deck, track)
+        })
+        .collect()
+}
+
+fn dj_bench_commands() -> Vec<jambox_core::DjCommand> {
+    use jambox_core::{DjButton, DjCommand, DjParam};
+    let pad = |deck, button, down| DjCommand::Pad { deck, button, down };
+    vec![
+        DjCommand::Param {
+            param: DjParam::Filter(0),
+            value: 0.3,
+        },
+        DjCommand::Param {
+            param: DjParam::Filter(1),
+            value: 0.7,
+        },
+        DjCommand::Param {
+            param: DjParam::Tempo(1),
+            value: 0.8,
+        },
+        DjCommand::Param {
+            param: DjParam::Crossfader,
+            value: 0.5,
+        },
+        pad(0, DjButton::Play, true),
+        pad(1, DjButton::Play, true),
+        pad(1, DjButton::Sync, true),
+        pad(1, DjButton::Sync, false),
+        pad(0, DjButton::Loop, true),
+        pad(0, DjButton::Loop, false),
+    ]
+}
+
+fn bench(sample_rate: u32, block: usize, seconds: f64, voices: u8, dj: bool) {
+    if dj {
+        let mut mixer = jambox_core::DjMixer::new(sample_rate as f32);
+        for (deck, track) in dj_bench_setup(sample_rate) {
+            mixer.set_track(deck, Some(std::sync::Arc::new(track)), deck as u32 + 1);
+        }
+        for command in dj_bench_commands() {
+            mixer.apply(command);
+        }
+        let mut l = vec![0.0f32; block];
+        let mut r = vec![0.0f32; block];
+        let blocks = ((seconds * sample_rate as f64) / block as f64).ceil() as usize;
+        let mut worst = 0.0f64;
+        let started = std::time::Instant::now();
+        for _ in 0..blocks {
+            l.fill(0.0);
+            r.fill(0.0);
+            let t = std::time::Instant::now();
+            mixer.render(&mut l, &mut r);
+            worst = worst.max(t.elapsed().as_secs_f64());
+        }
+        let ratio = started.elapsed().as_secs_f64() / ((blocks * block) as f64 / sample_rate as f64);
+        println!(
+            "dj only      : {:.2}% of one core (worst block {:.1} µs of {:.0} µs)",
+            ratio * 100.0,
+            worst * 1e6,
+            block as f64 / sample_rate as f64 * 1e6
+        );
+    }
+
     let mut engine = JamboxEngine::new(sample_rate as f64);
     engine.sync_fx_slots();
+    if dj {
+        for (deck, track) in dj_bench_setup(sample_rate) {
+            engine.set_dj_track(deck, Some(std::sync::Arc::new(track)), deck as u32 + 1);
+        }
+    }
 
     // A loop running under held notes — the shape of a real performance.
     let clip = Clip::new(
@@ -325,6 +430,14 @@ fn bench(sample_rate: u32, block: usize, seconds: f64, voices: u8) {
             param,
             value: 0.5,
         }));
+    }
+
+    if dj {
+        warmup.extend(
+            dj_bench_commands()
+                .into_iter()
+                .map(|c| jambox_core::ScheduledCommand::now(Command::Dj(c))),
+        );
     }
 
     let mut buf = vec![0.0f32; block];

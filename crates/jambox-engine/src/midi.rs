@@ -50,6 +50,8 @@ pub const MODE_FM: u8 = 3;
 pub const MODE_BR: u8 = 4;
 pub const MODE_SPACE: u8 = 5;
 pub const MODE_PUNCH: u8 = 4;
+/// DJ page: Bank A pads drive the decks, K1–K8 the DJ mixer.
+pub const MODE_DJ: u8 = 6;
 
 pub const FX_VOICE: u8 = 0;
 pub const FX_DRUM: u8 = 1;
@@ -163,6 +165,10 @@ impl MidiMap {
 
     pub fn set_space(&self) {
         self.mode.store(MODE_SPACE, Ordering::Relaxed);
+    }
+
+    pub fn set_dj(&self) {
+        self.mode.store(MODE_DJ, Ordering::Relaxed);
     }
 
     pub fn set_punch(&self) {
@@ -440,6 +446,7 @@ impl MidiMap {
             "br" => self.set_br(),
             "space" => self.set_space(),
             "punch" => self.set_punch(),
+            "dj" => self.set_dj(),
             "fx" => {
                 let kind = match fx_kind.unwrap_or("voice") {
                     "drum" => FX_DRUM,
@@ -459,6 +466,55 @@ impl MidiMap {
             FX_DRUM_GROUP => FxTarget::DrumGroup,
             FX_BUS => FxTarget::Bus,
             _ => FxTarget::Voice(self.fx_index.load(Ordering::Relaxed)),
+        }
+    }
+
+    /// DJ page routing, applied once per event before MAP fan-out so a fanned
+    /// pad cannot toggle PLAY twice. `Some(None)` swallows the event: every
+    /// pad-channel note belongs to the decks, never the kit.
+    pub fn interpret_dj(
+        &self,
+        profile: &ControllerProfile,
+        event: MidiEvent,
+        src_channel: u8,
+    ) -> Option<Option<Command>> {
+        if self.mode.load(Ordering::Relaxed) != MODE_DJ {
+            return None;
+        }
+        let pad = |note: u8, down: bool| {
+            if src_channel != DRUM_CHANNEL {
+                return None;
+            }
+            let command = profile
+                .punch_index_for_pad(note)
+                .and_then(jambox_core::dj_grid_cell)
+                .map(|(deck, button)| {
+                    Command::Dj(jambox_core::DjCommand::Pad { deck, button, down })
+                });
+            Some(command)
+        };
+        match event {
+            MidiEvent::NoteOn { note, velocity, .. } => pad(note, velocity > 0),
+            MidiEvent::NoteOff { note, .. } => pad(note, false),
+            MidiEvent::PolyPressure { .. } if src_channel == DRUM_CHANNEL => Some(None),
+            MidiEvent::ChannelPressure { .. } if src_channel == DRUM_CHANNEL => Some(None),
+            MidiEvent::ControlChange {
+                channel,
+                controller,
+                value,
+            } => {
+                if !profile.knobs_on_channel(channel) {
+                    return None;
+                }
+                let knob = profile.knob_index(controller)?;
+                let param = *jambox_core::DJ_KNOB_PARAMS.get(knob)?;
+                let value = self.cc_unit(knob, profile.knob_encoding, value);
+                Some(Some(Command::Dj(jambox_core::DjCommand::Param {
+                    param,
+                    value,
+                })))
+            }
+            _ => None,
         }
     }
 
@@ -964,6 +1020,13 @@ pub fn ingest(
     let event = map.apply_velocity(event);
     let event = map.apply_scale(event, profile);
     let src_channel = event.channel();
+    if let Some(command) = map.interpret_dj(profile, event, src_channel) {
+        hub.broadcast_midi_from(origin, event, Some(profile.id.as_str()));
+        if let Some(command) = command {
+            let _ = send(command);
+        }
+        return;
+    }
     let mask = fanout_dest_mask(dest_mask, src_channel);
     for dest in 0..16u8 {
         if mask & (1 << dest) == 0 {
@@ -1387,6 +1450,135 @@ pub fn spawn_feedback(io: Arc<MidiIo>, running: Arc<AtomicBool>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn dj_ingest(map: &MidiMap, event: MidiEvent, dest_mask: u16) -> Vec<Command> {
+        let mut sent = Vec::new();
+        ingest(
+            event,
+            dest_mask,
+            None,
+            &crate::ipc::ClientHub::default(),
+            map,
+            &ControllerProfile::mpk_mini(),
+            |c| {
+                sent.push(c);
+                true
+            },
+        );
+        sent
+    }
+
+    #[test]
+    fn dj_pads_drive_the_decks_in_mpk_order() {
+        use jambox_core::{DjButton, DjCommand};
+        let map = MidiMap::default();
+        map.apply_knob_map("dj", None, 0);
+        let pad = |note: u8, velocity: u8| MidiEvent::NoteOn {
+            channel: DRUM_CHANNEL,
+            note,
+            velocity,
+        };
+        let expect = [
+            (36, 0, DjButton::Play),
+            (37, 0, DjButton::Cue),
+            (38, 0, DjButton::Sync),
+            (39, 0, DjButton::Loop),
+            (40, 1, DjButton::Play),
+            (41, 1, DjButton::Cue),
+            (42, 1, DjButton::Sync),
+            (43, 1, DjButton::Loop),
+        ];
+        for (note, deck, button) in expect {
+            assert_eq!(
+                dj_ingest(&map, pad(note, 100), 0),
+                vec![Command::Dj(DjCommand::Pad {
+                    deck,
+                    button,
+                    down: true
+                })],
+                "pad note {note}"
+            );
+            assert_eq!(
+                dj_ingest(&map, pad(note, 0), 0),
+                vec![Command::Dj(DjCommand::Pad {
+                    deck,
+                    button,
+                    down: false
+                })]
+            );
+        }
+        assert!(
+            dj_ingest(&map, pad(44, 100), 0).is_empty(),
+            "other pad-channel notes never fire the kit on the DJ page"
+        );
+    }
+
+    #[test]
+    fn dj_pads_fire_once_even_when_map_fans_out() {
+        let map = MidiMap::default();
+        map.set_dj();
+        let sent = dj_ingest(
+            &map,
+            MidiEvent::NoteOn {
+                channel: DRUM_CHANNEL,
+                note: 36,
+                velocity: 100,
+            },
+            0xffff,
+        );
+        assert_eq!(sent.len(), 1);
+    }
+
+    #[test]
+    fn dj_knobs_follow_the_slider_order() {
+        use jambox_core::{DjCommand, DjParam};
+        let map = MidiMap::default();
+        map.set_dj();
+        let profile = ControllerProfile::mpk_mini();
+        let order = [
+            DjParam::Crossfader,
+            DjParam::Level(0),
+            DjParam::Level(1),
+            DjParam::Filter(0),
+            DjParam::Filter(1),
+            DjParam::Tempo(0),
+            DjParam::Tempo(1),
+            DjParam::Master,
+        ];
+        for (knob, want) in order.into_iter().enumerate() {
+            let sent = dj_ingest(
+                &map,
+                MidiEvent::ControlChange {
+                    channel: 0,
+                    controller: profile.knob_ccs[knob],
+                    value: 127,
+                },
+                0,
+            );
+            assert!(
+                matches!(sent.as_slice(), [Command::Dj(DjCommand::Param { param, value })]
+                    if *param == want && *value > 0.99),
+                "K{} → {want:?}, got {sent:?}",
+                knob + 1
+            );
+        }
+    }
+
+    #[test]
+    fn keys_still_play_on_the_dj_page() {
+        let map = MidiMap::default();
+        map.set_dj();
+        let sent = dj_ingest(
+            &map,
+            MidiEvent::NoteOn {
+                channel: 0,
+                note: 60,
+                velocity: 100,
+            },
+            0,
+        );
+        assert!(matches!(sent.as_slice(), [Command::NoteOn { note: 60, .. }]));
+    }
 
     #[test]
     fn hardware_pad_hold_starts_and_stops_repeat() {
