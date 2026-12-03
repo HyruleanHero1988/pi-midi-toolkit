@@ -39,7 +39,7 @@ pub static BR_PRESETS: [BrPreset; BR_PRESET_COUNT] = [
             filter_atk: 0.68,
             amp_atk: 0.62,
             amp_rel: 0.88,
-            pitch_env: 0.45,
+            pitch_env: 0.725, // legacy + swoop (was 0.45 unipolar)
             brilliance: 0.18,
             drive: 0.52,
             chorus: 0.48,
@@ -67,7 +67,7 @@ pub static BR_PRESETS: [BrPreset; BR_PRESET_COUNT] = [
             filter_atk: 0.35,
             amp_atk: 0.22,
             amp_rel: 0.95,
-            pitch_env: 0.22,
+            pitch_env: 0.61,
             brilliance: 0.32,
             drive: 0.78,
             chorus: 0.38,
@@ -95,7 +95,7 @@ pub static BR_PRESETS: [BrPreset; BR_PRESET_COUNT] = [
             filter_atk: 0.55,
             amp_atk: 0.48,
             amp_rel: 0.75,
-            pitch_env: 0.55,
+            pitch_env: 0.775,
             brilliance: 0.12,
             drive: 0.65,
             chorus: 0.72,
@@ -313,8 +313,41 @@ const BR_CHORUS_VOICE_OFFSET_SEC: f32 = 0.004;
 const BR_CHORUS_DEPTH_SEC: f32 = 0.0028;
 const BR_CHORUS_VOICES: usize = 3;
 const BR_CHORUS_ENSEMBLE_GAIN: f32 = 0.92;
-/// Max pitch swoop above the target note (semitones at PITCH = 1, curved for usability).
+/// Max pitch swoop (semitones at PITCH extremes, curved on magnitude).
 const BR_PITCH_SWOOP_MAX_SEMIS: f32 = 11.0;
+/// Stored unit at neutral (slider/knob centre, MIDI CC 64).
+pub const BR_PITCH_CENTER_UNIT: f32 = 0.5;
+/// Dead zone half-width on the signed bipolar axis (0..1).
+const BR_PITCH_DEADZONE: f32 = 0.06;
+
+/// Bipolar PITCH unit → signed swoop semitones (+ = start sharp, glide down).
+pub fn br_pitch_swoop_semis(unit: f32) -> f32 {
+    let u = unit.clamp(0.0, 1.0);
+    let signed = (u - BR_PITCH_CENTER_UNIT) * 2.0;
+    if signed.abs() < BR_PITCH_DEADZONE {
+        return 0.0;
+    }
+    let sign = signed.signum();
+    let mag = ((signed.abs() - BR_PITCH_DEADZONE) / (1.0 - BR_PITCH_DEADZONE)).clamp(0.0, 1.0);
+    sign * mag.powf(1.2) * BR_PITCH_SWOOP_MAX_SEMIS
+}
+
+/// UI / status readout: `0`, `+7 st`, `-5 st`.
+pub fn br_pitch_display(unit: f32) -> String {
+    let st = br_pitch_swoop_semis(unit);
+    if st.abs() < 0.05 {
+        "0".into()
+    } else if st > 0.0 {
+        format!("+{:.0} st", st.round())
+    } else {
+        format!("-{:.0} st", (-st).round())
+    }
+}
+
+/// Map legacy unipolar 0..1 PITCH to the positive half of the bipolar slider.
+pub fn br_pitch_unit_from_legacy_positive(legacy: f32) -> f32 {
+    (BR_PITCH_CENTER_UNIT + legacy.clamp(0.0, 1.0) * 0.5).clamp(0.0, 1.0)
+}
 /// Brilliance ring-mod depth at BRILL = 1 (`tanh` soft ceiling).
 const BR_BRILLIANCE_GAIN: f32 = 2.45;
 const BR_CHORUS_RATE_HZ_MIN: f32 = 0.12;
@@ -860,9 +893,8 @@ impl BrSynth {
         let amp_atk = exp_time(patch.amp_atk, 0.008, 4.5);
         let amp_rel = exp_time(patch.amp_rel, 0.05, 12.0);
         let filter_atk = exp_time(patch.filter_atk, 0.02, 8.0);
-        let pitch_unit = patch.pitch_env.clamp(0.0, 1.0);
-        let pitch_drift = pitch_unit.powf(1.2) * BR_PITCH_SWOOP_MAX_SEMIS;
-        let pitch_atk = 0.03 + pitch_drift.powf(0.82) * 0.32;
+        let pitch_drift = br_pitch_swoop_semis(patch.pitch_env);
+        let pitch_atk = 0.03 + pitch_drift.abs().powf(0.82) * 0.32;
 
         let base_cut = 80.0 + patch.lp_cut.powf(1.4) * 10_500.0;
         let res = patch.lp_res * 3.8;
@@ -926,7 +958,7 @@ impl BrSynth {
                 } else {
                     v.filter_env = (v.filter_env - fil_step).max(fil_tgt);
                 }
-                // Pitch swoop (drift into the note from above)
+                // Pitch swoop (+ = from above, − = from below)
                 let pitch_tgt = if v.releasing { 1.0 } else { 0.0 };
                 let p_step = dt / pitch_atk.max(1e-4);
                 if v.pitch_env > pitch_tgt {
@@ -1905,11 +1937,38 @@ mod tests {
     }
 
     #[test]
+    fn br_pitch_center_is_neutral() {
+        assert!(br_pitch_swoop_semis(BR_PITCH_CENTER_UNIT).abs() < 1e-4);
+        assert!(br_pitch_swoop_semis(0.52).abs() < 1e-4);
+        assert!(br_pitch_swoop_semis(64.0 / 127.0).abs() < 1e-4);
+        assert_eq!(br_pitch_display(BR_PITCH_CENTER_UNIT), "0");
+        assert_eq!(br_pitch_display(1.0), "+11 st");
+        assert_eq!(br_pitch_display(0.0), "-11 st");
+    }
+
+    #[test]
+    fn br_pitch_magnitude_symmetric() {
+        let pos = br_pitch_swoop_semis(1.0);
+        let neg = br_pitch_swoop_semis(0.0);
+        assert!(pos > 10.0 && neg < -10.0);
+        assert!((pos + neg).abs() < 0.05, "pos={pos}, neg={neg}");
+        let a = br_pitch_swoop_semis(0.72);
+        let b = br_pitch_swoop_semis(0.28);
+        assert!((a + b).abs() < 0.02, "a={a}, b={b}");
+    }
+
+    #[test]
+    fn br_pitch_legacy_maps_to_positive_half() {
+        assert!((br_pitch_unit_from_legacy_positive(0.45) - 0.725).abs() < 1e-4);
+        assert!(br_pitch_swoop_semis(br_pitch_unit_from_legacy_positive(0.45)) > 3.0);
+    }
+
+    #[test]
     fn br_pitch_knob_changes_attack_cents() {
         let sr = 48_000.0;
         let ctx = test_ctx(sr);
         let note_hz = crate::voice::midi_to_hz(60) as f32;
-        let onset_cents = |pitch: f32| -> f32 {
+        let onset_tilt = |pitch: f32, above: bool| -> f32 {
             let mut br = BrSynth::new(sr);
             br.set_param(8, 0.5);
             br.set_param(13, 0.0);
@@ -1922,14 +1981,19 @@ mod tests {
             let mut r = vec![0.0f32; 4096];
             br.render_split_stereo(&mut l, &mut r, ctx);
             let fund = goertzel_peak(&l[64..512], sr, note_hz, 35.0);
-            let sharp = goertzel_peak(&l[64..512], sr, note_hz * 2f32.powf(0.85 / 12.0), 45.0);
-            sharp / fund.max(1e-9)
+            let off = if above {
+                note_hz * 2f32.powf(0.85 / 12.0)
+            } else {
+                note_hz * 2f32.powf(-0.85 / 12.0)
+            };
+            goertzel_peak(&l[64..512], sr, off, 45.0) / fund.max(1e-9)
         };
-        let high = onset_cents(1.0);
-        let low = onset_cents(0.0);
+        let center = onset_tilt(BR_PITCH_CENTER_UNIT, true);
+        let pos = onset_tilt(1.0, true);
+        let neg = onset_tilt(0.0, false);
         assert!(
-            high > low * 1.012,
-            "PITCH=1 should skew energy above fund vs PITCH=0 (high={high}, low={low})"
+            pos > center * 1.012 && neg > center * 1.012,
+            "±PITCH should tilt onset vs centre (pos={pos}, neg={neg}, ctr={center})"
         );
     }
 
@@ -1939,7 +2003,7 @@ mod tests {
         let ctx = test_ctx(sr);
         let mut br = BrSynth::new(sr);
         br.set_param(13, 0.2);
-        br.set_param(15, 0.0);
+        br.set_param(15, BR_PITCH_CENTER_UNIT);
         br.note_on(0, 60, 110);
         let mut l = vec![0.0f32; 12_000];
         let mut r = vec![0.0f32; 12_000];

@@ -8049,6 +8049,9 @@ impl NativeModel {
         let Some(param) = self.br_slider_param_index(slider) else {
             return 0.0;
         };
+        if param == 15 {
+            return jambox_core::BR_PITCH_CENTER_UNIT;
+        }
         jambox_core::BrPatch::from_preset(self.br_preset).param(param)
     }
 
@@ -8073,7 +8076,11 @@ impl NativeModel {
         outbox.synth("br_param", jambox_core::pack_br_param(param, value));
         let page = self.br_page % jambox_core::BR_PAGE_LABELS.len();
         let label = jambox_core::BR_SLIDER_LABELS[page][slider];
-        self.status_line = format!("{label} {:.2}", value);
+        self.status_line = if param == 15 {
+            format!("{label} {}", jambox_core::br_pitch_display(value))
+        } else {
+            format!("{label} {:.2}", value)
+        };
         self.mark_dirty();
     }
 

@@ -92,7 +92,7 @@ Hint in the code: "Distant motorway pad — wide, filtered, saturated." This is 
 | FIL A | 0.68 (1.18 s) | 0.35 (0.16 s) | 0.55 (0.54 s) |
 | AMP A | 0.62 (0.41 s) | 0.22 (0.032 s) | 0.48 (0.17 s) |
 | AMP R | 0.88 (6.22 s) | 0.95 (9.12 s) | 0.75 (3.05 s) |
-| PITCH | 0.45 (~4.2 st, ~1.1 s) | 0.22 (~1.8 st, ~0.55 s) | 0.55 (~5.4 st, ~1.3 s) |
+| PITCH | +~4.2 st (~1.1 s) | +~1.8 st (~0.55 s) | +~5.4 st (~1.3 s) |
 | BRILL | 0.18 | 0.32 | 0.12 |
 | DRIVE | 0.52 (pre 9.8) | 0.78 (pre 14.7) | 0.65 (pre 12.2) |
 | CHORUS | 0.48 (0.32 Hz, 8.8 ms) | 0.38 (0.28 Hz, 7.6 ms) | 0.72 (0.40 Hz, 11.6 ms) |
@@ -128,7 +128,7 @@ On-screen labels, in order: LP, RES, HP, FIL ENV, FIL A, AMP A, AMP R, PITCH. Th
 | FIL A | 0–1 maps exponentially from 0.02 s to 8.0 s. | How long the filter takes to open after you press a key. | Up: a slower brightness swell (more cinematic). Down: the tone opens quickly. | For a slower swell, turn this up. SWELL is already 1.18 s; the top of the knob is 8 s. |
 | AMP A | 0–1 maps exponentially from 0.008 s to 4.5 s. | How long the volume takes to fade in after you press a key. | Up: a slower, softer rise. Down: a faster, more immediate hit. ROAR is 32 ms, almost a switch-on. | Long AMP A plus long FIL A is the slow brass arrival. Short AMP A is the engine already at speed. |
 | AMP R | 0–1 maps exponentially from 0.05 s to 12.0 s. This time also fades the filter closed. | How long volume (and the filter bloom) take to fade out after you lift, or after sustain is released. | Up: a long tail that hangs in the reverb. Down: a quicker stop. | Long tails feel huge, but they also occupy the 6 voice slots. ROAR at 9.12 s needs few notes. |
-| PITCH | 0–1 maps to a starting offset of up to **~11 semitones** above the note (`knob^1.2 × 11 st`), with a curved time constant so low settings stay usable. Moving the slider re-arms the swoop on held notes. | Each note can start sharp and slide down into pitch — tape/brass scoop; at high settings it is a dramatic dive. | Up: bigger, slower scoop. Down: tighter pitch, faster settle. | Factory presets use the low-mid region (about 0.2–0.55 on the knob); cranking toward 1.0 is intentionally extreme. |
+| PITCH | **Bipolar**: centre = **0** (no swoop; slider/knob middle, MIDI CC 64). Up to **±11 st** at the ends (`|knob−0.5|×2` magnitude, `^1.2` curve, small centre dead zone). Re-arms on held notes. | Positive: start sharp, glide down. Negative: start flat, glide up. | Away from centre: wider, slower swoop. Centre: in tune from the attack. | Factory presets keep prior positive swoops (mapped onto the top half). Double-tap resets to centre. |
 
 ## FX page
 
