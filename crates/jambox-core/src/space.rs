@@ -86,10 +86,14 @@ const NOTCH_LO_HZ: f32 = 5_600.0;
 const NOTCH_HI_HZ: f32 = 10_500.0;
 const NOTCH_EL_LO: f32 = -45.0;
 const NOTCH_EL_HI: f32 = 60.0;
-const NOTCH_DEPTH_DB: f32 = -18.0;
-const NOTCH_ZENITH_DB: f32 = -5.0;
+const NOTCH_DEPTH_DB: f32 = -22.0;
+const NOTCH_ZENITH_DB: f32 = -6.0;
 
-const SPREAD_MAX_DEG: f32 = 45.0;
+const SPREAD_MAX_DEG: f32 = 58.0;
+/// Fraction of room energy that follows the same ITD/ILD path as the dry source.
+const WET_DIRECT: f32 = 0.78;
+/// Leftover FDN stereo that stays diffuse (very end of the tail).
+const WET_AMBIENT: f32 = 0.22;
 /// Doppler delay slew limit (samples per sample): ±25% pitch at most.
 const DOPPLER_MAX_RATE: f32 = 0.25;
 
@@ -965,10 +969,13 @@ impl SpaceSpatializer {
             let src = self.doppler_line.read(r[R_DOPPLER]);
 
             let (wet_l, wet_r) = self.room_fx.process(src * r[R_SEND]);
+            let wet_mono = 0.5 * (wet_l + wet_r);
+            let wet_scale = r[R_WET];
+            let wet_side = 0.5 * (wet_l - wet_r);
 
             self.air_z = src + r[R_AIR] * (self.air_z - src);
-            let mut y = self.shelf.process(self.air_z);
-            y = self.notch[0].process(y);
+            let air = self.shelf.process(self.air_z);
+            let mut y = self.notch[0].process(air);
             y = self.notch[1].process(y);
             y *= r[R_DIRECT];
 
@@ -982,8 +989,8 @@ impl SpaceSpatializer {
                 *d += DECORR_G * DECORR_G * DECORR_G * y;
             }
             let sub_in = [r[R_CENTER] * y, r[R_SIDE] * dec[0], r[R_SIDE] * dec[1]];
-            let mut out_l = r[R_WET] * wet_l;
-            let mut out_r = r[R_WET] * wet_r;
+            let mut out_l = 0.0;
+            let mut out_r = 0.0;
             for sub in 0..SUBS {
                 self.itd[sub].push(sub_in[sub]);
                 let el = self.itd[sub].read(r[ri(sub, R_DL)]);
@@ -993,6 +1000,10 @@ impl SpaceSpatializer {
                 out_l += r[ri(sub, R_GL)] * el;
                 out_r += r[ri(sub, R_GR)] * er;
             }
+            let gl = r[ri(0, R_GL)];
+            let gr = r[ri(0, R_GR)];
+            out_l += wet_scale * (gl * wet_mono * WET_DIRECT + wet_side * WET_AMBIENT);
+            out_r += wet_scale * (gr * wet_mono * WET_DIRECT - wet_side * WET_AMBIENT);
 
             if self.enabled {
                 self.mix = (self.mix + fade).min(1.0);

@@ -3297,12 +3297,26 @@ fn draw_br(scene: &mut Scene, model: &NativeModel) {
         if needs_unison {
             color = 0x4a5870;
         }
-        let bipolar = if page == 1 && index == 7 {
-            Some(jambox_core::BR_PITCH_CENTER_UNIT)
+        let bipolar = if page == 1 && (index == 0 || index == 6 || index == 7) {
+            Some(if index == 0 {
+                jambox_core::BR_FILTER_CENTER_UNIT
+            } else {
+                jambox_core::BR_PITCH_CENTER_UNIT
+            })
         } else {
             None
         };
-        if page == 1 && index == 7 {
+        if page == 1 && index == 0 {
+            draw_value_row_slider(
+                scene,
+                row,
+                label,
+                &jambox_core::br_filter_display(value),
+                value,
+                color,
+                bipolar,
+            );
+        } else if page == 1 && (index == 6 || index == 7) {
             draw_value_row_slider(
                 scene,
                 row,

@@ -2,7 +2,10 @@
 
 use std::io::Write;
 
-use crate::br::{BrPatch, BrSynth, BR_PARAM_COUNT, BR_SLIDER_LABELS};
+use crate::br::{
+    br_ui_param_index, BrPatch, BrSynth, BR_PARAM_COUNT, BR_PITCH_CENTER_UNIT, BR_SLIDER_LABELS,
+    BR_SLIDERS_PER_PAGE,
+};
 use crate::voice::VoiceContext;
 
 const SR: f32 = 48_000.0;
@@ -50,25 +53,9 @@ fn test_ctx() -> VoiceContext {
 
 fn param_name(index: usize) -> &'static str {
     for page in 0..3 {
-        for (col, &label) in BR_SLIDER_LABELS[page].iter().enumerate() {
-            if label.is_empty() {
-                continue;
-            }
-            let id = if page < 2 {
-                page * 8 + col
-            } else {
-                match col {
-                    0 => 17,
-                    1 => 18,
-                    2 => 19,
-                    3 => 20,
-                    4 => 21,
-                    5 => 16,
-                    _ => continue,
-                }
-            };
-            if id == index {
-                return label;
+        for slider in 0..BR_SLIDERS_PER_PAGE {
+            if br_ui_param_index(page, slider) == Some(index) {
+                return BR_SLIDER_LABELS[page][slider];
             }
         }
     }
@@ -78,8 +65,8 @@ fn param_name(index: usize) -> &'static str {
 fn neutral_patch() -> BrPatch {
     let mut p = BrPatch::from_preset(0);
     p.level = 0.72;
-    p.lp_cut = 0.55;
-    p.hp_cut = 0.0;
+    p.filter = 0.22;
+    p.release_pitch = BR_PITCH_CENTER_UNIT;
     p.lp_res = 0.2;
     p.filter_env = 0.0;
     p.filter_atk = 0.0;
@@ -114,13 +101,22 @@ fn apply_baseline(br: &mut BrSynth, param: usize) {
             br.set_param(2, 0.85);
             br.set_param(0, 0.4);
         }
-        9 => br.set_param(8, 0.45),
+        8 => {
+            br.set_param(9, 0.45);
+            br.set_param(11, 0.0);
+        }
+        9 => br.set_param(8, 0.2),
+        10 => {
+            br.set_param(14, 0.42);
+            br.set_param(15, BR_PITCH_CENTER_UNIT);
+            br.set_param(13, 0.0);
+        }
         11 => {
-            br.set_param(8, 0.25);
+            br.set_param(8, 0.18);
             br.set_param(12, 0.55);
         }
         12 => {
-            br.set_param(8, 0.06);
+            br.set_param(8, 0.12);
             br.set_param(9, 0.62);
             br.set_param(11, 0.9);
             br.set_param(13, 0.0);
@@ -131,7 +127,11 @@ fn apply_baseline(br: &mut BrSynth, param: usize) {
             br.set_param(13, 0.4);
             br.set_param(14, 0.1);
         }
-        15 => {}
+        15 => {
+            br.set_param(13, 0.0);
+            br.set_param(14, 0.15);
+            br.set_param(8, 0.45);
+        }
         16 => br.set_param(16, 0.35),
         17 => br.set_param(17, 0.55),
         19 => {
@@ -160,9 +160,15 @@ fn render_stereo(param: usize, unit: f32) -> (Vec<f32>, Vec<f32>) {
     let n = (SR * sec) as usize;
     let mut l = vec![0.0f32; n];
     let mut r = vec![0.0f32; n];
-    if param == 14 || param == 21 {
+    if param == 10 || param == 14 || param == 21 {
         br.note_on(0, NOTE, 110);
-        let hold = if param == 21 { n / 5 } else { n / 2 };
+        let hold = if param == 21 {
+            n / 5
+        } else if param == 10 {
+            n / 4
+        } else {
+            n / 2
+        };
         br.render_split_stereo(&mut l[..hold], &mut r[..hold], ctx);
         br.note_off_latched(0, NOTE, 0.0);
         br.render_split_stereo(&mut l[hold..], &mut r[hold..], ctx);
@@ -329,12 +335,12 @@ fn specs() -> &'static [Spec] {
         Spec { param: 7, metric: Metric::Rms, pass_min: 0.22 },
         Spec { param: 8, metric: Metric::Centroid, pass_min: 0.35 },
         Spec { param: 9, metric: Metric::HighBand, pass_min: 0.18 },
-        Spec { param: 10, metric: Metric::LowBand, pass_min: 0.30 },
+        Spec { param: 10, metric: Metric::Centroid, pass_min: 0.05 },
         Spec { param: 11, metric: Metric::AttackHigh, pass_min: 0.24 },
         Spec { param: 12, metric: Metric::HighBand, pass_min: 0.14 },
         Spec { param: 13, metric: Metric::AttackHigh, pass_min: 0.25 },
         Spec { param: 14, metric: Metric::RmsFx, pass_min: 0.25 },
-        Spec { param: 15, metric: Metric::Centroid, pass_min: 0.04 },
+        Spec { param: 15, metric: Metric::Centroid, pass_min: 0.03 },
         Spec { param: 16, metric: Metric::HighBand, pass_min: 0.20 },
         Spec { param: 17, metric: Metric::Crest, pass_min: 0.12 },
         Spec { param: 18, metric: Metric::StereoWidth, pass_min: 0.10 },
