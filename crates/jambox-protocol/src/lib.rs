@@ -180,6 +180,13 @@ pub enum Request {
         slot: u8,
         value: f32,
     },
+    /// Decode and play a short Library preview (control thread decodes).
+    TrackPreview {
+        path: String,
+        #[serde(default = "default_preview_secs")]
+        max_secs: f32,
+    },
+    TrackPreviewStop,
     Status,
     Midi {
         kind: String,
@@ -365,6 +372,10 @@ pub enum Request {
     Ui {
         action: String,
     },
+}
+
+fn default_preview_secs() -> f32 {
+    30.0
 }
 
 const fn default_velocity() -> u8 {

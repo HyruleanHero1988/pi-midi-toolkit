@@ -26,7 +26,7 @@ pub const JAM_MODES: [UiMode; 6] = [
 
 /// Home grid entries (5-col). LOG / PORTS live under Settings.
 /// Shipping order is the default; users can reorder via Home EDIT.
-pub const HOME_TILES: [(UiMode, &'static str, u32); 19] = [
+pub const HOME_TILES: [(UiMode, &'static str, u32); 20] = [
     (UiMode::Synth, "SYNTH", 0x458588),
     (UiMode::Fm, "FM", 0x8ec07c),
     (UiMode::Br, "BR", 0x7c6f64),
@@ -38,7 +38,8 @@ pub const HOME_TILES: [(UiMode, &'static str, u32); 19] = [
     (UiMode::Chords, "CHORDS", 0xcc241d),
     (UiMode::Arp, "ARP", 0xd65d0e),
     (UiMode::Songs, "SONGS", 0x689d6a),
-    (UiMode::Presets, "PRESETS", 0x83a598),
+    (UiMode::Library, "LIBRARY", 0x83a598),
+    (UiMode::Presets, "PRESETS", 0x7399a1),
     (UiMode::Fx, "FX", 0xb16286),
     (UiMode::Effects, "EFFECTS", 0x8ec07c),
     (UiMode::Mix, "MIX", 0xfabd2f),
@@ -86,6 +87,7 @@ pub fn parse_home_tile(raw: &str) -> Option<UiMode> {
                 "kao" => Some(UiMode::Kaoss),
                 "chd" => Some(UiMode::Chords),
                 "sng" => Some(UiMode::Songs),
+                "lib" | "library" => Some(UiMode::Library),
                 "pre" => Some(UiMode::Presets),
                 "efx" | "effects" => Some(UiMode::Effects),
                 "wav" | "viz" => Some(UiMode::Wave),
@@ -310,6 +312,8 @@ pub enum Hit {
     SongBpmDown,
     SongSaveSeq,
     SongOut,
+    LibraryRow(usize),
+    LibraryBtn(usize),
     SettingsPanic,
     SettingsAllOff,
     SettingsAudio,
@@ -3348,6 +3352,7 @@ impl Layout {
             UiMode::SeqGrid => self.hit_seq_grid(px, py),
             UiMode::Presets => self.hit_presets(px, py),
             UiMode::Songs => self.hit_songs(px, py),
+            UiMode::Library => self.hit_library(px, py),
             UiMode::Settings => self.hit_settings(px, py),
             UiMode::Fx => self.hit_fx(px, py),
             UiMode::Effects => self.hit_effects(px, py),
@@ -4275,6 +4280,79 @@ impl Layout {
             w: self.song_list.w - 8,
             h: step - 4,
         }
+    }
+
+    pub const LIBRARY_GRID_H: i32 = 112;
+
+    pub fn library_list_rect(&self) -> Rect {
+        let content_h = SCREEN_H - HUD_H - NAV_H;
+        let grid_block = Self::LIBRARY_GRID_H + 16;
+        Rect {
+            x: 16,
+            y: HUD_H + 8,
+            w: SCREEN_W - 32,
+            h: (content_h - grid_block - 16).max(120),
+        }
+    }
+
+    pub fn library_row_step(&self) -> i32 {
+        52
+    }
+
+    pub fn library_visible_rows(&self) -> usize {
+        let list = self.library_list_rect();
+        let inner = (list.h - 8).max(self.library_row_step());
+        (inner / self.library_row_step()).max(1) as usize
+    }
+
+    pub fn library_list_scroll(&self, item_count: usize) -> crate::scroll::ListScroll {
+        crate::scroll::ListScroll {
+            row_h: self.library_row_step(),
+            item_count,
+            visible_rows: self.library_visible_rows(),
+        }
+    }
+
+    pub fn library_row(&self, index: usize) -> Rect {
+        let list = self.library_list_rect();
+        let step = self.library_row_step();
+        Rect {
+            x: list.x + 4,
+            y: list.y + 4 + (index as i32) * step,
+            w: list.w - 8,
+            h: step - 4,
+        }
+    }
+
+    /// 2×4 grid, index 0–3 top row (MPK pads 5–8 / notes 40–43), 4–7 bottom (pads 1–4 / 36–39).
+    pub fn library_btn_cell(&self, index: usize) -> Rect {
+        let list = self.library_list_rect();
+        let grid_y = list.y + list.h + 8;
+        let grid_w = SCREEN_W - 32;
+        let col = (index % 4) as i32;
+        let row = (index / 4) as i32;
+        let cw = grid_w / 4;
+        let rh = Self::LIBRARY_GRID_H / 2;
+        Rect {
+            x: 16 + col * cw + 4,
+            y: grid_y + row * rh + 4,
+            w: cw - 8,
+            h: rh - 8,
+        }
+    }
+
+    pub fn hit_library(&self, px: i32, py: i32) -> Hit {
+        for index in 0..8 {
+            if self.library_btn_cell(index).contains(px, py) {
+                return Hit::LibraryBtn(index);
+            }
+        }
+        for row in 0..self.library_visible_rows() {
+            if self.library_row(row).contains(px, py) {
+                return Hit::LibraryRow(row);
+            }
+        }
+        Hit::None
     }
 
     fn hit_presets(&self, px: i32, py: i32) -> Hit {

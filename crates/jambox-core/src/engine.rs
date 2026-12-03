@@ -313,6 +313,7 @@ pub struct JamboxEngine {
     arp_live: Option<(u8, u8)>,
     seq_cue_beep: bool,
     seq_cue_click: SeqCueClick,
+    pub track_preview: crate::track_preview::TrackPreview,
     seq_loop_cues: [SeqLoopCue; 8],
     status: EngineStatus,
 }
@@ -526,6 +527,7 @@ impl JamboxEngine {
             arp_live: None,
             seq_cue_beep: false,
             seq_cue_click: SeqCueClick::new(sr),
+            track_preview: crate::track_preview::TrackPreview::default(),
             seq_loop_cues: [SeqLoopCue {
                 slot: 0,
                 frame: 0,
@@ -1329,6 +1331,9 @@ impl JamboxEngine {
             out[i] = 0.5 * (l + r);
         }
         self.seq_cue_click.mix_span(out, off);
+        if off + n <= out.len() {
+            self.track_preview.mix(&mut out[off..off + n]);
+        }
     }
 
     fn apply(

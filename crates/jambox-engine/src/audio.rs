@@ -1000,6 +1000,13 @@ fn drain(state: &mut RenderState) {
         }
     }
 
+    while let Ok(preview) = state.audio.previews.pop() {
+        match preview {
+            crate::bus::PreviewUpdate::Play(pcm) => state.engine.track_preview.load_and_play(pcm),
+            crate::bus::PreviewUpdate::Stop => state.engine.track_preview.stop(),
+        }
+    }
+
     // Live MIDI first so a played note is never behind a UI knob move.
     while state.scheduled.len() < MAX_BLOCK_COMMANDS {
         match state.audio.midi_commands.pop() {

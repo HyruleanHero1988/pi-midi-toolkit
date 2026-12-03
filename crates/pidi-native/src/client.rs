@@ -3,6 +3,7 @@
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use jambox_protocol::{
@@ -462,6 +463,17 @@ impl Outbox {
     pub fn drum_repeat_map(&mut self, slots: [u8; 16], latch: bool) {
         self.reliable
             .push_back(Request::DrumRepeat { slots, latch });
+    }
+
+    pub fn track_preview(&mut self, path: &Path, max_secs: f32) {
+        self.reliable.push_back(Request::TrackPreview {
+            path: path.to_string_lossy().into_owned(),
+            max_secs,
+        });
+    }
+
+    pub fn track_preview_stop(&mut self) {
+        self.reliable.push_back(Request::TrackPreviewStop);
     }
 
     pub fn hello(&mut self) {

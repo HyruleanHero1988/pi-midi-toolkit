@@ -547,6 +547,7 @@ pub fn build(model: &NativeModel) -> Scene {
             UiMode::SeqGrid => draw_seq_backbone_grid_page(&mut scene, model),
             UiMode::Presets => draw_presets(&mut scene, model),
             UiMode::Songs => draw_songs(&mut scene, model),
+            UiMode::Library => draw_library(&mut scene, model),
             UiMode::Map => draw_map(&mut scene, model),
             UiMode::Ports => draw_ports(&mut scene, model),
             UiMode::Settings => draw_settings(&mut scene, model),
@@ -3902,6 +3903,85 @@ fn draw_presets(scene: &mut Scene, model: &NativeModel) {
         "FACTORY RESET",
         0xffffff,
     );
+}
+
+fn library_btn_label(index: usize, lib: &crate::library::LibraryState) -> &'static str {
+    match index {
+        0 => "PREVIEW",
+        1 => "STOP",
+        2 => {
+            if lib.selection_is_openable() {
+                "OPEN"
+            } else {
+                "SORT"
+            }
+        }
+        3 => "BACK",
+        4 => lib.source_short(),
+        5 => "COPY",
+        6 => "LOAD RAM",
+        7 => {
+            if lib.delete_armed {
+                "DEL?"
+            } else {
+                "DEL"
+            }
+        }
+        _ => "",
+    }
+}
+
+fn library_btn_color(index: usize, flash: u8, delete_armed: bool) -> u32 {
+    let base: u32 = match index {
+        0 => 0x3a5040,
+        1 => 0x3c3836,
+        2 => 0x458588,
+        3 => 0x3d4f6a,
+        4 => 0x3d4f6a,
+        5 => 0x689d6a,
+        6 => 0x458588,
+        7 => {
+            if delete_armed {
+                0xcc241d
+            } else {
+                0x9d0006
+            }
+        }
+        _ => 0x282838,
+    };
+    if flash > 0 {
+        base.saturating_add(0x202020)
+    } else {
+        base
+    }
+}
+
+fn draw_library(scene: &mut Scene, model: &NativeModel) {
+    let layout = model.layout;
+    let lib = &model.library;
+    let list = layout.library_list_rect();
+    scene.fill_rect(list, 0x1c1c28);
+    for row in 0..layout.library_visible_rows() {
+        let idx = lib.scroll + row;
+        let cell = layout.library_row(row);
+        if idx >= lib.entries.len() {
+            scene.fill_rect(cell, 0x14141c);
+            continue;
+        }
+        let selected = idx == lib.selected;
+        scene.fill_rect(cell, if selected { 0x458588 } else { 0x282838 });
+        let label = lib.row_label(idx);
+        let line: String = label.chars().take(72).collect();
+        scene.text(cell.x + 12, cell.y + 18, &line, 0xfbf1c7);
+    }
+    for index in 0..8 {
+        let cell = layout.library_btn_cell(index);
+        let flash = model.library_btn_flash[index];
+        let bg = library_btn_color(index, flash, lib.delete_armed && index == 7);
+        scene.fill_rect(cell, bg);
+        let label = library_btn_label(index, lib);
+        scene.text_centered(cell, label, 0xffffff, 2);
+    }
 }
 
 fn draw_songs(scene: &mut Scene, model: &NativeModel) {

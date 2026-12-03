@@ -16,6 +16,7 @@ pub enum UiMode {
     Chords,
     Arp,
     Songs,
+    Library,
     Presets,
     Fx,
     Effects,
@@ -29,7 +30,7 @@ pub enum UiMode {
 }
 
 impl UiMode {
-    pub const ALL: [UiMode; 23] = [
+    pub const ALL: [UiMode; 24] = [
         UiMode::Home,
         UiMode::Synth,
         UiMode::Fm,
@@ -43,6 +44,7 @@ impl UiMode {
         UiMode::Chords,
         UiMode::Arp,
         UiMode::Songs,
+        UiMode::Library,
         UiMode::Presets,
         UiMode::Fx,
         UiMode::Effects,
@@ -70,6 +72,7 @@ impl UiMode {
             Self::Chords => "CHD",
             Self::Arp => "ARP",
             Self::Songs => "SNG",
+            Self::Library => "LIB",
             Self::Presets => "PRE",
             Self::Fx => "FX",
             Self::Effects => "EFX",
@@ -98,6 +101,7 @@ impl UiMode {
             Self::Chords => "CHORDS",
             Self::Arp => "ARP",
             Self::Songs => "SONGS",
+            Self::Library => "LIBRARY",
             Self::Presets => "PRESETS",
             Self::Fx => "FX",
             Self::Effects => "EFFECTS",
@@ -126,7 +130,7 @@ mod tests {
 
     #[test]
     fn all_modes_round_trip() {
-        assert_eq!(UiMode::ALL.len(), 23);
+        assert_eq!(UiMode::ALL.len(), 24);
         for (i, mode) in UiMode::ALL.iter().enumerate() {
             assert_eq!(UiMode::from_index(i), Some(*mode));
             assert_eq!(mode.index(), i);
