@@ -83,7 +83,9 @@ impl LibraryState {
         }
         if let UsbVolumeState::Present { mount, label, .. } = &self.usb {
             self.last_mount = Some(mount.clone());
-            if self.source == LibrarySource::Usb && !mount.exists() {
+            if self.source == LibrarySource::Usb
+                && !pidi_tracks::volume_still_mounted(mount)
+            {
                 self.handle_unplug();
             } else if self.source == LibrarySource::Usb {
                 self.browse_dir = mount.clone();

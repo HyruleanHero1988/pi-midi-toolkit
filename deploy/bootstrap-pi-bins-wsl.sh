@@ -24,7 +24,7 @@ bash "$ROOT/deploy/ubuntu-armhf-ports.sh"
 apt-get update -qq
 apt-get install -y --no-install-recommends \
   gcc-arm-linux-gnueabihf g++-arm-linux-gnueabihf pkg-config \
-  libasound2-dev:armhf libsdl2-dev:armhf libgles2-mesa-dev:armhf \
+  libasound2:armhf libasound2-dev:armhf libsdl2-dev:armhf libgles2-mesa-dev:armhf \
   libegl1-mesa-dev:armhf libgbm-dev:armhf libdrm-dev:armhf
 
 dpkg --add-architecture arm64
@@ -32,7 +32,7 @@ bash "$ROOT/deploy/ubuntu-arm64-ports.sh"
 apt-get update -qq
 apt-get install -y --no-install-recommends \
   gcc-aarch64-linux-gnu g++-aarch64-linux-gnu \
-  libasound2-dev:arm64 libsdl2-dev:arm64 libgles2-mesa-dev:arm64 \
+  libasound2:arm64 libasound2-dev:arm64 libsdl2-dev:arm64 libgles2-mesa-dev:arm64 \
   libegl1-mesa-dev:arm64 libgbm-dev:arm64 libdrm-dev:arm64
 
 arm-linux-gnueabihf-gcc --version | head -1
