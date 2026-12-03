@@ -53,10 +53,18 @@ pub fn ensure_layout(root: &Path) {
         "user-presets",
         "user-wavetables",
         "takes",
+        "track-library",
         "controllers",
     ] {
         let _ = fs::create_dir_all(root.join(sub));
     }
+}
+
+pub fn track_library_dir() -> PathBuf {
+    if let Ok(p) = std::env::var("PIDI_TRACK_LIBRARY_DIR") {
+        return PathBuf::from(p);
+    }
+    data_root().join("track-library")
 }
 
 pub fn songs_dir() -> PathBuf {

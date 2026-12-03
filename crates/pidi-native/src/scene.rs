@@ -541,11 +541,13 @@ pub fn build(model: &NativeModel) -> Scene {
             UiMode::Synth => draw_synth(&mut scene, model),
             UiMode::Fm => draw_fm(&mut scene, model),
             UiMode::Br => draw_br(&mut scene, model),
+            UiMode::Space => draw_space(&mut scene, model),
             UiMode::Drums => draw_drums(&mut scene, model),
             UiMode::Seq => draw_seq(&mut scene, model),
             UiMode::SeqGrid => draw_seq_backbone_grid_page(&mut scene, model),
             UiMode::Presets => draw_presets(&mut scene, model),
             UiMode::Songs => draw_songs(&mut scene, model),
+            UiMode::Library => draw_library(&mut scene, model),
             UiMode::Map => draw_map(&mut scene, model),
             UiMode::Ports => draw_ports(&mut scene, model),
             UiMode::Settings => draw_settings(&mut scene, model),
@@ -644,7 +646,7 @@ fn draw_midi_panel(scene: &mut Scene, model: &NativeModel) {
     scene.text(
         layout.content.x + 16,
         layout.content.y + 48,
-        "Tap a control, then a destination.",
+        "Tap a control, then a destination. RANGE sets the travel.",
         0xa89984,
     );
     for (i, source) in midi_core::MidiSource::ALL.iter().enumerate() {
@@ -653,6 +655,13 @@ fn draw_midi_panel(scene: &mut Scene, model: &NativeModel) {
         let selected = model.midi_assign_pick == i;
         scene.button(row, if selected { 0x458588 } else { 0x3c3836 });
         scene.text(row.x + 12, row.y + 16, source.label(), 0xfbf1c7);
+        let range_cell = layout.midi_range_cell(i);
+        if range_cell.w > 0 {
+            let range = model.midi_range_for(i);
+            let bipolar = range == midi_core::StickRange::Bipolar;
+            scene.button(range_cell, if bipolar { 0x076678 } else { 0x79740e });
+            scene.text_centered(range_cell, range.label(), 0xffffff, 2);
+        }
         scene.text_centered(
             Rect {
                 x: row.x + row.w - 200,
@@ -3017,6 +3026,85 @@ fn draw_fm_name(scene: &mut Scene, model: &NativeModel) {
     scene.text_centered(layout.fm_name_cancel(), "CANCEL", 0xfbf1c7, 2);
 }
 
+fn draw_space(scene: &mut Scene, model: &NativeModel) {
+    let layout = model.layout;
+    scene.fill_rect(layout.synth_oct_down, 0x504945);
+    scene.text_centered(layout.synth_oct_down, "OCT-", 0xffffff, 2);
+    scene.fill_rect(layout.synth_oct_up, 0x504945);
+    scene.text_centered(layout.synth_oct_up, "OCT+", 0xffffff, 2);
+
+    let pad = layout.space_pad_rect();
+    scene.fill_rect(pad, 0x1a1a22);
+    scene.text(pad.x + 8, pad.y + 6, "SOURCE XY", 0xa89984);
+
+    let grid_step_x = pad.w / 8;
+    let grid_step_y = pad.h / 8;
+    for i in 1..8 {
+        let x = pad.x + i * grid_step_x;
+        scene.fill_rect(
+            Rect {
+                x,
+                y: pad.y,
+                w: 1,
+                h: pad.h,
+            },
+            0x2a2a32,
+        );
+        let y = pad.y + i * grid_step_y;
+        scene.fill_rect(
+            Rect {
+                x: pad.x,
+                y,
+                w: pad.w,
+                h: 1,
+            },
+            0x2a2a32,
+        );
+    }
+    scene.fill_rect(
+        Rect {
+            x: pad.x + pad.w / 2 - 1,
+            y: pad.y,
+            w: 2,
+            h: pad.h,
+        },
+        0x458588,
+    );
+    scene.fill_rect(
+        Rect {
+            x: pad.x,
+            y: pad.y + pad.h / 2 - 1,
+            w: pad.w,
+            h: 2,
+        },
+        0x458588,
+    );
+    let dot_x = pad.x + (model.space_pad_x.clamp(0.0, 1.0) * (pad.w - 20) as f32) as i32 + 10;
+    let dot_y = pad.y + ((1.0 - model.space_pad_y.clamp(0.0, 1.0)) * (pad.h - 20) as f32) as i32 + 10;
+    scene.fill_rect(
+        Rect {
+            x: dot_x - 8,
+            y: dot_y - 8,
+            w: 16,
+            h: 16,
+        },
+        0xfe8019,
+    );
+
+    for index in 0..Layout::SPACE_SLIDER_COUNT {
+        let row = layout.space_slider(index);
+        let value = model.space_slider_value(index);
+        let label = jambox_core::SPACE_SLIDER_LABELS[index];
+        let color = match index {
+            0 => 0x689d6a,
+            3 | 4 => 0x458588,
+            _ => 0xb16286,
+        };
+        draw_row_slider(scene, row, label, value, color, None);
+    }
+    draw_on_screen_keyboard(scene, &layout, model);
+}
+
 fn draw_br(scene: &mut Scene, model: &NativeModel) {
     let layout = model.layout;
     for i in 0..jambox_core::BR_PRESET_COUNT {
@@ -3760,13 +3848,19 @@ fn draw_seq_backbone_grid_page(scene: &mut Scene, model: &NativeModel) {
             } else {
                 0x1d2021
             };
-            scene.fill_rect(cell, bg);
-            if on && cell.w > 3 && cell.h > 3 {
+            let draw = crate::layout::Rect {
+                x: cell.x,
+                y: cell.y,
+                w: cell.w.saturating_sub(1).max(1),
+                h: cell.h.saturating_sub(1).max(1),
+            };
+            scene.fill_rect(draw, bg);
+            if on && draw.w > 3 && draw.h > 3 {
                 scene.fill(
-                    cell.x as f32 + 1.0,
-                    cell.y as f32 + 1.0,
-                    (cell.w - 2) as f32,
-                    (cell.h - 2) as f32,
+                    draw.x as f32 + 1.0,
+                    draw.y as f32 + 1.0,
+                    (draw.w - 2) as f32,
+                    (draw.h - 2) as f32,
                     0xb8bb26,
                 );
             }
@@ -3821,6 +3915,85 @@ fn draw_presets(scene: &mut Scene, model: &NativeModel) {
         "FACTORY RESET",
         0xffffff,
     );
+}
+
+fn library_btn_label(index: usize, lib: &crate::library::LibraryState) -> &'static str {
+    match index {
+        0 => "PREVIEW",
+        1 => "STOP",
+        2 => {
+            if lib.selection_is_openable() {
+                "OPEN"
+            } else {
+                "SORT"
+            }
+        }
+        3 => "BACK",
+        4 => lib.source_short(),
+        5 => "COPY",
+        6 => "LOAD RAM",
+        7 => {
+            if lib.delete_armed {
+                "DEL?"
+            } else {
+                "DEL"
+            }
+        }
+        _ => "",
+    }
+}
+
+fn library_btn_color(index: usize, flash: u8, delete_armed: bool) -> u32 {
+    let base: u32 = match index {
+        0 => 0x3a5040,
+        1 => 0x3c3836,
+        2 => 0x458588,
+        3 => 0x3d4f6a,
+        4 => 0x3d4f6a,
+        5 => 0x689d6a,
+        6 => 0x458588,
+        7 => {
+            if delete_armed {
+                0xcc241d
+            } else {
+                0x9d0006
+            }
+        }
+        _ => 0x282838,
+    };
+    if flash > 0 {
+        base.saturating_add(0x202020)
+    } else {
+        base
+    }
+}
+
+fn draw_library(scene: &mut Scene, model: &NativeModel) {
+    let layout = model.layout;
+    let lib = &model.library;
+    let list = layout.library_list_rect();
+    scene.fill_rect(list, 0x1c1c28);
+    for row in 0..layout.library_visible_rows() {
+        let idx = lib.scroll + row;
+        let cell = layout.library_row(row);
+        if idx >= lib.entries.len() {
+            scene.fill_rect(cell, 0x14141c);
+            continue;
+        }
+        let selected = idx == lib.selected;
+        scene.fill_rect(cell, if selected { 0x458588 } else { 0x282838 });
+        let label = lib.row_label(idx);
+        let line: String = label.chars().take(72).collect();
+        scene.text(cell.x + 12, cell.y + 18, &line, 0xfbf1c7);
+    }
+    for index in 0..8 {
+        let cell = layout.library_btn_cell(index);
+        let flash = model.library_btn_flash[index];
+        let bg = library_btn_color(index, flash, lib.delete_armed && index == 7);
+        scene.fill_rect(cell, bg);
+        let label = library_btn_label(index, lib);
+        scene.text_centered(cell, label, 0xffffff, 2);
+    }
 }
 
 fn draw_songs(scene: &mut Scene, model: &NativeModel) {

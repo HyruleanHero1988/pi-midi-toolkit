@@ -387,7 +387,7 @@ fn main() {
     {
         let (mut model, mut ob) = fresh();
         model.set_mode(UiMode::Effects);
-        model.fx_target = crate::model::FxEditTarget::Bus;
+        model.fx_target = pidi_native::model::FxEditTarget::Bus;
         model.effects_edit = Some(3);
         model.fx_bus[3] = 0.55;
         tick_n(&mut model, &mut ob, 2);

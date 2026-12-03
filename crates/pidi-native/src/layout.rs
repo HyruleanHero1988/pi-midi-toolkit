@@ -26,10 +26,11 @@ pub const JAM_MODES: [UiMode; 6] = [
 
 /// Home grid entries (5-col). LOG / PORTS live under Settings.
 /// Shipping order is the default; users can reorder via Home EDIT.
-pub const HOME_TILES: [(UiMode, &'static str, u32); 18] = [
+pub const HOME_TILES: [(UiMode, &'static str, u32); 20] = [
     (UiMode::Synth, "SYNTH", 0x458588),
     (UiMode::Fm, "FM", 0x8ec07c),
     (UiMode::Br, "BR", 0x7c6f64),
+    (UiMode::Space, "3D SPACE", 0x076678),
     (UiMode::Drums, "DRUMS", 0x98971a),
     (UiMode::Seq, "SEQ", 0xb16286),
     (UiMode::Pads, "PADS", 0xd79921),
@@ -37,13 +38,14 @@ pub const HOME_TILES: [(UiMode, &'static str, u32); 18] = [
     (UiMode::Chords, "CHORDS", 0xcc241d),
     (UiMode::Arp, "ARP", 0xd65d0e),
     (UiMode::Songs, "SONGS", 0x689d6a),
-    (UiMode::Presets, "PRESETS", 0x83a598),
+    (UiMode::Library, "LIBRARY", 0x83a598),
+    (UiMode::Presets, "PRESETS", 0x7399a1),
     (UiMode::Fx, "FX", 0xb16286),
     (UiMode::Effects, "EFFECTS", 0x8ec07c),
     (UiMode::Mix, "MIX", 0xfabd2f),
     (UiMode::Env, "ENV", 0xd3869b),
     (UiMode::Map, "MAP", 0x458588),
-    (UiMode::Wave, "WAVE", 0x076678),
+    (UiMode::Wave, "WAVE", 0x5c6a5e),
     (UiMode::Settings, "SETTINGS", 0x665c54),
 ];
 
@@ -85,6 +87,7 @@ pub fn parse_home_tile(raw: &str) -> Option<UiMode> {
                 "kao" => Some(UiMode::Kaoss),
                 "chd" => Some(UiMode::Chords),
                 "sng" => Some(UiMode::Songs),
+                "lib" | "library" => Some(UiMode::Library),
                 "pre" => Some(UiMode::Presets),
                 "efx" | "effects" => Some(UiMode::Effects),
                 "wav" | "viz" => Some(UiMode::Wave),
@@ -180,6 +183,8 @@ pub enum Hit {
     BrSlider(usize),
     BrPage(usize),
     BrPreset(usize),
+    SpaceSlider(usize),
+    SpacePad,
     FmClear,
     FmUndo,
     FmSave,
@@ -307,6 +312,8 @@ pub enum Hit {
     SongBpmDown,
     SongSaveSeq,
     SongOut,
+    LibraryRow(usize),
+    LibraryBtn(usize),
     SettingsPanic,
     SettingsAllOff,
     SettingsAudio,
@@ -356,6 +363,7 @@ pub enum Hit {
     MidiClose,
     MidiSource(usize),
     MidiDest(usize),
+    MidiRange(usize),
     UpdateClose,
     UpdateCheck,
     UpdateApply,
@@ -1520,6 +1528,19 @@ impl Layout {
         }
     }
 
+    /// Bipolar / distance toggle on a stick row. Zero-width for aftertouch,
+    /// which has no stick travel.
+    pub fn midi_range_cell(&self, index: usize) -> Rect {
+        let row = self.midi_source_row(index);
+        let has_range = index % midi_core::MidiSource::ALL.len() < 2;
+        Rect {
+            x: row.x + row.w - 200 - 164,
+            y: row.y + 6,
+            w: if has_range { 152 } else { 0 },
+            h: row.h - 12,
+        }
+    }
+
     pub fn midi_dest_cell(&self, index: usize) -> Rect {
         let i = index % midi_core::MidiDest::ALL.len();
         let col = (i % 4) as i32;
@@ -1540,6 +1561,10 @@ impl Layout {
             return Hit::MidiClose;
         }
         for i in 0..midi_core::MidiSource::ALL.len() {
+            let range = self.midi_range_cell(i);
+            if range.w > 0 && range.contains(px, py) {
+                return Hit::MidiRange(i);
+            }
             if self.midi_source_row(i).contains(px, py) {
                 return Hit::MidiSource(i);
             }
@@ -2332,6 +2357,7 @@ impl Layout {
 
     /// On-screen rows only (attack/release live on ENV; flanger rate on FX).
     pub const SYNTH_SLIDER_COUNT: usize = 5;
+    pub const SPACE_SLIDER_COUNT: usize = jambox_core::SPACE_SLIDER_COUNT;
 
     fn synth_play_bottom(&self) -> i32 {
         self.synth_keys.y + self.synth_keys.h
@@ -2715,6 +2741,47 @@ impl Layout {
         r
     }
 
+    pub fn space_pad_rect(&self) -> Rect {
+        self.synth_scope_rect()
+    }
+
+    fn space_slider_cell(&self, index: usize) -> Rect {
+        let index = (index % Self::SPACE_SLIDER_COUNT) as i32;
+        let rows = Self::SPACE_SLIDER_COUNT as i32;
+        let h = self.synth_play_h() / rows;
+        Rect {
+            x: self.synth_sliders.x,
+            y: self.synth_sliders.y + index * h,
+            w: self.synth_sliders.w,
+            h,
+        }
+    }
+
+    pub fn space_slider(&self, index: usize) -> Rect {
+        self.space_slider_cell(index)
+    }
+
+    fn hit_space(&self, px: i32, py: i32) -> Hit {
+        if self.synth_oct_down.contains(px, py) {
+            return Hit::SynthOctDown;
+        }
+        if self.synth_oct_up.contains(px, py) {
+            return Hit::SynthOctUp;
+        }
+        for index in 0..Self::SPACE_SLIDER_COUNT {
+            if self.space_slider_cell(index).contains(px, py) {
+                return Hit::SpaceSlider(index);
+            }
+        }
+        if self.space_pad_rect().contains(px, py) {
+            return Hit::SpacePad;
+        }
+        if let Some(note) = self.synth_keyboard_note_at(px, py) {
+            return Hit::SynthKey { note };
+        }
+        Hit::None
+    }
+
     fn hit_br(&self, px: i32, py: i32) -> Hit {
         for i in 0..jambox_core::BR_PRESET_COUNT {
             if self.br_preset_button(i).contains(px, py) {
@@ -2996,33 +3063,55 @@ impl Layout {
         }
     }
 
-    pub fn seq_backbone_grid_cell(&self, step: usize, row: usize) -> Rect {
+    fn seq_backbone_grid_metrics(&self) -> (Rect, i32, i32, i32, i32) {
         let grid = self.seq_backbone_grid();
         let label_w = 40;
         let header_h = 14;
-        let step_w = (grid.w - label_w) / crate::seq::BACKBONE_GRID_STEPS as i32;
-        let row_h = (grid.h - header_h) / crate::seq::BACKBONE_GRID_MAX_ROWS as i32;
+        let steps = crate::seq::BACKBONE_GRID_STEPS as i32;
+        let rows = crate::seq::BACKBONE_GRID_MAX_ROWS as i32;
+        let step_w = (grid.w - label_w) / steps;
+        let row_h = (grid.h - header_h) / rows;
+        (grid, label_w, header_h, step_w, row_h)
+    }
+
+    pub fn seq_backbone_grid_cell(&self, step: usize, row: usize) -> Rect {
+        let (grid, label_w, header_h, step_w, row_h) = self.seq_backbone_grid_metrics();
+        let x0 = grid.x + label_w + step as i32 * step_w;
+        let y0 = grid.y + header_h + row as i32 * row_h;
+        let x1 = if step + 1 >= crate::seq::BACKBONE_GRID_STEPS {
+            grid.x + grid.w
+        } else {
+            grid.x + label_w + (step as i32 + 1) * step_w
+        };
+        let y1 = if row + 1 >= crate::seq::BACKBONE_GRID_MAX_ROWS {
+            grid.y + grid.h
+        } else {
+            grid.y + header_h + (row as i32 + 1) * row_h
+        };
         Rect {
-            x: grid.x + label_w + step as i32 * step_w,
-            y: grid.y + header_h + row as i32 * row_h,
-            w: step_w.saturating_sub(1).max(1),
-            h: row_h.saturating_sub(1).max(1),
+            x: x0,
+            y: y0,
+            w: (x1 - x0).max(1),
+            h: (y1 - y0).max(1),
         }
     }
 
-    pub fn hit_seq_backbone_grid(&self, px: i32, py: i32) -> Option<(usize, usize)> {
-        let grid = self.seq_backbone_grid();
-        if !grid.contains(px, py) {
+    /// Map a touch inside the drum grid to (step, row). Uses the same floor
+    /// division as the drawn cells so column gaps and the right margin still hit.
+    pub fn seq_backbone_grid_step_row_at(&self, px: i32, py: i32) -> Option<(usize, usize)> {
+        let (grid, label_w, header_h, step_w, row_h) = self.seq_backbone_grid_metrics();
+        if !grid.contains(px, py) || px < grid.x + label_w || py < grid.y + header_h {
             return None;
         }
-        for row in 0..crate::seq::BACKBONE_GRID_MAX_ROWS {
-            for step in 0..crate::seq::BACKBONE_GRID_STEPS {
-                if self.seq_backbone_grid_cell(step, row).contains(px, py) {
-                    return Some((step, row));
-                }
-            }
-        }
-        None
+        let x_in = px - grid.x - label_w;
+        let y_in = py - grid.y - header_h;
+        let step = (x_in / step_w.max(1)).clamp(0, crate::seq::BACKBONE_GRID_STEPS as i32 - 1) as usize;
+        let row = (y_in / row_h.max(1)).clamp(0, crate::seq::BACKBONE_GRID_MAX_ROWS as i32 - 1) as usize;
+        Some((step, row))
+    }
+
+    pub fn hit_seq_backbone_grid(&self, px: i32, py: i32) -> Option<(usize, usize)> {
+        self.seq_backbone_grid_step_row_at(px, py)
     }
 
     pub fn arp_banner(&self) -> Rect {
@@ -3035,7 +3124,7 @@ impl Layout {
     }
 
     pub fn arp_order(&self, index: usize) -> Rect {
-        let n = 8i32;
+        let n = 6i32;
         let w = (self.content.w - 16) / n;
         Rect {
             x: self.content.x + 8 + (index as i32).min(n - 1) * w,
@@ -3297,11 +3386,13 @@ impl Layout {
             UiMode::Synth => self.hit_synth(px, py),
             UiMode::Fm => self.hit_fm(px, py),
             UiMode::Br => self.hit_br(px, py),
+            UiMode::Space => self.hit_space(px, py),
             UiMode::Drums => self.hit_drums(px, py),
             UiMode::Seq => self.hit_seq(px, py, false),
             UiMode::SeqGrid => self.hit_seq_grid(px, py),
             UiMode::Presets => self.hit_presets(px, py),
             UiMode::Songs => self.hit_songs(px, py),
+            UiMode::Library => self.hit_library(px, py),
             UiMode::Settings => self.hit_settings(px, py),
             UiMode::Fx => self.hit_fx(px, py),
             UiMode::Effects => self.hit_effects(px, py),
@@ -4231,6 +4322,79 @@ impl Layout {
         }
     }
 
+    pub const LIBRARY_GRID_H: i32 = 112;
+
+    pub fn library_list_rect(&self) -> Rect {
+        let content_h = SCREEN_H - HUD_H - NAV_H;
+        let grid_block = Self::LIBRARY_GRID_H + 16;
+        Rect {
+            x: 16,
+            y: HUD_H + 8,
+            w: SCREEN_W - 32,
+            h: (content_h - grid_block - 16).max(120),
+        }
+    }
+
+    pub fn library_row_step(&self) -> i32 {
+        52
+    }
+
+    pub fn library_visible_rows(&self) -> usize {
+        let list = self.library_list_rect();
+        let inner = (list.h - 8).max(self.library_row_step());
+        (inner / self.library_row_step()).max(1) as usize
+    }
+
+    pub fn library_list_scroll(&self, item_count: usize) -> crate::scroll::ListScroll {
+        crate::scroll::ListScroll {
+            row_h: self.library_row_step(),
+            item_count,
+            visible_rows: self.library_visible_rows(),
+        }
+    }
+
+    pub fn library_row(&self, index: usize) -> Rect {
+        let list = self.library_list_rect();
+        let step = self.library_row_step();
+        Rect {
+            x: list.x + 4,
+            y: list.y + 4 + (index as i32) * step,
+            w: list.w - 8,
+            h: step - 4,
+        }
+    }
+
+    /// 2×4 grid, index 0–3 top row (MPK pads 5–8 / notes 40–43), 4–7 bottom (pads 1–4 / 36–39).
+    pub fn library_btn_cell(&self, index: usize) -> Rect {
+        let list = self.library_list_rect();
+        let grid_y = list.y + list.h + 8;
+        let grid_w = SCREEN_W - 32;
+        let col = (index % 4) as i32;
+        let row = (index / 4) as i32;
+        let cw = grid_w / 4;
+        let rh = Self::LIBRARY_GRID_H / 2;
+        Rect {
+            x: 16 + col * cw + 4,
+            y: grid_y + row * rh + 4,
+            w: cw - 8,
+            h: rh - 8,
+        }
+    }
+
+    pub fn hit_library(&self, px: i32, py: i32) -> Hit {
+        for index in 0..8 {
+            if self.library_btn_cell(index).contains(px, py) {
+                return Hit::LibraryBtn(index);
+            }
+        }
+        for row in 0..self.library_visible_rows() {
+            if self.library_row(row).contains(px, py) {
+                return Hit::LibraryRow(row);
+            }
+        }
+        Hit::None
+    }
+
     fn hit_presets(&self, px: i32, py: i32) -> Hit {
         if self.preset_save.contains(px, py) {
             return Hit::PresetSave;
@@ -4451,7 +4615,7 @@ impl Layout {
     }
 
     fn hit_arp(&self, px: i32, py: i32) -> Hit {
-        for i in 0..8 {
+        for i in 0..6 {
             if self.arp_order(i).contains(px, py) {
                 return Hit::ArpOrder(i);
             }
@@ -5078,6 +5242,10 @@ pub enum Surface {
     BrSlider {
         index: usize,
     },
+    SpaceSlider {
+        index: usize,
+    },
+    SpacePad,
     FmGraph {
         from: usize,
     },
@@ -5195,6 +5363,51 @@ mod tests {
         assert!(
             r.x >= 0 && r.y >= 0 && bottom(r) <= SCREEN_H && r.x + r.w <= SCREEN_W,
             "{label} off-screen: {r:?}"
+        );
+    }
+
+    #[test]
+    fn jam_modes_exclude_br_from_top_nav() {
+        assert!(
+            !JAM_MODES.contains(&UiMode::Br),
+            "BR is HOME-tile only; jam row must not include it: {:?}",
+            JAM_MODES
+                .iter()
+                .map(|m| m.label())
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(JAM_MODES.len(), 6);
+        assert!(
+            HOME_TILES.iter().any(|(mode, _, _)| *mode == UiMode::Br),
+            "BR must remain on the HOME grid"
+        );
+    }
+
+    #[test]
+    fn layout_audit_rec_clears_jam_tabs_on_800x480() {
+        let layout = Layout::new();
+        assert_eq!(layout.nav.w, SCREEN_W);
+        let rec = layout.nav_chrome_rec();
+        let power = layout.nav_power();
+        assert!(
+            rec.x >= power.x + power.w,
+            "REC should sit to the right of POWER"
+        );
+        for (i, mode) in JAM_MODES.iter().enumerate() {
+            let jam = layout.nav_jam(i);
+            assert_on_screen(&mode.label(), jam);
+            assert!(
+                jam.x >= rec.x + rec.w,
+                "{:?} jam tab {:?} overlaps REC {:?}",
+                mode.label(),
+                jam,
+                rec
+            );
+        }
+        let last = layout.nav_jam(JAM_MODES.len() - 1);
+        assert!(
+            last.x + last.w <= SCREEN_W,
+            "rightmost jam tab should fit on screen"
         );
     }
 
@@ -5893,6 +6106,28 @@ mod tests {
     }
 
     #[test]
+    fn midi_range_buttons_fit_their_row_without_covering_other_text() {
+        let layout = Layout::new();
+        for i in 0..2 {
+            let row = layout.midi_source_row(i);
+            let range = layout.midi_range_cell(i);
+            assert!(range.w > 0);
+            assert_on_screen("midi range", range);
+            assert!(range.x >= row.x && range.x + range.w <= row.x + row.w);
+            assert!(range.y >= row.y && range.y + range.h <= row.y + row.h);
+            // Destination label sits in the right-most 200 px of the row.
+            assert!(range.x + range.w <= row.x + row.w - 200);
+            // Source label (left) needs about 200 px at the default text scale.
+            assert!(range.x >= row.x + 12 + 200);
+            assert_eq!(
+                layout.hit_midi_panel(range.x + 4, range.y + 4),
+                Hit::MidiRange(i)
+            );
+        }
+        assert_eq!(layout.midi_range_cell(2).w, 0);
+    }
+
+    #[test]
     fn seq_beep_and_wrap_do_not_overlap() {
         let layout = Layout::new();
         assert_eq!(
@@ -6240,6 +6475,42 @@ mod tests {
             layout.hit(UiMode::SeqGrid, play.x + play.w / 2, play.y + play.h / 2),
             Hit::SeqPlay,
             "SEQ page PLAY rect must not start/stop from SeqGrid"
+        );
+    }
+
+    #[test]
+    fn seq_backbone_grid_cell_centers_map_to_step_row() {
+        let layout = Layout::new();
+        let kick_row = 4usize;
+        for row in 0..crate::seq::BACKBONE_GRID_MAX_ROWS {
+            for step in 0..crate::seq::BACKBONE_GRID_STEPS {
+                let cell = layout.seq_backbone_grid_cell(step, row);
+                let cx = cell.x + cell.w / 2;
+                let cy = cell.y + cell.h / 2;
+                assert_eq!(
+                    layout.seq_backbone_grid_step_row_at(cx, cy),
+                    Some((step, row)),
+                    "cell center ({cx},{cy}) row {row} step {step}"
+                );
+                assert_eq!(
+                    layout.hit(UiMode::SeqGrid, cx, cy),
+                    Hit::SeqBackboneGrid { step, model: row }
+                );
+            }
+        }
+        let beat4 = 12usize;
+        let cell = layout.seq_backbone_grid_cell(beat4, kick_row);
+        let grid = layout.seq_backbone_grid();
+        assert_eq!(
+            layout.seq_backbone_grid_step_row_at(grid.x + 2, cell.y + cell.h / 2),
+            None,
+            "row labels must not steal grid toggles"
+        );
+        let right_px = grid.x + grid.w - 1;
+        assert_eq!(
+            layout.seq_backbone_grid_step_row_at(right_px, cell.y + cell.h / 2),
+            Some((crate::seq::BACKBONE_GRID_STEPS - 1, kick_row)),
+            "right grid margin must hit last step"
         );
     }
 }

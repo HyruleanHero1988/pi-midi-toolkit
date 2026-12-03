@@ -425,6 +425,32 @@ pub fn handle_line(
         }) => handle_repeat(
             control, cache, session, map, gesture, phase, note, channel, velocity, division,
         ),
+        Ok(Decoded::TrackPreview { path, max_secs }) => {
+            use std::path::Path;
+            use std::sync::Arc;
+            match pidi_tracks::decode_to_pcm_limited(
+                Path::new(&path),
+                pidi_tracks::ENGINE_SAMPLE_RATE,
+                Some(max_secs),
+            ) {
+                Ok(decoded) => {
+                    if control.send_preview(crate::bus::PreviewUpdate::Play(Arc::new(
+                        decoded.samples,
+                    ))) {
+                        Response::Ok
+                    } else {
+                        Response::Error {
+                            message: "preview ring full".to_string(),
+                        }
+                    }
+                }
+                Err(message) => Response::Error { message },
+            }
+        }
+        Ok(Decoded::TrackPreviewStop) => {
+            let _ = control.send_preview(crate::bus::PreviewUpdate::Stop);
+            Response::Ok
+        }
         Ok(Decoded::AudioReopen) => {
             info!("control: audio reopen requested");
             health.request_reopen();
@@ -480,8 +506,11 @@ pub fn handle_line(
             stick_x,
             stick_y,
             aftertouch,
+            stick_x_range,
+            stick_y_range,
         }) => {
             map.set_assigns(stick_x.as_deref(), stick_y.as_deref(), aftertouch.as_deref());
+            map.set_stick_ranges(stick_x_range.as_deref(), stick_y_range.as_deref());
             Response::Ok
         }
         Ok(Decoded::PunchPads { armed }) => {
