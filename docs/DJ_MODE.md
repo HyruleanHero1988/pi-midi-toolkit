@@ -1,7 +1,7 @@
 # PiDI DJ mode
 
 Two decks, **A** and **B**, each playing a track from the library out of RAM.
-Each deck has play/pause, cue, level, a one-knob filter, ±8 % tempo
+Each deck has play/pause, cue, level, a one-knob filter, ±16 % tempo
 (varispeed, so pitch follows), SYNC, beat loops with rolls, and a waveform you
 can drag to seek. An equal-power crossfader mixes the two decks to the single
 stereo output.
@@ -37,18 +37,39 @@ kit. The keys still play the synth.
 - **CUE while paused:** sets the cue at the current position and previews it
   while held. Releasing returns to the cue.
 - **CUE while playing:** jumps back to the cue and stops.
-- **SYNC:** this deck follows the other deck's tempo and beat phase, at half,
-  normal or double time, whichever is closest. Only one deck follows at a
-  time. Press again to release.
-- **LOOP, tap:** latches a loop at the deck's loop length (default 4 beats).
-  The loop starts on the beat grid at or before the playhead, so engaging never
-  jumps. Tap again to exit and keep playing from inside the loop.
-- **LOOP, hold for 0.3 s or more:** a roll. On release the deck picks up where
-  the track would have been had it kept playing, so it stays on the beat.
+- **SYNC:** matches this deck to the other one, at half, normal or double
+  time, whichever is closest. It writes the needed amount into this deck's
+  TEMPO (a 107 BPM track synced to 120 BPM gets TEMPO +12.1 %), lines up the
+  beat phase once, and then keeps following the leader's tempo while the SYNC
+  pad is lit. Only one deck follows at a time.
+  - Moving this deck's TEMPO knob or slider takes over from the synced value
+    and drops out of sync, so you can ease the track back to its own tempo.
+  - Pressing SYNC again also drops out and keeps the matched tempo.
+- **LOOP looks backward.** The loop **end** is the beat-grid line at or before
+  the moment you press, so the loop repeats what you just heard. The start is
+  the end minus the loop length (default 4 beats). On the press the deck jumps
+  back one loop length with a short crossfade, keeping its place in the beat.
+  - **Tap:** a latched loop. Tap again to exit and keep playing from inside the
+    loop.
+  - **Hold for 0.3 s or more:** a roll. On release the deck picks up where the
+    track would have been had it kept playing, so it stays on the beat.
+  - Nothing after the press is ever looped. If you press just before a vocal
+    comes in, no amount of HALVE or DOUBLE lets the vocal in. Each wrap's
+    crossfade finishes exactly at the loop end.
+  - **While previewing with CUE held:** LOOP makes the same backward loop over
+    the preview, but its start never goes before the cue point. The press turns
+    the preview into normal playback (like CUE + PLAY), so releasing CUE keeps
+    the loop or roll running instead of snapping back to the cue.
 - **While a deck is looping, its CUE and SYNC become HALVE and DOUBLE**
-  (1/16 to 8 beats). The labels on screen change to match. The loop start
-  stays fixed on the grid and every length change is crossfaded.
-  For a stutter build, hold LOOP, then tap HALVE several times, then let go.
+  (1/32 to 8 beats). The labels on screen change to match.
+  - The loop end stays fixed and only the start moves. HALVE shortens the loop
+    toward the end, and DOUBLE reaches further back into audio already played.
+  - DOUBLE stops at the earliest beat line after the track start (or the cue
+    point, for a loop made during a preview).
+  - Every change is crossfaded. Very short loops get a shorter crossfade (at
+    most 1/8 of the loop, at least 0.3 ms), so a 1/32 stutter stays sharp
+    without clicks.
+  - For a stutter build, hold LOOP, then tap HALVE several times, then let go.
 
 ## Knobs K1–K8 (CC 70–77)
 
@@ -72,8 +93,17 @@ The MPK's top knob row is deck A and the bottom row is deck B. The on-screen
 - **LEVEL:** deck volume. Resets to 85.
 - **FILTER:** centre is off. Turning left is a low-pass down to 60 Hz and
   turning right is a high-pass up to 8 kHz.
-- **TEMPO:** ±8 %, with the centre at 0 %. A synced deck ignores its own
-  TEMPO and follows the leader.
+- **TEMPO:** ±16 % varispeed, with a small detent at 0 % (the track's own
+  tempo). The knob and the touch slider are **relative**: they move TEMPO by
+  however far you turn or drag, starting from the current value.
+  - After SYNC sets +12.1 % the knob may still physically sit at 0 %. Turning
+    it down eases the deck down from +12.1 %, with no jump.
+  - Touching the slider alone changes nothing. Only dragging does.
+  - When a knob reaches its end stop, the value catches up with it.
+  - SYNC can need more than ±16 %; it can reach about ±41 %, for example
+    100 BPM synced to 125 BPM is +25 %. TEMPO then shows the real value with
+    the bar pinned at its end. Moving TEMPO only brings it back toward the range.
+  - Double-tap the slider to go straight back to 0 %.
 - **MASTER:** output level for both decks. Resets to 80 %.
 
 ## Deck strip
@@ -90,13 +120,15 @@ The MPK's top knob row is deck A and the bottom row is deck B. The on-screen
   - Seeking exits any active loop or roll. A roll does not slip back afterwards.
   - On a synced deck the landing point is nudged by under half a beat so it
     stays on the leader's beat.
-- **BPM readout:** the deck's tempo as you hear it, which is the detected
-  BPM × the TEMPO setting. `SYNC` means the deck is following the other one.
-  It shows `-- BPM` while the track is still loading or being analysed, and
-  when analysis found no steady pulse. Loops need a beat grid, so they are
+- **TEMPO and BPM readouts:** `+12.1%  120.0 (107.0)` means TEMPO is
+  +12.1 %, the deck plays at 120.0 BPM, and the track's own tempo is 107.0.
+  - Both turn blue while the deck is synced.
+  - The BPM shows `-- BPM` while the track is still loading or being analysed,
+    and when analysis found no steady pulse. Loops need a beat grid, so they are
   disabled on those tracks.
 - **Loop chip** (`LOOP 4`, `LOOP 1/8`, …): shows the loop length. Tap it to set
-  the next loop's length (1/4 → 1/2 → 1 → 2 → 4 → 8).
+  the next loop's length (1/4 → 1/2 → 1 → 2 → 4 → 8). HALVE goes down to
+  `LOOP 1/32`.
 - **Beat boxes:** the four beats of the bar, with the downbeat brighter.
 
 ![Track picker](screens/28-dj-picker.png)
@@ -123,6 +155,24 @@ The analysis runs on the loader thread right after decode (about 0.1 s per
 
 Noise, sustained chords and clips under 6 seconds give no grid, and the
 readout shows `-- BPM`.
+
+## Why TEMPO is relative
+
+A pickup (soft takeover) knob does nothing until you turn it past the current
+value. After a +12 % SYNC with the knob at 0 %, that means turning up to +12 %
+first before you can ease down: the wrong way, and you can't see where the knob
+is. Relative movement responds immediately in the direction you turn, at the
+knob's normal sensitivity, and never jumps. The only cost is that the knob's
+position no longer matches the value until it reaches an end stop, and the
+screen always shows the real value.
+
+## Why ±16 %
+
+±16 % is the wide range on Pioneer decks. It covers common matches like
+107 → 120 (+12.1 %) without changing the knob's scale, and it is a single fixed
+mapping, so the bar always shows the truth. One MPK knob step is 0.25 %, about
+0.3 BPM at 120, smoothed over 60 ms. Fine moves are easier on the touch slider.
+SYNC still works beyond the range rather than refusing.
 
 ## Why seeking jumps on release
 
