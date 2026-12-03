@@ -2663,7 +2663,13 @@ fn draw_value_row_slider(
         scale -= 1;
     }
     let (_, lh) = scene.measure_text(label, scale);
-    scene.text_scaled(row.x + pad, row.y + (row.h - lh) / 2, label, 0xe8e8f0, scale);
+    scene.text_scaled(
+        row.x + pad,
+        row.y + (row.h - lh) / 2,
+        label,
+        0xe8e8f0,
+        scale,
+    );
     let (vw, vh) = scene.measure_text(readout, scale);
     scene.text_scaled(
         row.x + row.w - pad - vw,
