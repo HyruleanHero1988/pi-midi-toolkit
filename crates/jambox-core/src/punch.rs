@@ -1233,6 +1233,76 @@ fn smooth_loop_samples(amount: f32, available: usize) -> usize {
     (len.round() as usize).clamp(short, available)
 }
 
+/// FX LPF knob 0..1 → SVF tone (1 = open / bypass, 0 = dark).
+pub fn punch_lpf_tone(amount: f32) -> f32 {
+    1.0 - amount.clamp(0.0, 1.0) * 0.92
+}
+
+/// Exponential LPF cutoff (Hz) from an SVF tone coefficient.
+pub fn punch_lpf_cutoff_hz(tone: f32, sample_rate: f32) -> f32 {
+    let tone = tone.clamp(0.0, 1.0);
+    if tone >= 0.985 {
+        return sample_rate.max(8000.0) * 0.49;
+    }
+    let sr = sample_rate.max(8000.0);
+    let fc = 90.0 * (8000.0_f32 / 90.0).powf(tone);
+    fc.min(sr * 0.14)
+}
+
+/// FX HPF knob 0..1 → corner frequency (Hz), 40..4000 exponential.
+pub fn punch_hpf_cutoff_hz(amount: f32, sample_rate: f32) -> f32 {
+    let amount = amount.clamp(0.0, 1.0);
+    let sr = sample_rate.max(8000.0);
+    let fc = 40.0 * (4000.0_f32 / 40.0).powf(amount);
+    fc.min(sr * 0.20)
+}
+
+/// Chamberlin SVF high-pass, one sample (matches FX HPF pad).
+pub fn punch_svf_highpass_sample(
+    input: f32,
+    amount: f32,
+    lp: &mut f32,
+    bp: &mut f32,
+    sample_rate: f32,
+) -> f32 {
+    if amount <= ENGAGE {
+        *lp = input;
+        *bp = 0.0;
+        return input;
+    }
+    let sr = sample_rate.max(8000.0);
+    let fc = punch_hpf_cutoff_hz(amount, sr);
+    let f = (2.0 * std::f32::consts::PI * fc / sr).sin();
+    let damp = 0.45;
+    *lp += f * *bp;
+    let hp = input - *lp - damp * *bp;
+    *bp += f * hp;
+    hp
+}
+
+pub fn punch_svf_lowpass_sample(
+    input: f32,
+    tone: f32,
+    lp: &mut f32,
+    bp: &mut f32,
+    sample_rate: f32,
+) -> f32 {
+    let tone = tone.clamp(0.0, 1.0);
+    if tone >= 0.985 {
+        *lp = input;
+        *bp = 0.0;
+        return input;
+    }
+    let sr = sample_rate.max(8000.0);
+    let fc = punch_lpf_cutoff_hz(tone, sr);
+    let f = (2.0 * std::f32::consts::PI * fc / sr).sin();
+    let damp = 0.38 + 0.62 * tone;
+    *lp += f * *bp;
+    let hp = input - *lp - damp * *bp;
+    *bp += f * hp;
+    *lp
+}
+
 fn apply_svf_lowpass(buf: &mut [f32], tone: f32, lp: &mut f32, bp: &mut f32, sample_rate: f32) {
     let tone = tone.clamp(0.0, 1.0);
     if tone >= 0.985 {
@@ -1241,39 +1311,17 @@ fn apply_svf_lowpass(buf: &mut [f32], tone: f32, lp: &mut f32, bp: &mut f32, sam
         return;
     }
     let sr = sample_rate.max(8000.0);
-    let fc = 90.0 * (8000.0_f32 / 90.0).powf(tone);
-    let fc = fc.min(sr * 0.14);
-    let f = (2.0 * std::f32::consts::PI * fc / sr).sin();
-    let damp = 0.38 + 0.62 * tone;
-    let mut l = *lp;
-    let mut b = *bp;
     for s in buf.iter_mut() {
-        l += f * b;
-        let hp = *s - l - damp * b;
-        b += f * hp;
-        *s = l;
+        *s = punch_svf_lowpass_sample(*s, tone, lp, bp, sr);
     }
-    *lp = l;
-    *bp = b;
 }
 
 fn apply_svf_highpass(buf: &mut [f32], amount: f32, lp: &mut f32, bp: &mut f32, sample_rate: f32) {
     let amount = amount.clamp(0.0, 1.0);
     let sr = sample_rate.max(8000.0);
-    let fc = 40.0 * (4000.0_f32 / 40.0).powf(amount);
-    let fc = fc.min(sr * 0.20);
-    let f = (2.0 * std::f32::consts::PI * fc / sr).sin();
-    let damp = 0.45;
-    let mut l = *lp;
-    let mut b = *bp;
     for s in buf.iter_mut() {
-        l += f * b;
-        let hp = *s - l - damp * b;
-        b += f * hp;
-        *s = hp;
+        *s = punch_svf_highpass_sample(*s, amount, lp, bp, sr);
     }
-    *lp = l;
-    *bp = b;
 }
 
 fn apply_crush(buf: &mut [f32], amount: f32, hold: &mut f32, left: &mut u32) {

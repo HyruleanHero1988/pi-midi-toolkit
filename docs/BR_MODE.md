@@ -85,14 +85,14 @@ Hint in the code: "Distant motorway pad — wide, filtered, saturated." This is 
 | SUB | 0.22 | 0.72 | 0.45 |
 | STACK | 0.35 (+12 at 78%) | 0.55 (+12 full, +24 ~3%) | 0.25 (+12 at 50%) |
 | LEVEL | 0.78 (gain 0.78) | 0.85 (gain 0.82) | 0.72 (gain 0.75) |
-| LP | 0.35 (2495 Hz base) | 0.28 (1847 Hz base) | 0.42 (3197 Hz base) |
+| LP | 0.35 (~1886 Hz base) | 0.28 (~2518 Hz) | 0.42 (~1413 Hz) |
 | RES | 0.48 | 0.62 | 0.35 |
-| HP | 0.12 (58 Hz) | 0.08 (46 Hz) | 0.22 (90 Hz) |
+| HP | 0.12 (~201 Hz) | 0.08 (~145 Hz) | 0.22 (~277 Hz) |
 | FIL ENV | 0.72 (peak 6985 Hz) | 0.55 (peak 4386 Hz) | 0.48 (peak 7033 Hz) |
 | FIL A | 0.68 (1.18 s) | 0.35 (0.16 s) | 0.55 (0.54 s) |
 | AMP A | 0.62 (0.41 s) | 0.22 (0.032 s) | 0.48 (0.17 s) |
 | AMP R | 0.88 (6.22 s) | 0.95 (9.12 s) | 0.75 (3.05 s) |
-| PITCH | 0.45 (~4.2 st, ~1.1 s) | 0.22 (~1.8 st, ~0.55 s) | 0.55 (~5.4 st, ~1.3 s) |
+| PITCH | +~4.2 st (~1.1 s) | +~1.8 st (~0.55 s) | +~5.4 st (~1.3 s) |
 | BRILL | 0.18 | 0.32 | 0.12 |
 | DRIVE | 0.52 (pre 9.8) | 0.78 (pre 14.7) | 0.65 (pre 12.2) |
 | CHORUS | 0.48 (0.32 Hz, 8.8 ms) | 0.38 (0.28 Hz, 7.6 ms) | 0.72 (0.40 Hz, 11.6 ms) |
@@ -121,14 +121,14 @@ On-screen labels, in order: LP, RES, HP, FIL ENV, FIL A, AMP A, AMP R, PITCH. Th
 
 | Label | Range | What it does | Up / down | For big sounds |
 | --- | --- | --- | --- | --- |
-| LP | 0–1 maps to a base cutoff of 80 Hz–10580 Hz, with a curved (power 1.4) taper. The sounding cutoff is also pushed up by FIL ENV, then capped at 16000 Hz (and never below 40 Hz). | Low-pass cutoff: frequencies above this are reduced, so the tone gets darker. This is the main “brightness vs darkness” knob. The hint for SWELL (“ride filter”) means move this while a chord is held. | Up: brighter, more open, more treble. Down: darker, muffled, more distant or threatening. | Keep it mid-to-low and let FIL ENV open it as the note swells. Too high and it stops feeling far away. |
+| LP | 0–1 uses the **same exponential 90 Hz–8 kHz curve as FX LPF** (0 = fully open / transparent, 1 = dark). Resonant **2-pole** with **RES** feedback before the drive chain. FIL ENV still opens the cutoff on attack. | Low-pass: darkness and weight before saturation — unlike the old narrow mapping, full travel is as dramatic as the FX pad filter. | Up: brighter. Down: muffled / distant. | 0 = transparent; use mid settings + FIL ENV for swells. |
 | RES | 0–1 maps to a resonance amount of 0–3.8 (feedback ×0.48 on the filter state, softened with `tanh` so full throw growls without self-oscillation). | Emphasizes the frequencies right around the LP cutoff, adding a focused peak — a honk or growl in the midrange. | Up: more nasal, more growl, more “engine harmonic.” Down: smoother, less pointed. | ROAR sits at 0.62 for a reason. A little resonance is the difference between a pad and a snarl. |
-| HP | 0–1 maps to 20 Hz–340 Hz. | High-pass cutoff: frequencies below this are reduced, so rumble and mud go away. The high-pass comes before the low-pass. | Up: thinner, tighter, more distant (less chest). Down: fuller bass, more weight, more mud if SUB is also high. | Raise it to push the motorcycle down the mountain road (ENGINE is already 90 Hz). Lower it for in-your-face roar. |
+| HP | 0–1 uses the **same exponential 40 Hz–4 kHz SVF as FX HPF** (0 = bypass, 1 = thin). Runs **before** the resonant LP. | High-pass: removes mud and chest; at extremes matches FX punch HPF strength. | Up: thinner, more distant. Down: full weight (0 = transparent). | Pair with SUB for ROAR; raise for ENGINE “motorway” distance. |
 | FIL ENV | 0–1. At the peak of the fade-in, cutoff is multiplied by 1 + 2.5 × this knob (up to 3.5×), then clamped to 16000 Hz. | How much the filter opens as you hold the note (and closes as you release). At 0, the filter stays on the LP setting. The release of this fade uses AMP R's time, not FIL A. | Up: the note starts darker and blooms brighter. Down: less movement; more static tone. | High FIL ENV plus a slow FIL A is the classic brass swell. SWELL uses 0.72. |
 | FIL A | 0–1 maps exponentially from 0.02 s to 8.0 s. | How long the filter takes to open after you press a key. | Up: a slower brightness swell (more cinematic). Down: the tone opens quickly. | For a slower swell, turn this up. SWELL is already 1.18 s; the top of the knob is 8 s. |
 | AMP A | 0–1 maps exponentially from 0.008 s to 4.5 s. | How long the volume takes to fade in after you press a key. | Up: a slower, softer rise. Down: a faster, more immediate hit. ROAR is 32 ms, almost a switch-on. | Long AMP A plus long FIL A is the slow brass arrival. Short AMP A is the engine already at speed. |
 | AMP R | 0–1 maps exponentially from 0.05 s to 12.0 s. This time also fades the filter closed. | How long volume (and the filter bloom) take to fade out after you lift, or after sustain is released. | Up: a long tail that hangs in the reverb. Down: a quicker stop. | Long tails feel huge, but they also occupy the 6 voice slots. ROAR at 9.12 s needs few notes. |
-| PITCH | 0–1 maps to a starting offset of up to **~11 semitones** above the note (`knob^1.2 × 11 st`), with a curved time constant so low settings stay usable. Moving the slider re-arms the swoop on held notes. | Each note can start sharp and slide down into pitch — tape/brass scoop; at high settings it is a dramatic dive. | Up: bigger, slower scoop. Down: tighter pitch, faster settle. | Factory presets use the low-mid region (about 0.2–0.55 on the knob); cranking toward 1.0 is intentionally extreme. |
+| PITCH | **Bipolar**: centre = **0** (no swoop; slider/knob middle, MIDI CC 64). Up to **±11 st** at the ends (`|knob−0.5|×2` magnitude, `^1.2` curve, small centre dead zone). Re-arms on held notes. | Positive: start sharp, glide down. Negative: start flat, glide up. | Away from centre: wider, slower swoop. Centre: in tune from the attack. | Factory presets keep prior positive swoops (mapped onto the top half). Double-tap resets to centre. |
 
 ## FX page
 
@@ -188,6 +188,20 @@ Start from ENGINE, already the widest factory patch, or add width to ROAR withou
 2. Raise SPREAD and keep UNISON high. Both are safe to turn up now; the copies stay in a tight cluster.
 3. Raise DETUNE a little if you want that cluster a bit looser.
 4. Raise CHORUS toward ENGINE's 0.72 or a bit higher.
+
+## On-device slider audit (`br-audit`)
+
+Headless sweep of every BR param (min / mid / max from a neutral patch; no WAV files). Metrics include RMS, stereo width, spectral centroid/bands, crest, and reverb tail tilt. Prints a plain-text **PASS / WEAK / DEAD** table to stdout. CI enforces all **PASS** via `cargo test -p jambox-core br_audit_all_sliders_pass`.
+
+From Ray’s PC (after deploy):
+
+```bash
+python deploy/pi_talk.py run -- /home/pi/pi-midi-toolkit/bin/jambox-engine br-audit
+```
+
+On a `ray` home install, swap the path to `/home/ray/pi-midi-toolkit/bin/jambox-engine` if that is where `deploy_master.py` drops binaries.
+
+**UI dependencies:** when **UNISON** is low, **DETUNE** and **SPREAD** labels dim and show `↑U`; the status line says “raise UNISON”. **PWM** always affects the pulse component of the CS-80 blend (no extra hint).
 
 ## Known limits
 

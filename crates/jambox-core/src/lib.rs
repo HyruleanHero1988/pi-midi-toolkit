@@ -16,6 +16,7 @@
 
 mod arp;
 mod br;
+mod br_audit;
 mod space;
 mod clip;
 mod command;
@@ -46,11 +47,13 @@ pub use space::{
     SPACE_UI_AZIM, SPACE_UI_DIST, SPACE_UI_DOPPLER, SPACE_UI_ELEV, SPACE_UI_LEVEL,
     SPACE_UI_RANGE, SPACE_UI_ROOM, SPACE_UI_SPREAD,
 };
+pub use br_audit::{br_slider_needs_unison, br_unison_gate_open, run_br_audit, AuditRow, AuditVerdict};
 pub use br::{
     br_slider_index, br_ui_param_index, pack_br_param, stack_octave_gain, unpack_br_param,
+    br_pitch_display, br_pitch_swoop_semis, br_pitch_unit_from_legacy_positive,
     br_poly_gain, br_unison_outer_span_cents, br_unison_spread_half_cents, br_unison_voice_cents,
     unison_voice_mix,
-    BrPatch, BrPreset, BrSynth, BR_PAGE_LABELS, BR_UNISON_SPREAD_MAX_CENTS,
+    BrPatch, BrPreset, BrSynth, BR_PAGE_LABELS, BR_PITCH_CENTER_UNIT, BR_UNISON_SPREAD_MAX_CENTS,
     BR_PARAM_COUNT, BR_PRESET_COUNT, BR_PRESETS, BR_SLIDER_LABELS, BR_SLIDERS_PER_PAGE,
     BR_UNISON_MAX, MAX_BR_VOICES,
 };
@@ -68,7 +71,9 @@ pub use punch::{
     punch_index_for_pad_note,
     punch_slot_has_grid, PunchBufferPrio, PunchGridMode, PunchRack, PunchRptMode, PunchSource, PUNCH_CRUSH, PUNCH_DROP,
     PUNCH_GRID_BEATS, PUNCH_GRID_LABELS, PUNCH_GRID_TICKS, PUNCH_HPF, PUNCH_KNOB_CCS, PUNCH_LABELS,
-    PUNCH_LPF, PUNCH_PAD_COUNT, PUNCH_PAD_NOTES, PUNCH_RPT, PUNCH_SEND, PUNCH_SLICE, PUNCH_TAPE,
+    punch_hpf_cutoff_hz, punch_lpf_cutoff_hz, punch_lpf_tone, punch_svf_highpass_sample,
+    punch_svf_lowpass_sample, PUNCH_LPF, PUNCH_PAD_COUNT, PUNCH_PAD_NOTES, PUNCH_RPT, PUNCH_SEND,
+    PUNCH_SLICE, PUNCH_TAPE,
 };
 pub use drums::{
     drum_model_for_note, live_tone, preview_drum, DrumKit, DrumMacros, DrumModel, DRUM_MODEL_COUNT,

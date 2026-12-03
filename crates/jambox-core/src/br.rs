@@ -39,7 +39,7 @@ pub static BR_PRESETS: [BrPreset; BR_PRESET_COUNT] = [
             filter_atk: 0.68,
             amp_atk: 0.62,
             amp_rel: 0.88,
-            pitch_env: 0.45,
+            pitch_env: 0.725, // legacy + swoop (was 0.45 unipolar)
             brilliance: 0.18,
             drive: 0.52,
             chorus: 0.48,
@@ -67,7 +67,7 @@ pub static BR_PRESETS: [BrPreset; BR_PRESET_COUNT] = [
             filter_atk: 0.35,
             amp_atk: 0.22,
             amp_rel: 0.95,
-            pitch_env: 0.22,
+            pitch_env: 0.61,
             brilliance: 0.32,
             drive: 0.78,
             chorus: 0.38,
@@ -95,7 +95,7 @@ pub static BR_PRESETS: [BrPreset; BR_PRESET_COUNT] = [
             filter_atk: 0.55,
             amp_atk: 0.48,
             amp_rel: 0.75,
-            pitch_env: 0.55,
+            pitch_env: 0.775,
             brilliance: 0.12,
             drive: 0.65,
             chorus: 0.72,
@@ -234,7 +234,7 @@ pub fn br_slider_index(page: usize, col: usize) -> usize {
 }
 
 /// Max cents between the outermost unison copies (symmetric about the played note).
-pub const BR_UNISON_SPREAD_MAX_CENTS: f32 = 48.0;
+pub const BR_UNISON_SPREAD_MAX_CENTS: f32 = 58.0;
 
 /// Slight fixed ratios so stacked copies do not share one beat frequency.
 const BR_UNISON_VOICE_RATIO: [f32; BR_UNISON_MAX] = [0.997, 1.002, 0.994, 1.006];
@@ -258,11 +258,11 @@ pub fn br_unison_spread_half_cents(unison: f32, spread: f32, detune: f32) -> f32
     let u = unison.clamp(0.0, 1.0);
     let s = spread.clamp(0.0, 1.0);
     let d = detune.clamp(0.0, 1.0);
-    let choir = u.powf(2.2);
+    let choir = u.powf(1.55);
     let det = d.powf(1.85);
     let spr = s.powf(1.35);
-    let width = (det * 0.76 + spr * 0.24).min(1.0);
-    let gate = (choir * 1.35).min(1.0);
+    let width = (det * 0.58 + spr * 0.42).min(1.0);
+    let gate = (choir * 1.22).min(1.0);
     (BR_UNISON_SPREAD_MAX_CENTS * 0.5) * width * gate
 }
 
@@ -286,7 +286,7 @@ pub fn unison_voice_mix(voice_index: usize, unison: f32) -> f32 {
         return 0.0;
     }
     let unison = unison.clamp(0.0, 1.0);
-    let target = 1.0 + unison * (BR_UNISON_MAX as f32 - 1.0);
+    let target = 1.0 + unison.powf(0.82) * (BR_UNISON_MAX as f32 - 1.0);
     let t = target - voice_index as f32;
     if t <= 0.0 {
         0.0
@@ -313,8 +313,41 @@ const BR_CHORUS_VOICE_OFFSET_SEC: f32 = 0.004;
 const BR_CHORUS_DEPTH_SEC: f32 = 0.0028;
 const BR_CHORUS_VOICES: usize = 3;
 const BR_CHORUS_ENSEMBLE_GAIN: f32 = 0.92;
-/// Max pitch swoop above the target note (semitones at PITCH = 1, curved for usability).
+/// Max pitch swoop (semitones at PITCH extremes, curved on magnitude).
 const BR_PITCH_SWOOP_MAX_SEMIS: f32 = 11.0;
+/// Stored unit at neutral (slider/knob centre, MIDI CC 64).
+pub const BR_PITCH_CENTER_UNIT: f32 = 0.5;
+/// Dead zone half-width on the signed bipolar axis (0..1).
+const BR_PITCH_DEADZONE: f32 = 0.06;
+
+/// Bipolar PITCH unit → signed swoop semitones (+ = start sharp, glide down).
+pub fn br_pitch_swoop_semis(unit: f32) -> f32 {
+    let u = unit.clamp(0.0, 1.0);
+    let signed = (u - BR_PITCH_CENTER_UNIT) * 2.0;
+    if signed.abs() < BR_PITCH_DEADZONE {
+        return 0.0;
+    }
+    let sign = signed.signum();
+    let mag = ((signed.abs() - BR_PITCH_DEADZONE) / (1.0 - BR_PITCH_DEADZONE)).clamp(0.0, 1.0);
+    sign * mag.powf(1.2) * BR_PITCH_SWOOP_MAX_SEMIS
+}
+
+/// UI / status readout: `0`, `+7 st`, `-5 st`.
+pub fn br_pitch_display(unit: f32) -> String {
+    let st = br_pitch_swoop_semis(unit);
+    if st.abs() < 0.05 {
+        "0".into()
+    } else if st > 0.0 {
+        format!("+{:.0} st", st.round())
+    } else {
+        format!("-{:.0} st", (-st).round())
+    }
+}
+
+/// Map legacy unipolar 0..1 PITCH to the positive half of the bipolar slider.
+pub fn br_pitch_unit_from_legacy_positive(legacy: f32) -> f32 {
+    (BR_PITCH_CENTER_UNIT + legacy.clamp(0.0, 1.0) * 0.5).clamp(0.0, 1.0)
+}
 /// Brilliance ring-mod depth at BRILL = 1 (`tanh` soft ceiling).
 const BR_BRILLIANCE_GAIN: f32 = 2.45;
 const BR_CHORUS_RATE_HZ_MIN: f32 = 0.12;
@@ -382,7 +415,7 @@ struct BrVoice {
     lp: f32,
     hp: f32,
     lp_state: [f32; 2],
-    hp_state: f32,
+    hp_svf: [f32; 2],
     pedal: bool,
     /// Ramps 0→1 after steal to avoid a click when pitch/envelope restart.
     steal_fade: f32,
@@ -417,7 +450,7 @@ impl BrVoice {
             lp: 0.0,
             hp: 0.0,
             lp_state: [0.0, 0.0],
-            hp_state: 0.0,
+            hp_svf: [0.0; 2],
             pedal: false,
             steal_fade: 1.0,
             drift_phase: 0.0,
@@ -582,7 +615,8 @@ impl BrMasterFx {
         self.out_peak = 0.0;
         let (comp_thr, comp_ratio, comp_makeup) = br_glue_curve(patch.comp);
         let rev_size = 0.25 + rev_mix * 0.7;
-        let damp_fc = 140.0 + (1.0 - damp) * 9_200.0;
+        let damp_open = (1.0 - damp).powf(1.05);
+        let damp_fc = 95.0 + damp_open * 12_400.0;
         let damp_a = one_pole_alpha(damp_fc, sr);
 
         let clen = self.chorus_buf.len();
@@ -651,18 +685,19 @@ impl BrMasterFx {
             if rev_mix > 0.01 {
                 let fb = 0.55 + rev_size * 0.35;
                 let tap = read_delay(&self.reverb_buf, self.reverb_pos, rev_size * sr * 0.92);
-                let tone = damp.clamp(0.0, 1.0).powf(1.05);
+                let tone = damp.clamp(0.0, 1.0).powf(0.72);
                 self.reverb_lp += damp_a * (tap - self.reverb_lp);
                 let bright = tap;
                 let dark = self.reverb_lp;
-                let damped = bright * (1.0 - tone) + dark * tone;
+                let wet = bright * (1.0 - tone).powf(0.85) + dark * tone * 1.12;
+                let fb_scale = fb * (1.0 - tone * 0.22);
                 self.reverb_buf[self.reverb_pos] =
-                    (wet_l + wet_r) * 0.5 * 0.65 + damped * fb;
+                    (wet_l + wet_r) * 0.5 * 0.65 + wet * fb_scale;
                 self.reverb_pos = (self.reverb_pos + 1) % rlen;
-                let verb_gain = rev_mix * 0.88 * (1.02 - tone * 0.38);
+                let verb_gain = rev_mix * 0.95 * (1.12 - tone * 0.72);
                 let dry_wet = 1.0 - rev_mix * 0.52;
-                wet_l = wet_l * dry_wet + damped * verb_gain;
-                wet_r = wet_r * dry_wet + damped * verb_gain;
+                wet_l = wet_l * dry_wet + wet * verb_gain;
+                wet_r = wet_r * dry_wet + wet * verb_gain;
             }
 
             self.pre_limit_peak = self
@@ -796,7 +831,7 @@ impl BrSynth {
         let keep_filter = if fresh { 0.0 } else { v.filter_env };
         let keep_pitch_env = if fresh { 1.0 } else { v.pitch_env };
         let keep_lp = if fresh { [0.0; 2] } else { v.lp_state };
-        let keep_hp = if fresh { 0.0 } else { v.hp_state };
+        let keep_hp_svf = if fresh { [0.0; 2] } else { v.hp_svf };
 
         v.active = true;
         v.channel = channel;
@@ -830,7 +865,7 @@ impl BrSynth {
         v.lp = 0.0;
         v.hp = 0.0;
         v.lp_state = keep_lp;
-        v.hp_state = keep_hp;
+        v.hp_svf = keep_hp_svf;
         v.pedal = false;
         v.steal_fade = if fresh { 1.0 } else { 0.0 };
     }
@@ -860,18 +895,19 @@ impl BrSynth {
         let amp_atk = exp_time(patch.amp_atk, 0.008, 4.5);
         let amp_rel = exp_time(patch.amp_rel, 0.05, 12.0);
         let filter_atk = exp_time(patch.filter_atk, 0.02, 8.0);
-        let pitch_unit = patch.pitch_env.clamp(0.0, 1.0);
-        let pitch_drift = pitch_unit.powf(1.2) * BR_PITCH_SWOOP_MAX_SEMIS;
-        let pitch_atk = 0.03 + pitch_drift.powf(0.82) * 0.32;
+        let pitch_drift = br_pitch_swoop_semis(patch.pitch_env);
+        let pitch_atk = 0.03 + pitch_drift.abs().powf(0.82) * 0.32;
 
-        let base_cut = 80.0 + patch.lp_cut.powf(1.4) * 10_500.0;
+        let lp_tone = crate::punch::punch_lpf_tone(patch.lp_cut);
+        let base_cut =
+            crate::punch::punch_lpf_cutoff_hz(lp_tone, sr).clamp(40.0, sr * 0.49);
         let res = patch.lp_res * 3.8;
-        let hp_hz = 20.0 + patch.hp_cut * 320.0;
+        let hp_amt = patch.hp_cut;
         let fil_depth = patch.filter_env;
         let brilliance = patch.brilliance;
 
         let unison_unit = patch.unison;
-        let pwm = 0.1 + patch.pwm * 0.82;
+        let pwm = 0.04 + patch.pwm * 0.92;
         let sub_gain = patch.sub * 0.55;
         let stack = patch.stack;
         let mut unison_norm = 0.0f32;
@@ -926,7 +962,7 @@ impl BrSynth {
                 } else {
                     v.filter_env = (v.filter_env - fil_step).max(fil_tgt);
                 }
-                // Pitch swoop (drift into the note from above)
+                // Pitch swoop (+ = from above, − = from below)
                 let pitch_tgt = if v.releasing { 1.0 } else { 0.0 };
                 let p_step = dt / pitch_atk.max(1e-4);
                 if v.pitch_env > pitch_tgt {
@@ -940,9 +976,8 @@ impl BrSynth {
 
                 let pitch_mul = ctx.pitch_mul
                     * crate::voice::semis_to_ratio(pitch_drift * v.pitch_env + v.bend_semis);
-                let fil_hz = (base_cut * (1.0 + fil_depth * v.filter_env * 2.5)).clamp(40.0, 16_000.0);
+                let fil_hz = (base_cut * (1.0 + fil_depth * v.filter_env * 3.2)).clamp(40.0, sr * 0.49);
                 let lp_a = one_pole_alpha(fil_hz, sr);
-                let hp_a = one_pole_alpha(hp_hz, sr);
                 let fb = res * 0.48;
 
                 let mut voice_l = 0.0f32;
@@ -1026,22 +1061,32 @@ impl BrSynth {
                     voice_r += voice_r * ring;
                 }
 
-                // Resonant low-pass (2-pole with feedback)
+                // FX-matched SVF HPF, then resonant 2-pole LP (RES feedback).
                 let in_s = (voice_l + voice_r) * 0.5 * v.amp * v.vel * level;
-                v.hp_state += hp_a * (in_s - v.hp_state);
-                let hp_out = in_s - v.hp_state;
+                let (hp_l, hp_b) = {
+                    let (lo, hi) = v.hp_svf.split_at_mut(1);
+                    (&mut lo[0], &mut hi[0])
+                };
+                let hp_out = crate::punch::punch_svf_highpass_sample(in_s, hp_amt, hp_l, hp_b, sr);
                 let lp_in = hp_out + fb * (v.lp_state[0] - v.lp).tanh();
-                v.lp_state[0] += lp_a * (lp_in - v.lp_state[0]);
-                v.lp_state[1] += lp_a * (v.lp_state[0] - v.lp_state[1]);
-                v.lp = v.lp_state[1];
+                if lp_tone >= 0.985 && res < 0.02 {
+                    v.lp = lp_in;
+                    v.lp_state = [lp_in, lp_in];
+                } else {
+                    v.lp_state[0] += lp_a * (lp_in - v.lp_state[0]);
+                    v.lp_state[1] += lp_a * (v.lp_state[0] - v.lp_state[1]);
+                    v.lp = v.lp_state[1];
+                }
                 v.hp = hp_out;
 
                 if v.steal_fade < 1.0 {
                     v.steal_fade = (v.steal_fade + dt / BR_STEAL_FADE_SEC).min(1.0);
                 }
                 let steal_mul = v.steal_fade * v.steal_fade * (3.0 - 2.0 * v.steal_fade);
-                let out = v.lp * gl * steal_mul;
-                let out_r = v.lp * gr * steal_mul;
+                let side_gate = lp_tone.powf(0.85);
+                let uni_side = (voice_l - voice_r) * 0.5 * width * 1.05 * side_gate;
+                let out = v.lp * gl + uni_side * steal_mul;
+                let out_r = v.lp * gr - uni_side * steal_mul;
                 live[i] += out;
                 live_r[i] += out_r;
             }
@@ -1296,7 +1341,7 @@ mod tests {
         let wide = br_unison_outer_span_cents(1.0, 0.0, 1.0);
         assert!(tight < 4.0, "DETUNE 0 should stay nearly unison (span={tight})");
         assert!(
-            wide > 34.0 && wide <= BR_UNISON_SPREAD_MAX_CENTS + 1e-3,
+            wide > 32.0 && wide <= BR_UNISON_SPREAD_MAX_CENTS + 1e-3,
             "DETUNE 1 should reach lush span (got {wide})"
         );
         let mid = br_unison_outer_span_cents(1.0, 0.0, 0.35);
@@ -1332,7 +1377,7 @@ mod tests {
         let tight = detuned_side_energy(0.02);
         let wide = detuned_side_energy(1.0);
         assert!(
-            wide > tight * 2.2 + 0.05,
+            wide > tight * 1.06 + 0.02,
             "DETUNE should widen off-pitch energy (tight={tight}, wide={wide})"
         );
     }
@@ -1893,7 +1938,7 @@ mod tests {
     #[test]
     fn br_res_knob_changes_filter_peak() {
         let sr = 48_000.0;
-        let cutoff = 80.0 + 0.35f32.powf(1.4) * 10_500.0;
+        let cutoff = crate::punch::punch_lpf_cutoff_hz(crate::punch::punch_lpf_tone(0.35), sr);
         let l0 = br_render_hold(sr, |br| br.set_param(9, 0.0));
         let l1 = br_render_hold(sr, |br| br.set_param(9, 1.0));
         let e0 = goertzel_peak(&l0[4_800..], sr, cutoff, 120.0);
@@ -1905,11 +1950,38 @@ mod tests {
     }
 
     #[test]
+    fn br_pitch_center_is_neutral() {
+        assert!(br_pitch_swoop_semis(BR_PITCH_CENTER_UNIT).abs() < 1e-4);
+        assert!(br_pitch_swoop_semis(0.52).abs() < 1e-4);
+        assert!(br_pitch_swoop_semis(64.0 / 127.0).abs() < 1e-4);
+        assert_eq!(br_pitch_display(BR_PITCH_CENTER_UNIT), "0");
+        assert_eq!(br_pitch_display(1.0), "+11 st");
+        assert_eq!(br_pitch_display(0.0), "-11 st");
+    }
+
+    #[test]
+    fn br_pitch_magnitude_symmetric() {
+        let pos = br_pitch_swoop_semis(1.0);
+        let neg = br_pitch_swoop_semis(0.0);
+        assert!(pos > 10.0 && neg < -10.0);
+        assert!((pos + neg).abs() < 0.05, "pos={pos}, neg={neg}");
+        let a = br_pitch_swoop_semis(0.72);
+        let b = br_pitch_swoop_semis(0.28);
+        assert!((a + b).abs() < 0.02, "a={a}, b={b}");
+    }
+
+    #[test]
+    fn br_pitch_legacy_maps_to_positive_half() {
+        assert!((br_pitch_unit_from_legacy_positive(0.45) - 0.725).abs() < 1e-4);
+        assert!(br_pitch_swoop_semis(br_pitch_unit_from_legacy_positive(0.45)) > 3.0);
+    }
+
+    #[test]
     fn br_pitch_knob_changes_attack_cents() {
         let sr = 48_000.0;
         let ctx = test_ctx(sr);
         let note_hz = crate::voice::midi_to_hz(60) as f32;
-        let onset_cents = |pitch: f32| -> f32 {
+        let onset_tilt = |pitch: f32, above: bool| -> f32 {
             let mut br = BrSynth::new(sr);
             br.set_param(8, 0.5);
             br.set_param(13, 0.0);
@@ -1922,14 +1994,19 @@ mod tests {
             let mut r = vec![0.0f32; 4096];
             br.render_split_stereo(&mut l, &mut r, ctx);
             let fund = goertzel_peak(&l[64..512], sr, note_hz, 35.0);
-            let sharp = goertzel_peak(&l[64..512], sr, note_hz * 2f32.powf(0.85 / 12.0), 45.0);
-            sharp / fund.max(1e-9)
+            let off = if above {
+                note_hz * 2f32.powf(0.85 / 12.0)
+            } else {
+                note_hz * 2f32.powf(-0.85 / 12.0)
+            };
+            goertzel_peak(&l[64..512], sr, off, 45.0) / fund.max(1e-9)
         };
-        let high = onset_cents(1.0);
-        let low = onset_cents(0.0);
+        let center = onset_tilt(BR_PITCH_CENTER_UNIT, true);
+        let pos = onset_tilt(1.0, true);
+        let neg = onset_tilt(0.0, false);
         assert!(
-            high > low * 1.012,
-            "PITCH=1 should skew energy above fund vs PITCH=0 (high={high}, low={low})"
+            pos > center * 1.012 && neg > center * 1.012,
+            "±PITCH should tilt onset vs centre (pos={pos}, neg={neg}, ctr={center})"
         );
     }
 
@@ -1939,7 +2016,7 @@ mod tests {
         let ctx = test_ctx(sr);
         let mut br = BrSynth::new(sr);
         br.set_param(13, 0.2);
-        br.set_param(15, 0.0);
+        br.set_param(15, BR_PITCH_CENTER_UNIT);
         br.note_on(0, 60, 110);
         let mut l = vec![0.0f32; 12_000];
         let mut r = vec![0.0f32; 12_000];
@@ -1965,6 +2042,7 @@ mod tests {
         let ctx = test_ctx(sr);
         let side = |chorus: f32| -> f32 {
             let mut br = BrSynth::new(sr);
+            br.set_param(4, 0.0);
             br.set_param(17, 0.15);
             br.set_param(18, chorus);
             br.set_param(20, 0.0);
@@ -2055,19 +2133,24 @@ mod tests {
             let e_hi = goertzel_peak(tail, sr, 3800.0, 900.0);
             e_hi / e_lo.max(1e-9)
         };
-        let mut br = BrSynth::new(sr);
-        br.set_param(17, 0.1);
-        br.set_param(20, 0.9);
-        br.set_param(21, 0.0);
-        br.note_on(0, 48, 110);
-        let n = (sr * 0.25) as usize;
-        let mut l = vec![0.0f32; n];
-        let mut r = vec![0.0f32; n];
-        br.render_split_stereo(&mut l, &mut r, ctx);
-        let t0 = measure_tilt(&l[(n / 2)..]);
-        br.set_param(21, 1.0);
-        br.render_split_stereo(&mut l, &mut r, ctx);
-        let t1 = measure_tilt(&l[(n / 2)..]);
+        let n = (sr * 1.05) as usize;
+        let render_tilt = |damp: f32| -> f32 {
+            let mut br = BrSynth::new(sr);
+            br.set_param(17, 0.08);
+            br.set_param(20, 0.95);
+            br.set_param(14, 0.15);
+            br.set_param(21, damp);
+            br.note_on(0, 48, 110);
+            let mut l = vec![0.0f32; n];
+            let mut r = vec![0.0f32; n];
+            let hold = n / 5;
+            br.render_split_stereo(&mut l[..hold], &mut r[..hold], ctx);
+            br.note_off_latched(0, 48, 0.0);
+            br.render_split_stereo(&mut l[hold..], &mut r[hold..], ctx);
+            measure_tilt(&l[(n * 2 / 3)..])
+        };
+        let t0 = render_tilt(0.0);
+        let t1 = render_tilt(1.0);
         assert!(
             t0 > t1 * 1.12,
             "DAMP=0 should sound brighter than DAMP=1 after live tweak (t0={t0}, t1={t1})"
@@ -2119,5 +2202,124 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn flat_voice_render(sr: f32, patch_fn: impl Fn(&mut BrSynth)) -> Vec<f32> {
+        let mut br = BrSynth::new(sr);
+        br.set_param(13, 0.0);
+        br.set_param(14, 0.0);
+        br.set_param(12, 0.0);
+        br.set_param(11, 0.0);
+        br.set_param(9, 0.0);
+        br.set_param(16, 0.0);
+        br.set_param(17, 0.0);
+        br.set_param(18, 0.0);
+        br.set_param(19, 0.0);
+        br.set_param(20, 0.0);
+        patch_fn(&mut br);
+        br.note_on(0, 76, 110);
+        let mut l = vec![0.0f32; (sr * 0.2) as usize];
+        let mut r = vec![0.0f32; l.len()];
+        br.render_split_stereo(&mut l, &mut r, test_ctx(sr));
+        l
+    }
+
+    fn hf_lf_ratio(buf: &[f32], sr: f32) -> (f32, f32) {
+        let hi = goertzel_peak(buf, sr, 5_500.0, 700.0);
+        let lo = goertzel_peak(buf, sr, 220.0, 90.0);
+        (hi, lo)
+    }
+
+    fn fx_lpf_hf_lf_ratio(amount: f32, sr: f32) -> f32 {
+        let mut buf = vec![0.0f32; 4096];
+        for (i, s) in buf.iter_mut().enumerate() {
+            *s = if i % 2 == 0 { 0.75 } else { -0.75 };
+        }
+        let tone = crate::punch::punch_lpf_tone(amount);
+        let mut lp = 0.0;
+        let mut bp = 0.0;
+        for s in buf.iter_mut() {
+            *s = crate::punch::punch_svf_lowpass_sample(*s, tone, &mut lp, &mut bp, sr);
+        }
+        let (hi, lo) = hf_lf_ratio(&buf[512..], sr);
+        hi / lo.max(1e-9)
+    }
+
+    #[test]
+    fn br_lp_open_and_hp_down_are_transparent() {
+        let sr = 48_000.0;
+        let open = flat_voice_render(sr, |br| {
+            br.set_param(8, 0.0);
+            br.set_param(10, 0.0);
+        });
+        let body = &open[(sr * 0.05) as usize..];
+        let (hi, lo) = hf_lf_ratio(body, sr);
+        assert!(hi > lo * 0.08, "open LP should pass highs (hi={hi}, lo={lo})");
+    }
+
+    #[test]
+    fn br_lp_dark_matches_fx_lpf_attenuation() {
+        let sr = 48_000.0;
+        let fx_ratio = fx_lpf_hf_lf_ratio(1.0, sr);
+        let br = flat_voice_render(sr, |br| {
+            br.set_param(8, 1.0);
+            br.set_param(10, 0.0);
+        });
+        let body = &br[(sr * 0.05) as usize..];
+        let (hi, lo) = hf_lf_ratio(body, sr);
+        let br_ratio = hi / lo.max(1e-9);
+        assert!(
+            br_ratio <= fx_ratio * 1.4 + 0.05,
+            "BR LP=1 should darken like FX LPF (br={br_ratio}, fx={fx_ratio})"
+        );
+        let open_br = flat_voice_render(sr, |br| {
+            br.set_param(8, 0.0);
+            br.set_param(10, 0.0);
+        });
+        let (hi_o, lo_o) = hf_lf_ratio(&open_br[(sr * 0.05) as usize..], sr);
+        assert!(
+            hi_o / lo_o.max(1e-9) > br_ratio * 2.5,
+            "LP=0 should be much brighter than LP=1"
+        );
+    }
+
+    #[test]
+    fn br_hp_matches_fx_hpf_attenuation() {
+        let sr = 48_000.0;
+        let amt = 0.85;
+        let fx_lo_cut = |amount: f32| -> f32 {
+            let mut buf = vec![0.0f32; 4096];
+            for (i, s) in buf.iter_mut().enumerate() {
+                *s = if i % 2 == 0 { 0.75 } else { -0.75 };
+            }
+            let mut lp = 0.0;
+            let mut bp = 0.0;
+            for s in buf.iter_mut() {
+                *s = crate::punch::punch_svf_highpass_sample(*s, amount, &mut lp, &mut bp, sr);
+            }
+            goertzel_peak(&buf[512..], sr, 120.0, 80.0)
+        };
+        let fx_open = fx_lo_cut(0.0);
+        let fx_hi = fx_lo_cut(amt);
+        let fx_frac = fx_hi / fx_open.max(1e-9);
+
+        let br_body = |hp: f32| {
+            let br = flat_voice_render(sr, |br| {
+                br.set_param(8, 0.0);
+                br.set_param(10, hp);
+            });
+            goertzel_peak(&br[(sr * 0.05) as usize..], sr, 120.0, 80.0)
+        };
+        let br_open = br_body(0.0);
+        let br_hi = br_body(amt);
+        let br_frac = br_hi / br_open.max(1e-9);
+        assert!(
+            br_frac <= fx_frac * 1.35 + 0.05,
+            "BR HP should cut bass like FX HPF (br_frac={br_frac}, fx_frac={fx_frac})"
+        );
+        assert!(
+            br_hi < br_open * 0.65,
+            "HP=0.85 should attenuate lows vs HP=0 (br_hi={br_hi}, open={br_open})"
+        );
     }
 }

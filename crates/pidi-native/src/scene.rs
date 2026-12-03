@@ -2697,6 +2697,15 @@ fn fill_row_slider(
     };
     if let Some(mid) = bipolar_mid {
         let centre = inner.x + (inner.w as f32 * mid.clamp(0.0, 1.0)) as i32;
+        scene.fill_rect(
+            Rect {
+                x: centre - 1,
+                y: inner.y,
+                w: 2,
+                h: inner.h,
+            },
+            0x707080,
+        );
         let travel = ((value - mid).abs() * inner.w as f32) as i32;
         let fill = if value >= mid {
             Rect {
@@ -3268,12 +3277,43 @@ fn draw_br(scene: &mut Scene, model: &NativeModel) {
         }
         let row = layout.br_slider(index);
         let value = model.br_slider_value(index);
-        let color = match page {
+        let needs_unison = jambox_core::br_slider_needs_unison(page, index)
+            && !jambox_core::br_unison_gate_open(model.br_params[2]);
+        let label = if needs_unison {
+            match index {
+                0 => "DETUNE↑U",
+                3 => "SPRD↑U",
+                _ => label,
+            }
+        } else {
+            label
+        };
+        let mut color = match page {
             0 => 0x458588,
             1 => 0xd79921,
             _ => 0x9d0006,
         };
-        draw_row_slider(scene, row, label, value, color, None);
+        if needs_unison {
+            color = 0x4a5870;
+        }
+        let bipolar = if page == 1 && index == 7 {
+            Some(jambox_core::BR_PITCH_CENTER_UNIT)
+        } else {
+            None
+        };
+        if page == 1 && index == 7 {
+            draw_value_row_slider(
+                scene,
+                row,
+                label,
+                &jambox_core::br_pitch_display(value),
+                value,
+                color,
+                bipolar,
+            );
+        } else {
+            draw_row_slider(scene, row, label, value, color, bipolar);
+        }
     }
     draw_on_screen_keyboard(scene, &layout, model);
 }

@@ -40,7 +40,7 @@ pub fn pulse_polyblep(phase: f32, inc: f32, width: f32) -> f32 {
 pub fn br_saw_pulse_mix(phase: f32, inc: f32, pwm: f32) -> f32 {
     let saw = saw_polyblep(phase, inc);
     let pulse = pulse_polyblep(phase, inc, pwm);
-    saw * 0.62 + pulse * 0.38
+    saw * 0.52 + pulse * 0.48
 }
 
 /// One-pole slew when wavetable phase increment skips many samples (high notes).
