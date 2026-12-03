@@ -87,6 +87,8 @@ pub enum LaunchMode {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ClipVoice {
     pub locked: bool,
+    /// Melody events in this clip use the FM engine, not the wavetable path.
+    pub fm: bool,
     pub morph_a: u16,
     pub morph_b: u16,
     pub morph: f32,
@@ -95,6 +97,8 @@ pub struct ClipVoice {
     pub delay_mix: f32,
     pub reverb_mix: f32,
     pub flanger_mix: f32,
+    pub chorus_mix: f32,
+    pub phaser_mix: f32,
     /// DRIFT slider (0..1, center 0.5) captured with the take.
     /// `None` follows the live slider (older pads).
     pub release_drift: Option<f32>,
@@ -104,6 +108,7 @@ impl Default for ClipVoice {
     fn default() -> Self {
         Self {
             locked: false,
+            fm: false,
             morph_a: 0,
             morph_b: 1,
             morph: 0.5,
@@ -112,6 +117,8 @@ impl Default for ClipVoice {
             delay_mix: 0.0,
             reverb_mix: 0.0,
             flanger_mix: 0.0,
+            chorus_mix: 0.0,
+            phaser_mix: 0.0,
             release_drift: None,
         }
     }
@@ -131,6 +138,8 @@ impl ClipVoice {
         params.delay_mix = self.delay_mix.clamp(0.0, 1.0);
         params.reverb_mix = self.reverb_mix.clamp(0.0, 1.0);
         params.flanger_mix = self.flanger_mix.clamp(0.0, 1.0);
+        params.chorus_mix = self.chorus_mix.clamp(0.0, 1.0);
+        params.phaser_mix = self.phaser_mix.clamp(0.0, 1.0);
         params
     }
 }
@@ -317,6 +326,15 @@ pub struct SeqEvent {
     pub kind: ClipEventKind,
 }
 
+/// Loop boundary inside the current block (for the SEQ cue click).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SeqLoopCue {
+    pub slot: usize,
+    pub frame: u32,
+    /// True on downbeat of each loop pass; reserved for subdivided clicks.
+    pub accent: bool,
+}
+
 /// The phrase-pad grid.
 pub struct Sequencer {
     slots: Vec<ClipSlot>,
@@ -438,10 +456,12 @@ impl Sequencer {
         block_start: u64,
         frames: u32,
         out: &mut [SeqEvent],
-    ) -> usize {
+        mut loop_cues: Option<&mut [SeqLoopCue]>,
+    ) -> (usize, usize) {
         let block_end = block_start + frames as u64;
         let spt = transport.samples_per_tick();
         let mut n = 0;
+        let mut cue_len = 0usize;
 
         for index in 0..self.slots.len() {
             if n >= out.len() {
@@ -454,6 +474,19 @@ impl Sequencer {
                         origin: at,
                         next_index: 0,
                     };
+                    if let Some(cues) = loop_cues.as_deref_mut() {
+                        if cue_len < cues.len() {
+                            let frame = at
+                                .saturating_sub(block_start)
+                                .min(frames.saturating_sub(1) as u64) as u32;
+                            cues[cue_len] = SeqLoopCue {
+                                slot: index,
+                                frame,
+                                accent: true,
+                            };
+                            cue_len += 1;
+                        }
+                    }
                 } else {
                     continue;
                 }
@@ -495,6 +528,19 @@ impl Sequencer {
                 if next_index >= event_count {
                     if mode == LaunchMode::Loop && stop_at.is_none() {
                         origin += loop_len;
+                        if let Some(cues) = loop_cues.as_deref_mut() {
+                            if cue_len < cues.len() {
+                                let frame = origin
+                                    .saturating_sub(block_start)
+                                    .min(frames.saturating_sub(1) as u64) as u32;
+                                cues[cue_len] = SeqLoopCue {
+                                    slot: index,
+                                    frame,
+                                    accent: true,
+                                };
+                                cue_len += 1;
+                            }
+                        }
                         next_index = 0;
                         continue;
                     }
@@ -556,7 +602,7 @@ impl Sequencer {
         }
 
         out[..n].sort_by_key(|e| e.frame);
-        n
+        (n, cue_len)
     }
 }
 
@@ -600,7 +646,7 @@ mod tests {
         let mut pos = 0u64;
         while pos < total {
             let frames = block.min((total - pos) as u32);
-            let n = seq.collect(t, pos, frames, &mut out);
+            let (n, _) = seq.collect(t, pos, frames, &mut out, None);
             for ev in &out[..n] {
                 if matches!(ev.kind, ClipEventKind::NoteOn { .. }) {
                     hits.push(pos + ev.frame as u64);
@@ -742,7 +788,7 @@ mod tests {
         let mut first: [Option<u64>; 2] = [None, None];
         let mut pos = 0u64;
         while pos < bar * 2 {
-            let n = seq.collect(&t, pos, 128, &mut out);
+            let (n, _) = seq.collect(&t, pos, 128, &mut out, None);
             for ev in &out[..n] {
                 if matches!(ev.kind, ClipEventKind::NoteOn { .. }) && first[ev.slot].is_none() {
                     first[ev.slot] = Some(pos + ev.frame as u64);
@@ -790,13 +836,13 @@ mod tests {
                 note: 0,
             },
         }; 64];
-        seq.collect(&t, 0, 128, &mut out);
+        let _ = seq.collect(&t, 0, 128, &mut out, None);
         seq.stop(0, 200, Quantize::Off, &t);
 
         let mut offs = 0;
         let mut pos = 128u64;
         while pos < beat * 2 {
-            let n = seq.collect(&t, pos, 128, &mut out);
+            let (n, _) = seq.collect(&t, pos, 128, &mut out, None);
             offs += out[..n]
                 .iter()
                 .filter(|e| matches!(e.kind, ClipEventKind::NoteOff { .. }))
@@ -823,14 +869,14 @@ mod tests {
             },
         }; 64];
         // Consume the downbeat, then double the tempo.
-        seq.collect(&t, 0, 128, &mut out);
+        let _ = seq.collect(&t, 0, 128, &mut out, None);
         t.set_bpm(240.0);
         let fast_beat = t.samples_per_beat() as u64; // 12_000
 
         let mut hits = Vec::new();
         let mut pos = 128u64;
         while pos < fast_beat * 4 {
-            let n = seq.collect(&t, pos, 128, &mut out);
+            let (n, _) = seq.collect(&t, pos, 128, &mut out, None);
             for ev in &out[..n] {
                 if matches!(ev.kind, ClipEventKind::NoteOn { .. }) {
                     hits.push(pos + ev.frame as u64);

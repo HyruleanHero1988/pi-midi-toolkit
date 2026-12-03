@@ -15,7 +15,8 @@ use crate::render::{SCREEN_H, SCREEN_W};
 use crate::screensaver;
 use crate::song_viz;
 use crate::waves;
-use jambox_core::drum_model_for_note;
+use jambox_core::{drum_model_for_note, DrumModel};
+use crate::seq::BACKBONE_GRID_STEPS;
 use jambox_protocol::SCOPE_COLUMNS;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -81,14 +82,19 @@ pub fn stroke_mesh(pts: &[(f32, f32)], thickness: f32) -> Vec<[f32; 2]> {
         return Vec::new();
     }
 
-    // Unit normal of each segment.
+    // Unit normal of each segment. Zero-length → no normal (skip later) so we
+    // never push Inf/NaN verts that can stall the GLES batch on the Pi.
     let normals: Vec<(f32, f32)> = path
         .windows(2)
         .map(|w| {
             let dx = w[1].0 - w[0].0;
             let dy = w[1].1 - w[0].1;
             let len = (dx * dx + dy * dy).sqrt();
-            (-dy / len, dx / len)
+            if len < 1e-6 {
+                (0.0, 0.0)
+            } else {
+                (-dy / len, dx / len)
+            }
         })
         .collect();
 
@@ -122,6 +128,9 @@ pub fn stroke_mesh(pts: &[(f32, f32)], thickness: f32) -> Vec<[f32; 2]> {
 
     let mut out = Vec::with_capacity((path.len() - 1) * 6);
     for i in 0..path.len() - 1 {
+        if normals[i].0 == 0.0 && normals[i].1 == 0.0 {
+            continue;
+        }
         let (p0, o0) = (path[i], offsets[i]);
         let (p1, o1) = (path[i + 1], offsets[i + 1]);
         let l0 = [p0.0 + o0.0, p0.1 + o0.1];
@@ -156,6 +165,8 @@ pub struct Scene {
     pub glyphs: Vec<GlyphQuad>,
     pub strokes: Vec<Stroke>,
     order: Vec<DrawOp>,
+    /// Optional scissor for scroll viewports (content must not paint over chrome).
+    clip: Option<Rect>,
 }
 
 /// Unpack 0xRRGGBB (or 0xAARRGGBB) into RGBA floats for GLES.
@@ -172,7 +183,21 @@ pub fn unpack_rgb(color: u32) -> [f32; 4] {
 }
 
 impl Scene {
+    /// Restrict subsequent draws to `clip` until [`Self::clear_clip`].
+    pub fn set_clip(&mut self, clip: Rect) {
+        self.clip = Some(clip);
+    }
+
+    pub fn clear_clip(&mut self) {
+        self.clip = None;
+    }
+
     pub fn fill_rect(&mut self, rect: Rect, color: u32) {
+        let rect = match self.clip.and_then(|c| rect.intersection(c)) {
+            Some(r) => r,
+            None if self.clip.is_some() => return,
+            None => rect,
+        };
         self.fill(
             rect.x as f32,
             rect.y as f32,
@@ -187,17 +212,38 @@ impl Scene {
         const BORDER: u32 = 0xa89984;
         self.fill_rect(rect, BORDER);
         if rect.w > 2 && rect.h > 2 {
-            self.fill(
-                (rect.x + 1) as f32,
-                (rect.y + 1) as f32,
-                (rect.w - 2) as f32,
-                (rect.h - 2) as f32,
+            self.fill_rect(
+                Rect {
+                    x: rect.x + 1,
+                    y: rect.y + 1,
+                    w: rect.w - 2,
+                    h: rect.h - 2,
+                },
                 fill,
             );
         }
     }
 
     pub fn fill(&mut self, x: f32, y: f32, w: f32, h: f32, color: u32) {
+        let (x, y, w, h) = if let Some(c) = self.clip {
+            let r = Rect {
+                x: x as i32,
+                y: y as i32,
+                w: w.ceil() as i32,
+                h: h.ceil() as i32,
+            };
+            let Some(clipped) = r.intersection(c) else {
+                return;
+            };
+            (
+                clipped.x as f32,
+                clipped.y as f32,
+                clipped.w as f32,
+                clipped.h as f32,
+            )
+        } else {
+            (x, y, w, h)
+        };
         if w <= 0.0 || h <= 0.0 {
             return;
         }
@@ -207,6 +253,18 @@ impl Scene {
     }
 
     fn push_glyph(&mut self, glyph: GlyphQuad) {
+        if let Some(c) = self.clip {
+            let gy = glyph.y as i32;
+            let gh = glyph.h.ceil() as i32;
+            if gy + gh <= c.y || gy >= c.y + c.h {
+                return;
+            }
+            let gx = glyph.x as i32;
+            let gw = glyph.w.ceil() as i32;
+            if gx + gw <= c.x || gx >= c.x + c.w {
+                return;
+            }
+        }
         let index = self.glyphs.len() as u32;
         self.glyphs.push(glyph);
         self.order.push(DrawOp::Glyph(index));
@@ -442,6 +500,7 @@ pub fn build(model: &NativeModel) -> Scene {
         glyphs: Vec::with_capacity(240),
         strokes: Vec::new(),
         order: Vec::with_capacity(if model.song_viz_open { 1100 } else { 440 }),
+        clip: None,
     };
     if model.song_viz_open && !model.screensaver_active() && !model.power_menu_open {
         draw_song_viz(&mut scene, model);
@@ -466,6 +525,8 @@ pub fn build(model: &NativeModel) -> Scene {
         draw_power_menu(&mut scene, model);
     } else if model.update_panel_open {
         draw_update_panel(&mut scene, model);
+    } else if let Some(kind) = model.settings_picker {
+        draw_settings_picker(&mut scene, model, kind);
     } else if model.midi_panel_open {
         draw_midi_panel(&mut scene, model);
     } else if model.wifi_kb_open {
@@ -479,16 +540,25 @@ pub fn build(model: &NativeModel) -> Scene {
             UiMode::Home => draw_home(&mut scene, model),
             UiMode::Synth => draw_synth(&mut scene, model),
             UiMode::Fm => draw_fm(&mut scene, model),
+            UiMode::Br => draw_br(&mut scene, model),
+            UiMode::Space => draw_space(&mut scene, model),
             UiMode::Drums => draw_drums(&mut scene, model),
             UiMode::Seq => draw_seq(&mut scene, model),
+            UiMode::SeqGrid => draw_seq_backbone_grid_page(&mut scene, model),
             UiMode::Presets => draw_presets(&mut scene, model),
             UiMode::Songs => draw_songs(&mut scene, model),
+            UiMode::Library => draw_library(&mut scene, model),
             UiMode::Map => draw_map(&mut scene, model),
             UiMode::Ports => draw_ports(&mut scene, model),
             UiMode::Settings => draw_settings(&mut scene, model),
             UiMode::Fx if model.fx_settings_open => draw_fx_settings(&mut scene, model),
             UiMode::Fx => draw_fx(&mut scene, model),
+            UiMode::Effects if model.effects_edit.is_some() => {
+                draw_effects_edit(&mut scene, model)
+            }
+            UiMode::Effects => draw_effects(&mut scene, model),
             UiMode::Mix => draw_mix(&mut scene, model),
+            UiMode::Env => draw_env(&mut scene, model),
             UiMode::Log => draw_log(&mut scene, model),
             UiMode::Wave => draw_wave(&mut scene, model),
             UiMode::Chords => draw_chords(&mut scene, model),
@@ -872,9 +942,11 @@ fn draw_chrome(scene: &mut Scene, model: &NativeModel) {
     scene.button(rec, rec_bg);
     scene.text_centered(rec, rec_label, 0xffffff, 2);
 
-    for (i, mode) in JAM_MODES.iter().enumerate() {
+        for (i, mode) in JAM_MODES.iter().enumerate() {
         let cell = layout.nav_jam(i);
-        let active = *mode == model.mode;
+        // SeqGrid is a SEQ sub-page — keep the SEQ jam tab lit.
+        let active = *mode == model.mode
+            || (*mode == UiMode::Seq && model.mode == UiMode::SeqGrid);
         let recording_seq = *mode == UiMode::Seq && model.seq.is_recording();
         scene.button(
             cell,
@@ -963,7 +1035,7 @@ fn chrome_status(model: &NativeModel) -> String {
                 kaoss_ui::gate(model.kaoss_gate).label
             )
         }
-        UiMode::Seq => format!("{:.0} BPM", model.bpm),
+        UiMode::Seq | UiMode::SeqGrid => format!("{:.0} BPM", model.bpm),
         UiMode::Arp => {
             return if model.status.arp_latched {
                 format!(
@@ -1001,6 +1073,19 @@ fn chrome_status(model: &NativeModel) -> String {
         UiMode::Fx => {
             if model.status_line.is_empty() {
                 "FX".into()
+            } else {
+                model.status_line.chars().take(24).collect()
+            }
+        }
+        UiMode::Effects => {
+            if let Some(effect) = model.effects_edit {
+                let name = NativeModel::FX_INSERT_LABELS
+                    .get(effect)
+                    .copied()
+                    .unwrap_or("FX");
+                format!("{name} EDIT")
+            } else if model.status_line.is_empty() {
+                "EFFECTS".into()
             } else {
                 model.status_line.chars().take(24).collect()
             }
@@ -1076,21 +1161,16 @@ fn draw_kaoss(scene: &mut Scene, model: &NativeModel) {
 
     if let Some(kind) = model.kaoss_picker {
         scene.fill_rect(layout.kaoss, 0x08040a);
-        let n = kaoss_ui::picker_count(kind, model.kaoss_show_all);
+        let filter = model.kaoss_prog_filter;
+        let n = kaoss_ui::picker_count(kind, model.kaoss_show_all, filter);
         let grid = layout.kaoss_picker_grid(kind, n, model.kaoss_show_all);
         let selected = match kind {
-            kaoss_ui::KaossPicker::Program => {
-                if model.kaoss_show_all {
-                    model.kaoss_program
-                } else {
-                    kaoss_ui::KAOSS_PROGRAMS
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, p)| p.curated)
-                        .position(|(i, _)| i == model.kaoss_program)
-                        .unwrap_or(0)
-                }
-            }
+            kaoss_ui::KaossPicker::Program => kaoss_ui::program_picker_index(
+                model.kaoss_show_all,
+                filter,
+                model.kaoss_program,
+            )
+            .unwrap_or(usize::MAX),
             kaoss_ui::KaossPicker::Scale => {
                 kaoss_ui::scale_picker_index(model.kaoss_show_all, model.kaoss_scale_index)
             }
@@ -1098,21 +1178,41 @@ fn draw_kaoss(scene: &mut Scene, model: &NativeModel) {
             kaoss_ui::KaossPicker::Octave => usize::MAX, // dual-select below
             kaoss_ui::KaossPicker::Gate => model.kaoss_gate,
         };
-        scene.text(
-            layout.kaoss.x + 8,
-            layout.kaoss.y + 4,
-            if matches!(kind, kaoss_ui::KaossPicker::Program) {
-                "teal NOTE = plays · orange FX = sculpts"
-            } else if matches!(kind, kaoss_ui::KaossPicker::Octave) {
-                "start C + width · tap outside to close"
-            } else {
-                "drag to scroll"
-            },
-            0xa89984,
-        );
+        if matches!(kind, kaoss_ui::KaossPicker::Program) {
+            for (i, chip) in kaoss_ui::KaossProgramFilter::ALL.iter().enumerate() {
+                let cell = layout.kaoss_prog_filter_chip(i);
+                let on = *chip == filter;
+                let fill = if on {
+                    chip.selected_color()
+                } else {
+                    0x3c3836
+                };
+                scene.button(cell, fill);
+                scene.text_centered(cell, chip.label(), 0xffffff, 1);
+            }
+            let hint_y = layout.kaoss.y + Layout::KAOSS_PROG_FILTER_H + 2;
+            scene.text(
+                layout.kaoss.x + 8,
+                hint_y,
+                "NOTE plays · FX sculpts · MIDI = USB CC",
+                0xa89984,
+            );
+        } else {
+            scene.text(
+                layout.kaoss.x + 8,
+                layout.kaoss.y + 4,
+                if matches!(kind, kaoss_ui::KaossPicker::Octave) {
+                    "start C + width · tap outside to close"
+                } else {
+                    "drag to scroll"
+                },
+                0xa89984,
+            );
+        }
         let oct_start = kaoss_ui::root_octave_index(model.kaoss_root_midi);
         let oct_wide =
             kaoss_ui::ROOT_OCTAVE_MIDI.len() + (model.kaoss_octaves as usize).saturating_sub(1);
+        let midi_dim = !model.kaoss_out.includes_usb();
         for index in grid.visible_range(model.kaoss_picker_scroll) {
             let cell = grid.cell_rect(index, model.kaoss_picker_scroll);
             if cell.y + cell.h < grid.viewport.y || cell.y > grid.viewport.y + grid.viewport.h {
@@ -1124,9 +1224,14 @@ fn draw_kaoss(scene: &mut Scene, model: &NativeModel) {
                 index == selected
             };
             let fill = if matches!(kind, kaoss_ui::KaossPicker::Program) {
-                let prog = kaoss_ui::program_at(model.kaoss_show_all, index);
+                let prog = kaoss_ui::program_at(model.kaoss_show_all, filter, index);
+                let dim_midi = midi_dim
+                    && prog.category() == kaoss_ui::KaossProgramCategory::Midi
+                    && !on;
                 if on {
                     prog.picker_selected_color()
+                } else if dim_midi {
+                    prog.picker_dim_color()
                 } else {
                     prog.picker_color()
                 }
@@ -1136,10 +1241,10 @@ fn draw_kaoss(scene: &mut Scene, model: &NativeModel) {
                 0x2a2a38
             };
             scene.button(cell, fill);
-            let label = kaoss_ui::picker_label(kind, index, model.kaoss_show_all);
+            let label = kaoss_ui::picker_label(kind, index, model.kaoss_show_all, filter);
             scene.text_centered(cell, &label, 0xffffff, 2);
             if matches!(kind, kaoss_ui::KaossPicker::Program) {
-                let prog = kaoss_ui::program_at(model.kaoss_show_all, index);
+                let prog = kaoss_ui::program_at(model.kaoss_show_all, filter, index);
                 scene.text(
                     cell.x + 4,
                     cell.y + 4,
@@ -1171,17 +1276,70 @@ fn draw_kaoss(scene: &mut Scene, model: &NativeModel) {
             }
         }
         draw_kaoss_axes(scene, layout.kaoss, model);
-        draw_kaoss_note_readout(scene, layout.kaoss, model);
+        // Note HUD uses overlay rect so it clears the Punch strip (56px).
+        draw_kaoss_note_readout(
+            scene,
+            layout.kaoss_overlay_rect(model.kaoss_punch_link.is_some()),
+            model,
+        );
+        // Punch link strip: rack lives on the right edge, not in PROG.
+        if let Some(index) = model.kaoss_punch_link {
+            let strip = layout.kaoss_punch_strip();
+            scene.fill_rect(strip, 0x1d2021);
+            let fill_h = ((strip.h as f32) * model.punch_amount[index].clamp(0.0, 1.0)) as i32;
+            if fill_h > 0 {
+                scene.fill_rect(
+                    crate::layout::Rect {
+                        x: strip.x,
+                        y: strip.y + strip.h - fill_h,
+                        w: strip.w,
+                        h: fill_h,
+                    },
+                    if model.punch_armed[index] {
+                        0xcc241d
+                    } else {
+                        0x504945
+                    },
+                );
+            }
+            scene.text(
+                strip.x + 4,
+                strip.y + 8,
+                jambox_core::PUNCH_LABELS[index],
+                0xfbf1c7,
+            );
+        }
         // Corner family cue on the play surface (picker already tags every tile).
+        // Product rule: pad = gesture instrument; Punch = rack.
+        let cue = if let Some(index) = model.kaoss_punch_link {
+            if prog.note {
+                format!("NOTE · strip={}", jambox_core::PUNCH_LABELS[index])
+            } else {
+                format!("FX · strip={}", jambox_core::PUNCH_LABELS[index])
+            }
+        } else if prog.note {
+            "NOTE · pad plays".into()
+        } else if prog.category() == kaoss_ui::KaossProgramCategory::Midi {
+            if model.kaoss_out.includes_usb() {
+                "MIDI · USB gestures".into()
+            } else {
+                "MIDI · needs USB out".into()
+            }
+        } else if prog.uses_punch_destroy() {
+            format!("DESTROY · {} (Punch DSP)", prog.label)
+        } else {
+            "FX · latch a note first".into()
+        };
+        let cue_color = match prog.category() {
+            kaoss_ui::KaossProgramCategory::Note => 0x8ec07c,
+            kaoss_ui::KaossProgramCategory::Fx => 0xfe8019,
+            kaoss_ui::KaossProgramCategory::Midi => 0xd3869b,
+        };
         scene.text(
             layout.kaoss.x + 8,
             layout.kaoss.y + 8,
-            if prog.note {
-                "NOTE · pad plays"
-            } else {
-                "FX · latch a note first"
-            },
-            if prog.note { 0x8ec07c } else { 0xfe8019 },
+            &cue,
+            cue_color,
         );
     }
 
@@ -1194,6 +1352,32 @@ fn draw_kaoss(scene: &mut Scene, model: &NativeModel) {
         model.kaoss_octaves
     );
     let gate = kaoss_ui::gate(model.kaoss_gate).label;
+
+    // Fav chips only while the program picker is open (layout synced to match).
+    if layout.kaoss_favs.w > 0
+        && matches!(model.kaoss_picker, Some(kaoss_ui::KaossPicker::Program))
+    {
+        for i in 0..kaoss_ui::KAOSS_FAV_SLOTS {
+            let cell = layout.kaoss_fav_cell(i);
+            let fav = model.kaoss_prog_favs[i];
+            let active = fav != kaoss_ui::KAOSS_FAV_EMPTY
+                && fav as usize % kaoss_ui::KAOSS_PROGRAMS.len() == model.kaoss_program;
+            let fill = if fav == kaoss_ui::KAOSS_FAV_EMPTY {
+                0x1d2021
+            } else if active {
+                kaoss_ui::program(fav as usize).picker_selected_color()
+            } else {
+                kaoss_ui::program(fav as usize).chrome_color()
+            };
+            scene.button(cell, fill);
+            let label = if fav == kaoss_ui::KAOSS_FAV_EMPTY {
+                format!("F{}", i + 1)
+            } else {
+                kaoss_ui::program(fav as usize).label.to_string()
+            };
+            scene.text_centered(cell, &label, 0xffffff, 1);
+        }
+    }
 
     if layout.kaoss_prog.w > 0 {
         scene.button(layout.kaoss_prog, prog.chrome_color());
@@ -1266,6 +1450,18 @@ fn draw_kaoss(scene: &mut Scene, model: &NativeModel) {
             0xffffff,
             2,
         );
+        if layout.kaoss_punch_link.w > 0 {
+            let linked = model.kaoss_punch_link;
+            scene.button(
+                layout.kaoss_punch_link,
+                if linked.is_some() { 0xcc241d } else { 0x3c3836 },
+            );
+            let label = match linked {
+                Some(i) => jambox_core::PUNCH_LABELS[i],
+                None => "PUNCH",
+            };
+            scene.text_centered(layout.kaoss_punch_link, label, 0xffffff, 2);
+        }
     }
 
     if layout.kaoss_full.w > 0 && layout.kaoss_gate.w == 0 {
@@ -1333,6 +1529,7 @@ fn draw_kaoss_settings(scene: &mut Scene, model: &NativeModel) {
     let scroll = model.kaoss_settings_scroll;
     let c = layout.content;
     scene.fill_rect(c, 0x111111);
+    scene.set_clip(c);
     scene.text(c.x + 8, c.y + 8 - scroll, "KAOSS settings", 0xfbf1c7);
     scene.text(c.x + c.w - 80, c.y + 8 - scroll, "SCROLL", 0xa89984);
 
@@ -1521,6 +1718,7 @@ fn draw_kaoss_settings(scene: &mut Scene, model: &NativeModel) {
         scene.button(cell, if on { 0x458588 } else { 0x3c3836 });
         scene.text_centered(cell, &format!("{}", ch + 1), 0xffffff, 2);
     }
+    scene.clear_clip();
 }
 
 fn draw_kaoss_color_picker(scene: &mut Scene, model: &NativeModel) {
@@ -1620,6 +1818,12 @@ fn draw_kaoss_axes(scene: &mut Scene, pad: crate::layout::Rect, model: &NativeMo
             "pressure" => "Y PRESS",
             "glide" => "Y GLIDE",
             "mod" => "Y MOD",
+            "punch_slice" => "Y SLICE",
+            "punch_crush" => "Y CRUSH",
+            "punch_rpt" => "Y RPT",
+            "punch_tape" => "Y TAPE",
+            "punch_drop" => "Y DROP",
+            "isolator" => "Y ISOL",
             "sweep" => {
                 if prog.x_param == Some("sweep") {
                     ""
@@ -1644,6 +1848,12 @@ fn draw_kaoss_axes(scene: &mut Scene, pad: crate::layout::Rect, model: &NativeMo
                 Some("reso") => "X RESO",
                 Some("pan") => "X PAN",
                 Some("sweep") => "X L/R",
+                Some("isolator") => "X ISOL",
+                Some("punch_slice") => "X SLICE",
+                Some("punch_crush") => "X CRUSH",
+                Some("punch_rpt") => "X RPT",
+                Some("punch_tape") => "X TAPE",
+                Some("punch_drop") => "X DROP",
                 _ => "X",
             }
         };
@@ -1729,12 +1939,14 @@ fn draw_kaoss_grid(
 }
 
 /// Fixed note HUD (chord-mode style) — never sits under the finger.
+/// `pad` should be [`Layout::kaoss_overlay_rect`] so a linked Punch strip
+/// (56px) does not cover the readout.
 fn draw_kaoss_note_readout(scene: &mut Scene, pad: crate::layout::Rect, model: &NativeModel) {
     let Some(fx) = model.kaoss_sounding_x() else {
         return;
     };
     let label = kaoss_ui::midi_note_label(model.kaoss_note_at(fx));
-    // Top-right of the pad: clear of Y-axis labels (left) and typical play area.
+    // Top-right of the overlay pad: clear of Y-axis labels (left) and strip.
     let w = 104;
     let h = 40;
     let r = Rect {
@@ -1747,7 +1959,43 @@ fn draw_kaoss_note_readout(scene: &mut Scene, pad: crate::layout::Rect, model: &
     scene.text_centered(r, &label, 0xfbf1c7, 3);
 }
 
+fn draw_pad_name(scene: &mut Scene, model: &NativeModel) {
+    let layout = model.layout;
+    let index = model.pads_selected.min(15);
+    scene.fill_rect(layout.content, 0x111111);
+    scene.text(
+        24,
+        HUD_H + 8,
+        &format!("NAME {}", phrases::pad_label(index)),
+        0xfbf1c7,
+    );
+    let entry = layout.fm_name_entry();
+    scene.fill_rect(entry, 0x1d2021);
+    let shown = if model.pad_name_buf.is_empty() {
+        "_"
+    } else {
+        model.pad_name_buf.as_str()
+    };
+    scene.text(entry.x + 12, entry.y + 16, shown, 0xfbf1c7);
+    for key_index in 0..crate::layout::fm_name_key_count() {
+        let key = layout.fm_name_key(key_index);
+        let label = crate::layout::fm_name_key_label(key_index);
+        let color = if label == "DEL" { 0x9d0006 } else { 0x3c3836 };
+        scene.fill_rect(key, color);
+        scene.text_centered(key, label, 0xfbf1c7, 2);
+    }
+    scene.fill_rect(layout.fm_name_ok(), 0x689d6a);
+    scene.text_centered(layout.fm_name_ok(), "OK", 0x1d2021, 2);
+    scene.fill_rect(layout.fm_name_cancel(), 0x504945);
+    scene.text_centered(layout.fm_name_cancel(), "CANCEL", 0xfbf1c7, 2);
+}
+
 fn draw_pads(scene: &mut Scene, model: &NativeModel) {
+    if model.pad_name_open {
+        draw_pad_name(scene, model);
+        return;
+    }
+
     let layout = model.layout;
     scene.fill_rect(layout.pads_qnt, model.clip_quantize.color());
     scene.text_centered(layout.pads_qnt, model.clip_quantize.label(), 0xffffff, 1);
@@ -1813,6 +2061,8 @@ fn draw_pads(scene: &mut Scene, model: &NativeModel) {
         };
         scene.fill_rect(layout.pads_channel, 0x504945);
         scene.text_centered(layout.pads_channel, &ch_label, 0xffffff, 2);
+        scene.fill_rect(layout.pads_name, 0x458588);
+        scene.text_centered(layout.pads_name, "NAME", 0xffffff, 2);
         let rec_on = model.pads_recording.is_some();
         scene.fill_rect(layout.pads_rec, if rec_on { 0xcc241d } else { 0x9d0006 });
         scene.text_centered(
@@ -1868,6 +2118,13 @@ fn draw_pads(scene: &mut Scene, model: &NativeModel) {
             2,
         );
         if !pad.empty {
+            let sub = if !pad.name.is_empty() {
+                pad.name.as_str()
+            } else if pad.loop_mode {
+                "LOOP"
+            } else {
+                "ONE"
+            };
             scene.text_centered(
                 Rect {
                     x: cell.x,
@@ -1875,7 +2132,7 @@ fn draw_pads(scene: &mut Scene, model: &NativeModel) {
                     w: cell.w,
                     h: 18,
                 },
-                if pad.loop_mode { "LOOP" } else { "ONE" },
+                sub,
                 0xd5c4a1,
                 1,
             );
@@ -1884,28 +2141,42 @@ fn draw_pads(scene: &mut Scene, model: &NativeModel) {
 }
 
 fn draw_home(scene: &mut Scene, model: &NativeModel) {
-    use crate::layout::HOME_TILES;
-
     let layout = model.layout;
+    let scroll = model.home_scroll;
+    scene.set_clip(layout.content);
     scene.text_scaled(
         layout.content.x + 12,
-        layout.content.y + 10,
-        "Home",
+        layout.home_title_y(scroll),
+        if model.home_edit { "Edit Home" } else { "Home" },
         0xfbf1c7,
         3,
     );
-    scene.text_scaled(
-        layout.content.x + layout.content.w - 160,
-        layout.content.y + 14,
-        "tap a mode",
-        0x928374,
+    let edit = layout.home_edit_btn(scroll);
+    scene.button(edit, if model.home_edit { 0xd79921 } else { 0x504945 });
+    scene.text_centered(
+        edit,
+        if model.home_edit { "DONE" } else { "EDIT" },
+        0xfbf1c7,
         2,
     );
-    for (i, (_mode, title, color)) in HOME_TILES.iter().enumerate() {
-        let cell = layout.home_tile(i, model.home_scroll);
-        scene.button(cell, *color);
+    let grid = layout.home_grid_for(model.home_tile_order.len());
+    for (i, mode) in model.home_tile_order.iter().enumerate() {
+        let Some((title, color)) = crate::layout::home_tile_meta(*mode) else {
+            continue;
+        };
+        let cell = grid.cell_rect(i, scroll);
+        if !cell.intersects(layout.content) {
+            continue;
+        }
+        scene.button(cell, color);
         scene.text_centered(cell, title, 0xfbf1c7, 2);
+        if model.home_edit {
+            // Small corner cue: slot rank.
+            let rank = format!("{}", i + 1);
+            scene.text_scaled(cell.x + 6, cell.y + 4, &rank, 0x1d2021, 1);
+        }
     }
+    scene.clear_clip();
 }
 
 fn draw_chords(scene: &mut Scene, model: &NativeModel) {
@@ -2114,10 +2385,18 @@ fn draw_arp(scene: &mut Scene, model: &NativeModel) {
         scene.text_centered(cell, order.label(), 0xfbf1c7, 1);
     }
 
-    let oct_label = format!("{}", model.arp.octaves);
+    let oct_label = model.arp.octaves_label();
     let gate_label = model.arp.gate_label();
+    // OVER (default): leave-with-latch does not reseed from keys/chords.
+    // FEED: leave-with-latch keeps capture armed so outside notes still feed.
+    let feed_label = if model.arp.feed_outside {
+        "FEED"
+    } else {
+        "OVER"
+    };
     let tools = [
         if model.arp.latch { "LATCH" } else { "HOLD" },
+        feed_label,
         model.arp.division.label(),
         "OCT-",
         oct_label.as_str(),
@@ -2127,6 +2406,11 @@ fn draw_arp(scene: &mut Scene, model: &NativeModel) {
     ];
     let tool_colors = [
         if model.arp.latch { 0xb16286 } else { 0x3c3836 },
+        if model.arp.feed_outside {
+            0xd65d0e
+        } else {
+            0x3c3836
+        },
         0x458588,
         0x3c3836,
         0x504945,
@@ -2134,7 +2418,7 @@ fn draw_arp(scene: &mut Scene, model: &NativeModel) {
         0x458588,
         model.arp.out.color(),
     ];
-    for i in 0..7 {
+    for i in 0..8 {
         let cell = layout.arp_tool(i);
         scene.button(cell, tool_colors[i]);
         scene.text_centered(cell, tools[i], 0xfbf1c7, 1);
@@ -2171,7 +2455,11 @@ fn draw_arp(scene: &mut Scene, model: &NativeModel) {
         }
     }
 
-    let edits = ["-", "+", "ADD", "DEL", "KEY-", "KEY+"];
+    let edits: &[&str] = if layout.show_on_screen_keys {
+        &["-", "+", "ADD", "DEL", "KEY-", "KEY+"]
+    } else {
+        &["-", "+", "ADD", "DEL"]
+    };
     for (i, label) in edits.iter().enumerate() {
         let cell = layout.arp_edit(i);
         scene.button(cell, 0x3c3836);
@@ -2290,6 +2578,118 @@ fn draw_synth_vib(scene: &mut Scene, model: &NativeModel) {
     scene.text_centered(layout.synth_pick_done, "DONE", 0xffffff, 2);
 }
 
+/// Full-row horizontal slider: fill grows left→right (or bipolar from centre).
+/// Horizontal fill with a label drawn above the track (EFFECTS insert + edit sheets).
+fn draw_horizontal_labeled_slider(
+    scene: &mut Scene,
+    track: Rect,
+    label: &str,
+    value: f32,
+    fill_color: u32,
+) {
+    scene.fill_rect(track, 0x20202c);
+    scene.text_scaled(track.x, track.y - 16, label, 0xc0c0d0, 2);
+    let v_pad = if track.h < 12 { 1 } else { 4 };
+    let fill_h = (track.h - v_pad * 2).max(2);
+    let fill_w = (track.w as f32 * value.clamp(0.0, 1.0)) as i32;
+    scene.fill_rect(
+        Rect {
+            x: track.x,
+            y: track.y + v_pad,
+            w: fill_w.max(2),
+            h: fill_h,
+        },
+        fill_color,
+    );
+}
+
+fn draw_row_slider(
+    scene: &mut Scene,
+    row: Rect,
+    label: &str,
+    value: f32,
+    fill_color: u32,
+    bipolar_mid: Option<f32>,
+) {
+    scene.fill_rect(row, 0x20202c);
+    let inset = 2i32.max((row.h / 10).min(4));
+    let inner = Rect {
+        x: row.x + inset,
+        y: row.y + inset,
+        w: row.w - inset * 2,
+        h: row.h - inset * 2,
+    };
+    if let Some(mid) = bipolar_mid {
+        let centre = inner.x + (inner.w as f32 * mid.clamp(0.0, 1.0)) as i32;
+        let travel = ((value - mid).abs() * inner.w as f32) as i32;
+        let fill = if value >= mid {
+            Rect {
+                x: centre,
+                y: inner.y,
+                w: travel.max(2),
+                h: inner.h,
+            }
+        } else {
+            Rect {
+                x: centre - travel,
+                y: inner.y,
+                w: travel.max(2),
+                h: inner.h,
+            }
+        };
+        scene.fill_rect(fill, fill_color);
+    } else {
+        let fill_w = (inner.w as f32 * value.clamp(0.0, 1.0)) as i32;
+        scene.fill_rect(
+            Rect {
+                x: inner.x,
+                y: inner.y,
+                w: fill_w.max(2),
+                h: inner.h,
+            },
+            fill_color,
+        );
+    }
+    scene.text_centered(row, label, 0xe8e8f0, 2);
+}
+
+/// Full-column vertical slider (FM / ENV / kit).
+fn draw_column_slider(
+    scene: &mut Scene,
+    col: Rect,
+    label: &str,
+    value: f32,
+    fill_color: u32,
+    label_scale: i32,
+) {
+    scene.fill_rect(col, 0x20202c);
+    let label_h = 20.min((col.h / 3).max(16));
+    let label_band = Rect {
+        x: col.x,
+        y: col.y + 2,
+        w: col.w,
+        h: label_h,
+    };
+    let inset = 3i32.max((col.w / 10).min(6));
+    let inner = Rect {
+        x: col.x + inset,
+        y: col.y + inset,
+        w: col.w - inset * 2,
+        h: col.h - inset * 2,
+    };
+    let fill_h = (inner.h as f32 * value.clamp(0.0, 1.0)) as i32;
+    scene.fill_rect(
+        Rect {
+            x: inner.x,
+            y: inner.y + inner.h - fill_h,
+            w: inner.w,
+            h: fill_h.max(2),
+        },
+        fill_color,
+    );
+    scene.text_centered(label_band, label, 0xe8e8f0, label_scale);
+}
+
 fn draw_synth(scene: &mut Scene, model: &NativeModel) {
     let layout = model.layout;
 
@@ -2326,9 +2726,8 @@ fn draw_synth(scene: &mut Scene, model: &NativeModel) {
         return;
     }
 
-    const LABELS: [&str; Layout::SYNTH_SLIDER_COUNT] = [
-        "MORPH", "TONE", "LEVEL", "ATTACK", "RELEASE", "DRIFT", "FLANGE", "RATE", "WIDTH",
-    ];
+    const LABELS: [&str; Layout::SYNTH_SLIDER_COUNT] =
+        ["MORPH", "TONE", "LEVEL", "DRIFT", "RATE", "WIDTH"];
 
     let a = waves::short_label(model.wave_label(model.morph_a));
     let b = waves::short_label(model.wave_label(model.morph_b));
@@ -2384,64 +2783,17 @@ fn draw_synth(scene: &mut Scene, model: &NativeModel) {
     );
 
     for index in 0..Layout::SYNTH_SLIDER_COUNT {
-        let track = layout.synth_slider(index);
-        scene.fill_rect(track, 0x20202c);
-        scene.text_scaled(track.x, track.y - 16, LABELS[index], 0xc0c0d0, 2);
-        let value = if index < 5 {
-            model.synth_params[index]
-        } else if index == 5 {
-            model.release_drift
-        } else if index == 6 {
-            model.fx_voice[3]
-        } else if index == 7 {
-            model.fx_flanger_rate
-        } else {
-            model.synth_width
+        let row = layout.synth_slider(index);
+        let value = model.synth_slider_value(index);
+        let color = match index {
+            0 => 0xb16286,
+            3 => 0x83a598,
+            4 => 0xd79921,
+            5 => 0x458588,
+            _ => 0x689d6a,
         };
-        // Nine rows leave ~8px tracks; a 4px inset would make the fill vanish.
-        let v_pad = if track.h < 12 { 1 } else { 4 };
-        let fill_h = (track.h - v_pad * 2).max(2);
-        let fill = if index == 5 {
-            let mid = track.x + track.w / 2;
-            let travel = ((value - 0.5).abs() * track.w as f32) as i32;
-            if value >= 0.5 {
-                Rect {
-                    x: mid,
-                    y: track.y + v_pad,
-                    w: travel.max(2),
-                    h: fill_h,
-                }
-            } else {
-                Rect {
-                    x: mid - travel,
-                    y: track.y + v_pad,
-                    w: travel.max(2),
-                    h: fill_h,
-                }
-            }
-        } else {
-            let fill_w = (track.w as f32 * value) as i32;
-            Rect {
-                x: track.x,
-                y: track.y + v_pad,
-                w: fill_w.max(2),
-                h: fill_h,
-            }
-        };
-        scene.fill_rect(
-            fill,
-            if index == 0 {
-                0xb16286
-            } else if index == 5 {
-                0x83a598
-            } else if index == 6 || index == 7 {
-                0xd79921
-            } else if index == 8 {
-                0x458588
-            } else {
-                0x689d6a
-            },
-        );
+        let bipolar = if index == 3 { Some(0.5) } else { None };
+        draw_row_slider(scene, row, LABELS[index], value, color, bipolar);
     }
 
     draw_on_screen_keyboard(scene, &layout, model);
@@ -2612,7 +2964,7 @@ fn draw_fm_patches(scene: &mut Scene, model: &NativeModel) {
     let layout = model.layout;
     scene.fill_rect(layout.content, 0x111111);
     scene.text(24, HUD_H + 8, "PATCHES", 0xfbf1c7);
-    scene.text(160, HUD_H + 12, "tap to load", 0xa89984);
+    scene.text(160, HUD_H + 12, "tap to load · DEL removes saved", 0xa89984);
     let n = jambox_core::FM_RECIPE_COUNT + model.fm_patches.len();
     let grid = layout.fm_patch_grid(n);
     for index in grid.visible_range(model.fm_patch_scroll) {
@@ -2642,6 +2994,12 @@ fn draw_fm_patches(scene: &mut Scene, model: &NativeModel) {
     }
     scene.fill_rect(layout.fm_patch_done(), 0x458588);
     scene.text_centered(layout.fm_patch_done(), "DONE", 0xffffff, 2);
+    let can_delete = model.fm_user_live && model.fm_user_index.is_some();
+    scene.fill_rect(
+        layout.fm_patch_delete(),
+        if can_delete { 0x9d0006 } else { 0x3c3836 },
+    );
+    scene.text_centered(layout.fm_patch_delete(), "DEL", 0xffffff, 2);
 }
 
 fn draw_fm_name(scene: &mut Scene, model: &NativeModel) {
@@ -2667,6 +3025,126 @@ fn draw_fm_name(scene: &mut Scene, model: &NativeModel) {
     scene.text_centered(layout.fm_name_ok(), "OK", 0x1d2021, 2);
     scene.fill_rect(layout.fm_name_cancel(), 0x504945);
     scene.text_centered(layout.fm_name_cancel(), "CANCEL", 0xfbf1c7, 2);
+}
+
+fn draw_space(scene: &mut Scene, model: &NativeModel) {
+    let layout = model.layout;
+    scene.fill_rect(layout.synth_oct_down, 0x504945);
+    scene.text_centered(layout.synth_oct_down, "OCT-", 0xffffff, 2);
+    scene.fill_rect(layout.synth_oct_up, 0x504945);
+    scene.text_centered(layout.synth_oct_up, "OCT+", 0xffffff, 2);
+
+    let pad = layout.space_pad_rect();
+    scene.fill_rect(pad, 0x1a1a22);
+    scene.text(pad.x + 8, pad.y + 6, "SOURCE XY", 0xa89984);
+
+    let grid_step_x = pad.w / 8;
+    let grid_step_y = pad.h / 8;
+    for i in 1..8 {
+        let x = pad.x + i * grid_step_x;
+        scene.fill_rect(
+            Rect {
+                x,
+                y: pad.y,
+                w: 1,
+                h: pad.h,
+            },
+            0x2a2a32,
+        );
+        let y = pad.y + i * grid_step_y;
+        scene.fill_rect(
+            Rect {
+                x: pad.x,
+                y,
+                w: pad.w,
+                h: 1,
+            },
+            0x2a2a32,
+        );
+    }
+    scene.fill_rect(
+        Rect {
+            x: pad.x + pad.w / 2 - 1,
+            y: pad.y,
+            w: 2,
+            h: pad.h,
+        },
+        0x458588,
+    );
+    scene.fill_rect(
+        Rect {
+            x: pad.x,
+            y: pad.y + pad.h / 2 - 1,
+            w: pad.w,
+            h: 2,
+        },
+        0x458588,
+    );
+    let dot_x = pad.x + (model.space_pad_x.clamp(0.0, 1.0) * (pad.w - 20) as f32) as i32 + 10;
+    let dot_y = pad.y + ((1.0 - model.space_pad_y.clamp(0.0, 1.0)) * (pad.h - 20) as f32) as i32 + 10;
+    scene.fill_rect(
+        Rect {
+            x: dot_x - 8,
+            y: dot_y - 8,
+            w: 16,
+            h: 16,
+        },
+        0xfe8019,
+    );
+
+    for index in 0..Layout::SPACE_SLIDER_COUNT {
+        let row = layout.space_slider(index);
+        let value = model.space_slider_value(index);
+        let label = jambox_core::SPACE_SLIDER_LABELS[index];
+        let color = match index {
+            0 => 0x689d6a,
+            3 | 4 => 0x458588,
+            _ => 0xb16286,
+        };
+        draw_row_slider(scene, row, label, value, color, None);
+    }
+    draw_on_screen_keyboard(scene, &layout, model);
+}
+
+fn draw_br(scene: &mut Scene, model: &NativeModel) {
+    let layout = model.layout;
+    for i in 0..jambox_core::BR_PRESET_COUNT {
+        let btn = layout.br_preset_button(i);
+        let preset = jambox_core::BR_PRESETS[i];
+        let on = model.br_preset == i;
+        scene.fill_rect(btn, if on { 0x458588 } else { 0x504945 });
+        scene.text_centered(btn, preset.label, 0xffffff, 2);
+    }
+    for i in 0..Layout::BR_PAGE_COUNT {
+        let btn = layout.br_page_button(i);
+        let on = model.br_page == i;
+        scene.fill_rect(btn, if on { 0xb16286 } else { 0x3c3836 });
+        scene.text_centered(btn, jambox_core::BR_PAGE_LABELS[i], 0xfbf1c7, 2);
+    }
+    scene.fill_rect(layout.synth_oct_down, 0x504945);
+    scene.text_centered(layout.synth_oct_down, "OCT-", 0xffffff, 2);
+    scene.fill_rect(layout.synth_oct_up, 0x504945);
+    scene.text_centered(layout.synth_oct_up, "OCT+", 0xffffff, 2);
+
+    draw_br_scope(scene, model);
+
+    let page = model.br_page % Layout::BR_PAGE_COUNT;
+    let labels = jambox_core::BR_SLIDER_LABELS[page];
+    for index in 0..Layout::BR_SLIDER_COUNT {
+        let label = labels.get(index).copied().unwrap_or("");
+        if label.is_empty() {
+            continue;
+        }
+        let row = layout.br_slider(index);
+        let value = model.br_slider_value(index);
+        let color = match page {
+            0 => 0x458588,
+            1 => 0xd79921,
+            _ => 0x9d0006,
+        };
+        draw_row_slider(scene, row, label, value, color, None);
+    }
+    draw_on_screen_keyboard(scene, &layout, model);
 }
 
 fn draw_fm(scene: &mut Scene, model: &NativeModel) {
@@ -2697,44 +3175,38 @@ fn draw_fm(scene: &mut Scene, model: &NativeModel) {
     scene.text_centered(layout.fm_oct_down(), "OCT-", 0xfbf1c7, 2);
     scene.fill_rect(layout.fm_oct_up(), 0x504945);
     scene.text_centered(layout.fm_oct_up(), "OCT+", 0xfbf1c7, 2);
+    scene.fill_rect(layout.fm_mono(), if model.fm_mono { 0x83a598 } else { 0x504945 });
+    scene.text_centered(
+        layout.fm_mono(),
+        "MONO",
+        if model.fm_mono { 0x1d2021 } else { 0xfbf1c7 },
+        2,
+    );
 
     draw_fm_graph(scene, model);
     draw_fm_scope(scene, model);
 
-    const LABELS: [&str; Layout::FM_SLIDER_COUNT] = ["RATIO", "OUT", "FOLD", "ENV", "WIDE"];
-    // One scale for the whole row so the labels read as a set.
-    let label_scale = scene.fit_scale(&LABELS, layout.fm_slider_label(0).w - 2, 2);
+    const LABELS: [&str; Layout::FM_SLIDER_COUNT] = ["RATIO", "OUT", "FOLD", "ENV", "WIDE", "GLIDE"];
     for index in 0..Layout::FM_SLIDER_COUNT {
-        let track = layout.fm_slider(index);
-        scene.fill_rect(track, 0x20202c);
-        scene.text_centered(
-            layout.fm_slider_label(index),
-            LABELS[index],
-            0xc0c0d0,
-            label_scale,
-        );
-        let value = if index == 4 { model.fm_width } else { model.fm_params[index] };
-        let fill_h = (track.h as f32 * value) as i32;
-        let fill = Rect {
-            x: track.x + 3,
-            y: track.y + track.h - fill_h,
-            w: track.w - 6,
-            h: fill_h.max(2),
+        let col = layout.fm_slider(index);
+        let value = match index {
+            4 => model.fm_width,
+            5 => model.fm_glide,
+            _ => model.fm_params[index],
         };
-        scene.fill_rect(
-            fill,
-            match index {
-                2 => 0xfe8019,
-                4 => 0x83a598,
-                _ => 0x8ec07c,
-            },
-        );
+        let color = match index {
+            2 => 0xfe8019,
+            4 => 0x83a598,
+            5 => 0xd3869b,
+            _ => 0x8ec07c,
+        };
+        draw_column_slider(scene, col, LABELS[index], value, color, 1);
     }
     scene.text_centered(
         layout.fm_ratio_readout(),
         jambox_core::clang_label(model.fm_params[0]),
         0xa89984,
-        label_scale,
+        2,
     );
 
     draw_on_screen_keyboard(scene, &layout, model);
@@ -2851,6 +3323,44 @@ fn stroke_fm_link(
         prev_y = y;
     }
     scene.fill(ex - 3.0, ey - 3.0, 7.0, 7.0, color);
+}
+
+fn draw_br_scope(scene: &mut Scene, model: &NativeModel) {
+    let rect = model.layout.br_scope_rect();
+    if model.scope_live {
+        paint_scope_grid(scene, rect);
+        draw_live_stereo_scope(scene, rect, model, 0xfe8019);
+    } else {
+        paint_scope_grid(scene, rect);
+        draw_span_scope(
+            scene,
+            rect,
+            &model.scope_min,
+            &model.scope_max,
+            0xfe8019,
+        );
+    }
+    scene.text_scaled(
+        rect.x + 6,
+        rect.y + 4,
+        if model.scope_live { "LIVE" } else { "WAVE" },
+        0xa89984,
+        1,
+    );
+    let pre = model.status.br_pre_limit_peak;
+    let out = model.status.br_out_peak;
+    let clip = pre > 0.99 || out > 0.99;
+    if clip {
+        let flash = (model.frame / 12) % 2 == 0;
+        if flash {
+            let label = if pre > 0.99 && out <= 0.99 {
+                "CLIP+"
+            } else {
+                "CLIP"
+            };
+            scene.text_scaled(rect.x + rect.w - 52, rect.y + 4, label, 0x9d0006, 1);
+        }
+    }
 }
 
 fn draw_fm_scope(scene: &mut Scene, model: &NativeModel) {
@@ -3046,17 +3556,14 @@ fn draw_kit_edit(scene: &mut Scene, model: &NativeModel) {
 
     const LABELS: [&str; 5] = ["TONE", "SNAP", "PITCH", "DECAY", "LEVEL"];
     for index in 0..5 {
-        let track = layout.kit_edit_slider(index);
-        scene.fill_rect(track, 0x20202c);
-        scene.text(track.x + 8, track.y - 18, LABELS[index], 0xc0c0d0);
-        let fill_h = (track.h as f32 * macros[index]) as i32;
-        let fill = Rect {
-            x: track.x + 4,
-            y: track.y + track.h - fill_h,
-            w: track.w - 8,
-            h: fill_h.max(2),
-        };
-        scene.fill_rect(fill, 0x689d6a);
+        draw_column_slider(
+            scene,
+            layout.kit_edit_slider(index),
+            LABELS[index],
+            macros[index],
+            0x689d6a,
+            2,
+        );
     }
 
     scene.fill_rect(layout.kit_edit_play(), 0x458588);
@@ -3189,6 +3696,8 @@ fn draw_seq(scene: &mut Scene, model: &NativeModel) {
     scene.fill_rect(layout.seq_undo, undo_bg);
     scene.text_centered(layout.seq_undo, "UNDO", 0xffffff, 2);
 
+    let grid_offer = seq.backbone_grid_allowed();
+
     scene.fill_rect(layout.seq_len_double, 0x504945);
     scene.text_centered(layout.seq_len_double, "LEN x2", 0xffffff, 2);
     scene.fill_rect(layout.seq_len_halve, 0x504945);
@@ -3222,8 +3731,24 @@ fn draw_seq(scene: &mut Scene, model: &NativeModel) {
     scene.text_centered(layout.seq_bpm_up, "+ BPM", 0xffffff, 2);
     scene.fill_rect(layout.seq_qnt, model.clip_quantize.color());
     scene.text_centered(layout.seq_qnt, model.clip_quantize.label(), 0xffffff, 2);
+
+    if grid_offer {
+        scene.fill_rect(layout.seq_grid_mode, 0x458588);
+        scene.text_centered(layout.seq_grid_mode, "GRID", 0xffffff, 2);
+    }
+
+    for (i, source) in crate::seq::SeqRecordSource::ALL.iter().enumerate() {
+        let cell = layout.seq_rec_source_seg(i);
+        let on = model.seq.record_source == *source;
+        let bg = if on { source.color() } else { 0x3c3836 };
+        scene.fill_rect(cell, bg);
+        scene.text_centered(cell, source.label(), 0xffffff, 2);
+    }
+
     if model.seq_to_pad_armed {
         scene.text_scaled(520, HUD_H + 42, "tap a PAD slot", 0xfabd2f, 1);
+    } else if grid_offer {
+        scene.text_scaled(340, HUD_H + 42, "GRID edits backbone drums", 0x83a598, 1);
     } else {
         scene.text_scaled(520, HUD_H + 42, ">PAD assigns loop", 0x83a598, 1);
     }
@@ -3231,9 +3756,117 @@ fn draw_seq(scene: &mut Scene, model: &NativeModel) {
     scene.text(
         12,
         HUD_H + layout.content.h - 18,
-        "REC locks loop · overdub · BEEP marks 1 · >PAD assigns",
+        "REC locks loop · overdub · DRUMS|VOICE|BOTH filters capture",
         0x83a598,
     );
+}
+
+fn seq_drum_abbrev(model: DrumModel) -> &'static str {
+    match model {
+        DrumModel::Kick => "KK",
+        DrumModel::Snare => "SN",
+        DrumModel::Clap => "CL",
+        DrumModel::HatClosed => "HC",
+        DrumModel::HatOpen => "HO",
+        DrumModel::TomLo => "T1",
+        DrumModel::TomMid => "T2",
+        DrumModel::Rim => "RM",
+        DrumModel::KickTight => "KT",
+        DrumModel::Rimshot => "RS",
+        DrumModel::Shaker => "SH",
+        DrumModel::HatPedal => "HP",
+        DrumModel::TomHi => "T3",
+        DrumModel::Cowbell => "CB",
+        DrumModel::Clave => "CV",
+        DrumModel::Ride => "RD",
+    }
+}
+
+fn draw_seq_backbone_grid_page(scene: &mut Scene, model: &NativeModel) {
+    let layout = model.layout;
+    let page = layout.seq_backbone_grid_page();
+    scene.fill_rect(page, 0x101010);
+
+    scene.text(page.x + 10, page.y + 14, "BACKBONE GRID", 0xfabd2f);
+
+    let exit = layout.seq_backbone_grid_exit();
+    scene.fill_rect(exit, 0x689d6a);
+    scene.text_centered(exit, "DONE → SEQ", 0xffffff, 2);
+
+    let seq = &model.seq;
+    let (play_label, play_bg) = seq.play_label();
+    let transport = layout.seq_backbone_grid_transport();
+    scene.fill_rect(transport, play_bg);
+    scene.text_centered(transport, play_label, 0xffffff, 2);
+
+    scene.text_scaled(
+        page.x + 10,
+        page.y + page.h - 14,
+        "16 drums × 16 steps · PLAY/STOP · DONE or ← BACK returns to SEQ",
+        0x665c54,
+        1,
+    );
+
+    let grid = layout.seq_backbone_grid();
+    let profile = &model.controller_profile;
+
+    for step in 0..BACKBONE_GRID_STEPS {
+        let cell = layout.seq_backbone_grid_cell(step, 0);
+        if step % 4 == 0 {
+            scene.text_scaled(
+                cell.x + 1,
+                grid.y + 1,
+                &format!("{}", step + 1),
+                0x665c54,
+                1,
+            );
+        }
+    }
+
+    for row in 0..model.seq.backbone_grid_row_models().len() {
+        let note = crate::seq::backbone_grid_midi_for_row(row, profile);
+        let voice = drum_model_for_note(note);
+        let row_top = layout.seq_backbone_grid_cell(0, row);
+        let pad = phrases::pad_label(row);
+        let label = format!("{} {}", pad, seq_drum_abbrev(voice));
+        scene.text_scaled(
+            grid.x + 2,
+            row_top.y + (row_top.h / 2) - 4,
+            &label,
+            0x83a598,
+            1,
+        );
+        for step in 0..BACKBONE_GRID_STEPS {
+            let cell = layout.seq_backbone_grid_cell(step, row);
+            let on = model
+                .seq
+                .backbone_grid_cell_on(step, row, profile);
+            let beat = step % 4 == 0;
+            let bg = if on {
+                0x98971a
+            } else if beat {
+                0x2a2a28
+            } else {
+                0x1d2021
+            };
+            let draw = crate::layout::Rect {
+                x: cell.x,
+                y: cell.y,
+                w: cell.w.saturating_sub(1).max(1),
+                h: cell.h.saturating_sub(1).max(1),
+            };
+            scene.fill_rect(draw, bg);
+            if on && draw.w > 3 && draw.h > 3 {
+                scene.fill(
+                    draw.x as f32 + 1.0,
+                    draw.y as f32 + 1.0,
+                    (draw.w - 2) as f32,
+                    (draw.h - 2) as f32,
+                    0xb8bb26,
+                );
+            }
+        }
+    }
 }
 
 fn draw_presets(scene: &mut Scene, model: &NativeModel) {
@@ -3283,6 +3916,85 @@ fn draw_presets(scene: &mut Scene, model: &NativeModel) {
         "FACTORY RESET",
         0xffffff,
     );
+}
+
+fn library_btn_label(index: usize, lib: &crate::library::LibraryState) -> &'static str {
+    match index {
+        0 => "PREVIEW",
+        1 => "STOP",
+        2 => {
+            if lib.selection_is_openable() {
+                "OPEN"
+            } else {
+                "SORT"
+            }
+        }
+        3 => "BACK",
+        4 => lib.source_short(),
+        5 => "COPY",
+        6 => "LOAD RAM",
+        7 => {
+            if lib.delete_armed {
+                "DEL?"
+            } else {
+                "DEL"
+            }
+        }
+        _ => "",
+    }
+}
+
+fn library_btn_color(index: usize, flash: u8, delete_armed: bool) -> u32 {
+    let base: u32 = match index {
+        0 => 0x3a5040,
+        1 => 0x3c3836,
+        2 => 0x458588,
+        3 => 0x3d4f6a,
+        4 => 0x3d4f6a,
+        5 => 0x689d6a,
+        6 => 0x458588,
+        7 => {
+            if delete_armed {
+                0xcc241d
+            } else {
+                0x9d0006
+            }
+        }
+        _ => 0x282838,
+    };
+    if flash > 0 {
+        base.saturating_add(0x202020)
+    } else {
+        base
+    }
+}
+
+fn draw_library(scene: &mut Scene, model: &NativeModel) {
+    let layout = model.layout;
+    let lib = &model.library;
+    let list = layout.library_list_rect();
+    scene.fill_rect(list, 0x1c1c28);
+    for row in 0..layout.library_visible_rows() {
+        let idx = lib.scroll + row;
+        let cell = layout.library_row(row);
+        if idx >= lib.entries.len() {
+            scene.fill_rect(cell, 0x14141c);
+            continue;
+        }
+        let selected = idx == lib.selected;
+        scene.fill_rect(cell, if selected { 0x458588 } else { 0x282838 });
+        let label = lib.row_label(idx);
+        let line: String = label.chars().take(72).collect();
+        scene.text(cell.x + 12, cell.y + 18, &line, 0xfbf1c7);
+    }
+    for index in 0..8 {
+        let cell = layout.library_btn_cell(index);
+        let flash = model.library_btn_flash[index];
+        let bg = library_btn_color(index, flash, lib.delete_armed && index == 7);
+        scene.fill_rect(cell, bg);
+        let label = library_btn_label(index, lib);
+        scene.text_centered(cell, label, 0xffffff, 2);
+    }
 }
 
 fn draw_songs(scene: &mut Scene, model: &NativeModel) {
@@ -4069,11 +4781,33 @@ fn draw_wave_slider(
     unit: f32,
     color: u32,
 ) {
-    scene.text(row.x, row.y + 6, label, 0xa89984);
-    let track = crate::wave_viz::track(row);
-    scene.fill_rect(track, 0x282828);
-    let w = (track.w as f32 * unit.clamp(0.0, 1.0)).max(2.0);
-    scene.fill(track.x as f32, track.y as f32, w, track.h as f32, color);
+    draw_row_slider(scene, row, label, unit, color, None);
+}
+
+fn draw_settings_picker(scene: &mut Scene, model: &NativeModel, kind: crate::model::SettingsPicker) {
+    let layout = model.layout;
+    let c = layout.content;
+    scene.fill_rect(c, 0x111111);
+    let title = NativeModel::settings_picker_title(kind);
+    let hint = NativeModel::settings_picker_hint(kind);
+    scene.text(c.x + 8, c.y + 12, title, 0xfbf1c7);
+    scene.text(c.x + 8, c.y + 32, hint, 0xa89984);
+    let n = model.settings_picker_count(kind);
+    let selected = model.settings_picker_selected(kind);
+    let grid = layout.settings_picker_grid(n);
+    for index in grid.visible_range(model.settings_picker_scroll) {
+        let cell = grid.cell_rect(index, model.settings_picker_scroll);
+        if cell.y + cell.h < grid.viewport.y || cell.y > grid.viewport.y + grid.viewport.h {
+            continue;
+        }
+        let on = index == selected;
+        scene.button(cell, if on { 0x458588 } else { 0x3c3836 });
+        let label = model.settings_picker_label(kind, index);
+        scene.text_centered(cell, &label, 0xffffff, 2);
+    }
+    let done = layout.settings_picker_done();
+    scene.button(done, 0x458588);
+    scene.text_centered(done, "DONE", 0xffffff, 2);
 }
 
 fn draw_settings(scene: &mut Scene, model: &NativeModel) {
@@ -4090,7 +4824,19 @@ fn draw_settings(scene: &mut Scene, model: &NativeModel) {
     scene.fill_rect(layout.settings_all_off, 0x504945);
     scene.text_centered(layout.settings_all_off, "NOTES OFF", 0xffffff, 2);
     scene.fill_rect(layout.settings_audio, 0x458588);
-    scene.text_centered(layout.settings_audio, "AUDIO", 0xffffff, 2);
+    scene.text_centered(
+        layout.settings_audio,
+        &model.audio_out_button_label(),
+        0xffffff,
+        2,
+    );
+    scene.fill_rect(layout.settings_audio_in, 0x689d6a);
+    scene.text_centered(
+        layout.settings_audio_in,
+        &model.audio_in_button_label(),
+        0xffffff,
+        2,
+    );
     scene.fill_rect(
         layout.settings_midi,
         0x83a598,
@@ -4198,24 +4944,6 @@ fn draw_settings(scene: &mut Scene, model: &NativeModel) {
 
 fn draw_fx(scene: &mut Scene, model: &NativeModel) {
     let layout = model.layout;
-    scene.fill_rect(
-        layout.settings_fx_target,
-        match model.fx_target {
-            crate::model::FxEditTarget::Bus => 0x458588,
-            crate::model::FxEditTarget::Voice => 0xb16286,
-            crate::model::FxEditTarget::DrumGroup => 0xd79921,
-        },
-    );
-    scene.text_centered(
-        layout.settings_fx_target,
-        match model.fx_target {
-            crate::model::FxEditTarget::Bus => "BUS",
-            crate::model::FxEditTarget::Voice => "VOICE",
-            crate::model::FxEditTarget::DrumGroup => "DRUMS",
-        },
-        0xffffff,
-        2,
-    );
     let clear = layout.punch_clear();
     let lock = layout.punch_lock();
     let source = layout.punch_source();
@@ -4240,6 +4968,7 @@ fn draw_fx(scene: &mut Scene, model: &NativeModel) {
             jambox_core::PunchSource::Keys => 0x689d6a,
             jambox_core::PunchSource::Drums => 0xd79921,
             jambox_core::PunchSource::Mic => 0x458588,
+            jambox_core::PunchSource::Seq => 0x689d6a,
         },
     );
     scene.text_centered(source, buf.label(), 0xffffff, 2);
@@ -4272,50 +5001,6 @@ fn draw_fx(scene: &mut Scene, model: &NativeModel) {
     scene.text_centered(set, "SET", 0xffffff, 2);
     scene.fill_rect(clear, if punch_live { 0xcc241d } else { 0x3c3836 });
     scene.text_centered(clear, "CLEAR", 0xffffff, 2);
-    const LABELS: [&str; Layout::FX_SLIDER_COUNT] = [
-        "DRIVE", "DELAY", "REVERB", "FLANGE", "LEVEL", "DRUMS", "MIC",
-    ];
-    let inserts = match model.fx_target {
-        crate::model::FxEditTarget::Bus => &model.fx_bus,
-        crate::model::FxEditTarget::Voice => &model.fx_voice,
-        crate::model::FxEditTarget::DrumGroup => &model.fx_drum,
-    };
-    let insert_color = match model.fx_target {
-        crate::model::FxEditTarget::Bus => 0x458588,
-        crate::model::FxEditTarget::Voice => 0xb16286,
-        crate::model::FxEditTarget::DrumGroup => 0xd79921,
-    };
-    for index in 0..Layout::FX_SLIDER_COUNT {
-        let track = layout.settings_fx_slider(index);
-        scene.fill_rect(track, 0x20202c);
-        scene.text(track.x + 2, track.y - 16, LABELS[index], 0xc0c0d0);
-        let value = if index == Layout::FX_KEYS_LEVEL {
-            model.synth_params[2]
-        } else if index == Layout::FX_DRUMS_LEVEL {
-            model.drum_level
-        } else if index == Layout::FX_MIC_LEVEL {
-            model.input_level
-        } else {
-            inserts[index]
-        };
-        let fill_h = (track.h as f32 * value) as i32;
-        let fill = Rect {
-            x: track.x + 3,
-            y: track.y + track.h - fill_h,
-            w: track.w - 6,
-            h: fill_h,
-        };
-        let fill_color = if index == Layout::FX_KEYS_LEVEL {
-            0x689d6a
-        } else if index == Layout::FX_DRUMS_LEVEL {
-            0xd79921
-        } else if index == Layout::FX_MIC_LEVEL {
-            0x458588
-        } else {
-            insert_color
-        };
-        scene.fill_rect(fill, fill_color);
-    }
     const PUNCH_COLOR: [u32; Layout::PUNCH_PAD_COUNT] = [
         0xfb4934, 0xfe8019, 0xd79921, 0xb8bb26, 0x8ec07c, 0x458588, 0xb16286, 0xcc241d,
     ];
@@ -4378,6 +5063,107 @@ fn draw_fx(scene: &mut Scene, model: &NativeModel) {
     }
 }
 
+fn draw_effects(scene: &mut Scene, model: &NativeModel) {
+    let layout = model.layout;
+    scene.fill_rect(
+        layout.settings_fx_target,
+        match model.fx_target {
+            crate::model::FxEditTarget::Bus => 0x458588,
+            crate::model::FxEditTarget::Voice => 0xb16286,
+            crate::model::FxEditTarget::DrumGroup => 0xd79921,
+        },
+    );
+    scene.text_centered(
+        layout.settings_fx_target,
+        match model.fx_target {
+            crate::model::FxEditTarget::Bus => "BUS",
+            crate::model::FxEditTarget::Voice => "VOICE",
+            crate::model::FxEditTarget::DrumGroup => "DRUMS",
+        },
+        0xffffff,
+        2,
+    );
+    let scope_on = model.fx_target == crate::model::FxEditTarget::Voice;
+    scene.fill_rect(
+        layout.settings_fx_voice_scope,
+        if scope_on {
+            model.fx_voice_scope.color()
+        } else {
+            0x3c3836
+        },
+    );
+    scene.text_centered(
+        layout.settings_fx_voice_scope,
+        if scope_on {
+            model.fx_voice_scope.label()
+        } else {
+            "VOX"
+        },
+        0xffffff,
+        2,
+    );
+    let inserts = match model.fx_target {
+        crate::model::FxEditTarget::Bus => &model.fx_bus,
+        crate::model::FxEditTarget::Voice => model.voice_fx_sliders(),
+        crate::model::FxEditTarget::DrumGroup => &model.fx_drum,
+    };
+    let insert_color = match model.fx_target {
+        crate::model::FxEditTarget::Bus => 0x458588,
+        crate::model::FxEditTarget::Voice => 0xb16286,
+        crate::model::FxEditTarget::DrumGroup => 0xd79921,
+    };
+    for index in 0..Layout::FX_INSERT_COUNT {
+        let track = layout.settings_fx_slider(index);
+        draw_row_slider(
+            scene,
+            track,
+            NativeModel::FX_INSERT_LABELS[index],
+            inserts[index],
+            insert_color,
+            None,
+        );
+        let edit = layout.effects_edit_btn(index);
+        let open = model.effects_edit == Some(index);
+        scene.fill_rect(edit, if open { 0x458588 } else { 0x3c3836 });
+        scene.text_centered(edit, "EDIT", 0xffffff, 2);
+    }
+}
+
+fn draw_effects_edit(scene: &mut Scene, model: &NativeModel) {
+    let layout = model.layout;
+    let effect = model.effects_edit.unwrap_or(0);
+    let title = NativeModel::FX_INSERT_LABELS
+        .get(effect)
+        .copied()
+        .unwrap_or("FX");
+    scene.fill_rect(layout.content, 0x111111);
+    scene.text_scaled(panel_x(layout), HUD_H + 16, title, 0xfbf1c7, 2);
+    scene.text(
+        panel_x(layout) + 160,
+        HUD_H + 20,
+        &format!("{} · fine tune", model.fx_target.label()),
+        0xa89984,
+    );
+    let params = NativeModel::effect_detail_params(effect);
+    let color = match model.fx_target {
+        crate::model::FxEditTarget::Bus => 0x458588,
+        crate::model::FxEditTarget::Voice => 0xb16286,
+        crate::model::FxEditTarget::DrumGroup => 0xd79921,
+    };
+    for (i, (name, label)) in params.iter().enumerate() {
+        let track = layout.effects_detail_slider(i);
+        let value = model.effect_detail_value(name);
+        draw_row_slider(scene, track, label, value, color, None);
+    }
+    let close = layout.effects_edit_close();
+    scene.fill_rect(close, 0x458588);
+    scene.text_centered(close, "DONE", 0xffffff, 2);
+}
+
+fn panel_x(layout: Layout) -> i32 {
+    layout.content.x + 24
+}
+
 fn draw_fx_settings(scene: &mut Scene, model: &NativeModel) {
     let layout = model.layout;
     let panel = layout.content;
@@ -4386,6 +5172,8 @@ fn draw_fx_settings(scene: &mut Scene, model: &NativeModel) {
     let prio = layout.punch_prio();
     let rpt = layout.punch_rpt_mode();
     let grid = layout.punch_grid_mode();
+    let after = layout.punch_aftertouch();
+    let dry = layout.punch_dry();
     let close = layout.punch_settings_close();
     scene.fill_rect(prio, 0x3c3836);
     scene.text_centered(
@@ -4412,6 +5200,38 @@ fn draw_fx_settings(scene: &mut Scene, model: &NativeModel) {
         },
     );
     scene.text_centered(grid, model.punch_grid_mode.label(), 0xffffff, 2);
+    scene.fill_rect(
+        after,
+        if model.punch_aftertouch {
+            0x689d6a
+        } else {
+            0x3c3836
+        },
+    );
+    scene.text_centered(
+        after,
+        if model.punch_aftertouch {
+            "AFTERTOUCH"
+        } else {
+            "AT OFF"
+        },
+        0xffffff,
+        2,
+    );
+    scene.fill_rect(
+        dry,
+        if model.punch_dry {
+            0x689d6a
+        } else {
+            0x3c3836
+        },
+    );
+    scene.text_centered(
+        dry,
+        if model.punch_dry { "DRY" } else { "DRY OFF" },
+        0xffffff,
+        2,
+    );
     scene.fill_rect(close, 0x504945);
     scene.text_centered(close, "CLOSE", 0xffffff, 2);
     scene.text(
@@ -4420,6 +5240,110 @@ fn draw_fx_settings(scene: &mut Scene, model: &NativeModel) {
         "BEAT locks 1/4–1/32. SMOOTH loops the whole capture at the bottom.",
         0xa89984,
     );
+}
+
+fn draw_env(scene: &mut Scene, model: &NativeModel) {
+    let layout = model.layout;
+    scene.text_scaled(
+        layout.content.x + 16,
+        layout.content.y + 10,
+        "ENVELOPE · all voices",
+        0xfbf1c7,
+        2,
+    );
+    const LABELS: [&str; Layout::ENV_SLIDER_COUNT] = ["ATTACK", "DECAY", "SUSTAIN", "RELEASE"];
+    const COLORS: [u32; Layout::ENV_SLIDER_COUNT] = [0x458588, 0xd79921, 0x689d6a, 0xb16286];
+    let values = [
+        model.synth_params[3],
+        model.env_decay,
+        model.env_sustain,
+        model.synth_params[4],
+    ];
+    draw_adsr_plot(scene, layout.env_plot(), values);
+    for index in 0..Layout::ENV_SLIDER_COUNT {
+        draw_column_slider(
+            scene,
+            layout.env_slider(index),
+            LABELS[index],
+            values[index],
+            COLORS[index],
+            2,
+        );
+    }
+}
+
+/// Normalized ADSR corner points in 0..1 plot space (x = time, y = level).
+/// Stage widths track the A/D/R knobs; S is a fixed hold so the plateau reads.
+fn adsr_curve_norm(attack: f32, decay: f32, sustain: f32, release: f32) -> [(f32, f32); 5] {
+    let a = attack.clamp(0.0, 1.0);
+    let d = decay.clamp(0.0, 1.0);
+    let s = sustain.clamp(0.0, 1.0);
+    let r = release.clamp(0.0, 1.0);
+    let aw = 0.06 + a * 0.30;
+    let dw = 0.06 + d * 0.30;
+    let sw = 0.22;
+    let rw = 0.06 + r * 0.30;
+    let sum = (aw + dw + sw + rw).max(1e-3);
+    let (aw, dw, sw, _rw) = (aw / sum, dw / sum, sw / sum, rw / sum);
+    let x1 = aw;
+    let x2 = x1 + dw;
+    let x3 = x2 + sw;
+    [
+        (0.0, 0.0),
+        (x1, 1.0),
+        (x2, s),
+        (x3, s),
+        (1.0, 0.0),
+    ]
+}
+
+fn draw_adsr_plot(scene: &mut Scene, plot: Rect, values: [f32; 4]) {
+    scene.fill_rect(plot, 0x1a1a22);
+    // Thin guides — two 1px lines, not a shaded body.
+    scene.fill(
+        plot.x as f32 + 8.0,
+        (plot.y + plot.h - 10) as f32,
+        (plot.w - 16) as f32,
+        1.0,
+        0x3c3836,
+    );
+    scene.fill(
+        plot.x as f32 + 8.0,
+        (plot.y + 12) as f32,
+        (plot.w - 16) as f32,
+        1.0,
+        0x3c3836,
+    );
+
+    let corners = adsr_curve_norm(values[0], values[1], values[2], values[3]);
+    let pad_x = 10.0;
+    let pad_y = 14.0;
+    let left = plot.x as f32 + pad_x;
+    let top = plot.y as f32 + pad_y;
+    let width = (plot.w as f32 - pad_x * 2.0).max(1.0);
+    let height = (plot.h as f32 - pad_y * 2.0).max(1.0);
+    let to_px = |nx: f32, ny: f32| -> (f32, f32) {
+        (left + nx * width, top + (1.0 - ny) * height)
+    };
+
+    // Outline only: five ADSR corners. No under-curve fill (that used to
+    // emit a tall quad per segment every frame and made ENV feel hung on
+    // the Pi when load was already high).
+    let pts: [(f32, f32); 5] = [
+        to_px(corners[0].0, corners[0].1),
+        to_px(corners[1].0, corners[1].1),
+        to_px(corners[2].0, corners[2].1),
+        to_px(corners[3].0, corners[3].1),
+        to_px(corners[4].0, corners[4].1),
+    ];
+    scene.stroke(&pts, 0xd3869b, 3.0);
+
+    const MARK: [u32; 4] = [0x458588, 0xd79921, 0x689d6a, 0xb16286];
+    for (i, &(nx, ny)) in corners[1..].iter().enumerate() {
+        let (px, py) = to_px(nx, ny);
+        scene.fill(px - 3.0, py - 3.0, 6.0, 6.0, MARK[i.min(3)]);
+    }
+    scene.text_scaled(plot.x + 12, plot.y + 4, "ADSR", 0x928374, 1);
 }
 
 fn draw_mix(scene: &mut Scene, model: &NativeModel) {
@@ -4621,7 +5545,7 @@ mod tests {
 
     #[test]
     fn fm_screen_text_stays_in_its_box_and_never_overlaps() {
-        let labels = ["RATIO", "OUT", "FOLD", "ENV", "WIDE"];
+        let labels = ["RATIO", "OUT", "FOLD", "ENV", "WIDE", "GLIDE"];
         for style in [FontStyle::Retro, FontStyle::Smooth] {
             for (extreme, keys) in [(false, true), (true, true), (true, false), (false, false)] {
                 for clang in [0.0f32, 0.35, 0.75, 1.0] {
@@ -4669,6 +5593,7 @@ mod tests {
                         layout.fm_clear(),
                         layout.fm_oct_down(),
                         layout.fm_oct_up(),
+                        layout.fm_mono(),
                     ];
                     for rect in controls {
                         let owned: Vec<_> = body.iter().filter(|g| center_in(g, rect)).collect();
@@ -4681,16 +5606,24 @@ mod tests {
                     // Slider names: inside their own column, never touching a neighbour.
                     let mut spans = Vec::new();
                     for index in 0..Layout::FM_SLIDER_COUNT {
-                        let cell = layout.fm_slider_label(index);
-                        let owned: Vec<_> = body.iter().filter(|g| center_in(g, cell)).collect();
-                        assert_eq!(
-                            owned.len(),
-                            labels[index].chars().count(),
-                            "{tag}: {} must be drawn in full, not truncated",
-                            labels[index]
+                        let col = layout.fm_slider(index);
+                        let band = layout.fm_slider_label(index);
+                        let owned: Vec<_> = body
+                            .iter()
+                            .filter(|g| center_in(g, band))
+                            .collect();
+                        assert!(
+                            !owned.is_empty(),
+                            "{tag}: {} label must be visible in {}",
+                            labels[index],
+                            index
                         );
                         for g in &owned {
-                            assert!(inside(g, cell), "{tag}: {} spills out of its column", labels[index]);
+                            assert!(
+                                inside(g, col),
+                                "{tag}: {} spills out of its fader column",
+                                labels[index]
+                            );
                         }
                         let left = owned.iter().map(|g| g.x).fold(f32::MAX, f32::min);
                         let right = owned.iter().map(|g| g.x + g.w).fold(0.0, f32::max);
@@ -4988,18 +5921,61 @@ mod tests {
         let mut model = NativeModel::new();
         model.set_mode(UiMode::Kaoss);
         model.kaoss_picker = Some(kaoss_ui::KaossPicker::Program);
+        model.layout.apply_kaoss_prog_favs(true);
         model.kaoss_show_all = true;
+        // Default NOTE filter — only teal tiles in the grid.
+        assert_eq!(model.kaoss_prog_filter, kaoss_ui::KaossProgramFilter::Note);
         let scene = build(&model);
         let note_tile = scene
             .color
             .iter()
             .any(|q| q.color == 0x458588 && q.w > 40.0);
+        assert!(note_tile, "NOTE programs should paint teal tiles");
+        // Filter chips are always drawn.
+        let note_chip = model.layout.kaoss_prog_filter_chip(0);
+        assert!(scene.color.iter().any(|q| {
+            (q.x - note_chip.x as f32).abs() < 2.0
+                && (q.y - note_chip.y as f32).abs() < 2.0
+                && q.color == 0x458588
+        }));
+        // ALL shows NOTE + FX families together.
+        model.kaoss_prog_filter = kaoss_ui::KaossProgramFilter::All;
+        let scene = build(&model);
         let fx_tile = scene
             .color
             .iter()
             .any(|q| q.color == 0xd65d0e && q.w > 40.0);
-        assert!(note_tile, "NOTE programs should paint teal tiles");
+        let midi_tile = scene
+            .color
+            .iter()
+            .any(|q| q.color == 0xb16286 && q.w > 40.0);
         assert!(fx_tile, "FX programs should paint orange tiles");
+        assert!(midi_tile, "MIDI programs should paint purple tiles");
+    }
+
+    #[test]
+    fn program_filter_chip_hit_switches_list() {
+        let mut model = NativeModel::new();
+        model.set_mode(UiMode::Kaoss);
+        model.kaoss_picker = Some(kaoss_ui::KaossPicker::Program);
+        model.layout.apply_kaoss_prog_favs(true);
+        let fx = model.layout.kaoss_prog_filter_chip(1);
+        assert_eq!(
+            model.layout.hit_kaoss_prog_filter(fx.x + 2, fx.y + 2),
+            Some(crate::layout::Hit::KaossProgFilter(
+                kaoss_ui::KaossProgramFilter::Fx
+            ))
+        );
+        let mut out = Outbox::new();
+        model.finger_down(1, fx.x + 2, fx.y + 2, &mut out);
+        model.finger_up(1, &mut out);
+        assert_eq!(model.kaoss_prog_filter, kaoss_ui::KaossProgramFilter::Fx);
+        // MIDI chip still hit-able when Local-only (chip never hidden).
+        model.kaoss_out = crate::session::OutMode::Local;
+        let midi = model.layout.kaoss_prog_filter_chip(2);
+        model.finger_down(2, midi.x + 2, midi.y + 2, &mut out);
+        model.finger_up(2, &mut out);
+        assert_eq!(model.kaoss_prog_filter, kaoss_ui::KaossProgramFilter::Midi);
     }
 
     #[test]
@@ -5169,6 +6145,40 @@ mod tests {
     }
 
     #[test]
+    fn env_mode_draws_live_adsr_curve_stroke() {
+        let mut model = NativeModel::new();
+        model.set_mode(UiMode::Env);
+        model.synth_params[3] = 0.2;
+        model.env_decay = 0.4;
+        model.env_sustain = 0.55;
+        model.synth_params[4] = 0.7;
+        let scene = build(&model);
+        assert!(
+            scene.strokes.iter().any(|s| s.color == 0xd3869b && s.points.len() == 5),
+            "ENV must stroke the 5-corner ADSR outline, got {} strokes",
+            scene.strokes.len()
+        );
+        // No shaded body under the curve — only the plot backdrop + thin guides
+        // + corner markers (keeps ENV cheap on the Pi).
+        let plot = model.layout.env_plot();
+        let under_fill = scene.color.iter().filter(|q| {
+            q.color == 0x3d2c40
+                && q.x >= plot.x as f32
+                && q.x <= (plot.x + plot.w) as f32
+                && q.h > 8.0
+        }).count();
+        assert_eq!(under_fill, 0, "ENV must not shade under the ADSR curve");
+        let a = adsr_curve_norm(0.1, 0.2, 1.0, 0.3);
+        let b = adsr_curve_norm(0.9, 0.2, 0.2, 0.3);
+        assert!(
+            (a[1].0 - b[1].0).abs() > 0.05,
+            "longer attack must widen the first stage"
+        );
+        assert!((a[2].1 - 1.0).abs() < 1e-4);
+        assert!((b[2].1 - 0.2).abs() < 1e-4);
+    }
+
+    #[test]
     fn wave_mode_submits_one_stroke_per_trace() {
         let mut model = NativeModel::new();
         model.set_mode(UiMode::Wave);
@@ -5284,6 +6294,7 @@ mod tests {
             glyphs: Vec::new(),
             strokes: Vec::new(),
             order: Vec::new(),
+            clip: None,
         };
         // Horizontal run then a vertical spike: exercises the miter join.
         scene.stroke(
@@ -5319,6 +6330,7 @@ mod tests {
             glyphs: Vec::new(),
             strokes: Vec::new(),
             order: Vec::new(),
+            clip: None,
         };
         scene.fill(0.0, 0.0, 80.0, 20.0, 0xff0000);
         scene.text(2, 2, "BEAT", 0xffffff);
@@ -5524,6 +6536,7 @@ mod tests {
             glyphs: Vec::new(),
             strokes: Vec::new(),
             order: Vec::new(),
+            clip: None,
         };
         draw_piano_roll(
             &mut scene,

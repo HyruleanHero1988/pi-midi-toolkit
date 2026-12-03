@@ -4,19 +4,101 @@
 //! Flattened layers tile across the cycle. Playback is uploaded as one looping
 //! clip so jambox-engine owns musical time.
 
+use jambox_core::{drum_model_for_note, DrumModel, DRUM_CHANNEL, DRUM_MODEL_COUNT};
 use jambox_protocol::WireClipEvent;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 use crate::phrases::{seconds_to_ticks, PPQ};
+
+/// What SEQ REC / overdub capture writes into the take.
+/// Playback of already-recorded layers is unaffected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum SeqRecordSource {
+    Drums,
+    Voice,
+    #[default]
+    Both,
+}
+
+impl SeqRecordSource {
+    pub const ALL: [Self; 3] = [Self::Drums, Self::Voice, Self::Both];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Drums => "DRUMS",
+            Self::Voice => "VOICE",
+            Self::Both => "BOTH",
+        }
+    }
+
+    pub fn status_line(self) -> &'static str {
+        match self {
+            Self::Drums => "REC captures drums only",
+            Self::Voice => "REC captures voice only",
+            Self::Both => "REC captures drums + voice",
+        }
+    }
+
+    pub fn color(self) -> u32 {
+        match self {
+            Self::Drums => 0xd79921,
+            Self::Voice => 0x458588,
+            Self::Both => 0x689d6a,
+        }
+    }
+
+    pub fn allows_channel(self, channel: u8) -> bool {
+        match self {
+            Self::Both => true,
+            Self::Drums => channel == DRUM_CHANNEL,
+            Self::Voice => channel != DRUM_CHANNEL,
+        }
+    }
+
+    pub fn allows_gesture(self) -> bool {
+        matches!(self, Self::Both | Self::Voice)
+    }
+}
+
+/// Sixteenth steps across one backbone loop (one bar at the recorded length).
+pub const BACKBONE_GRID_STEPS: usize = 16;
+pub const BACKBONE_GRID_MAX_ROWS: usize = DRUM_MODEL_COUNT;
+
+/// Screen 4×4 pad order (factory MPK row-swap — same as DRUMS).
+const BACKBONE_GRID_ROWS: [DrumModel; BACKBONE_GRID_MAX_ROWS] = [
+    DrumModel::HatOpen,
+    DrumModel::TomLo,
+    DrumModel::TomMid,
+    DrumModel::Rim,
+    DrumModel::Kick,
+    DrumModel::Rimshot,
+    DrumModel::Clap,
+    DrumModel::HatClosed,
+    DrumModel::TomHi,
+    DrumModel::Cowbell,
+    DrumModel::Clave,
+    DrumModel::Ride,
+    DrumModel::KickTight,
+    DrumModel::Snare,
+    DrumModel::Shaker,
+    DrumModel::HatPedal,
+];
+
+/// Pad row → the MIDI note backbone events use (profile-aware for live controllers).
+pub fn backbone_grid_midi_for_row(row: usize, profile: &midi_core::ControllerProfile) -> u8 {
+    let pad = row.min(BACKBONE_GRID_MAX_ROWS.saturating_sub(1));
+    profile.note_for_phrase_cell(pad)
+}
+
+pub fn backbone_grid_row_drum_model(row: usize) -> DrumModel {
+    BACKBONE_GRID_ROWS[row.min(BACKBONE_GRID_MAX_ROWS.saturating_sub(1))]
+}
 
 /// SEQ / songs share the clip slot after the 16 phrase pads.
 pub use jambox_core::{SEQ_CLIP_SLOT, SEQ_DRUM_MIX_SLOT, SEQ_KAOSS_MIX_SLOT};
 pub const MAX_CYCLES: usize = 8;
-/// Clave on the drum kit — short enough to mark beat 1 without becoming the groove.
-pub const CUE_NOTE: u8 = 50;
-pub const CUE_CHANNEL: u8 = jambox_core::DRUM_CHANNEL;
-const CUE_VELOCITY: u8 = 108;
-const CUE_LEN_SEC: f64 = 0.045;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SeqState {
     Empty,
@@ -108,6 +190,20 @@ impl Sequence {
             label: "backbone".into(),
         }];
         self.pending = None;
+    }
+
+    /// Lock loop length to a whole number of bars at `bpm` so 16-step
+    /// normalize and clip ticks stay on the transport grid (not a free
+    /// wall-clock residue from STOP lag / off-grid first hits).
+    fn snap_cycle_len_to_bars(&mut self, bpm: f32) {
+        let bar = 60.0 / f64::from(bpm.max(1.0)) * 4.0;
+        if self.cycle_len <= 0.0 || bar <= 0.0 {
+            return;
+        }
+        let bars = (self.cycle_len / bar - 1e-9)
+            .ceil()
+            .clamp(1.0, MAX_CYCLES as f64);
+        self.cycle_len = bars * bar;
     }
 
     fn keep_pending(&mut self) -> bool {
@@ -229,6 +325,105 @@ impl Sequence {
         (wire, length_ticks)
     }
 
+    fn normalize_backbone_drums(&mut self, bpm: f32) {
+        let Some(layer) = self.layers.first_mut() else {
+            return;
+        };
+        if self.cycle_len <= 0.0 {
+            return;
+        }
+        collapse_drum_repeat_bursts(&mut layer.events, bpm);
+        let step_dt = self.cycle_len / BACKBONE_GRID_STEPS as f64;
+        let mut cells: HashMap<(u8, u8, usize), u8> = HashMap::new();
+        let mut keep: Vec<RecEvent> = Vec::new();
+        for ev in &layer.events {
+            if ev.channel == DRUM_CHANNEL {
+                if ev.on {
+                    let step = quantize_step(ev.t, step_dt, self.cycle_len);
+                    let key = (ev.channel, ev.note, step);
+                    cells
+                        .entry(key)
+                        .and_modify(|v| *v = (*v).max(ev.velocity))
+                        .or_insert(ev.velocity.max(1));
+                }
+            } else {
+                keep.push(ev.clone());
+            }
+        }
+        let mut drums: Vec<RecEvent> = Vec::new();
+        for ((channel, note, step), velocity) in cells {
+            let t = step as f64 * step_dt;
+            drums.push(RecEvent {
+                t,
+                on: true,
+                channel,
+                note,
+                velocity,
+            });
+            drums.push(RecEvent {
+                t: (t + 0.02).min(self.cycle_len),
+                on: false,
+                channel,
+                note,
+                velocity: 0,
+            });
+        }
+        drums.sort_by(event_order);
+        keep.extend(drums);
+        keep.sort_by(event_order);
+        layer.events = keep;
+    }
+
+    fn backbone_grid_cell_on(&self, step: usize, row: usize, _midi: u8) -> bool {
+        let Some(layer) = self.layers.first() else {
+            return false;
+        };
+        if self.cycle_len <= 0.0 || step >= BACKBONE_GRID_STEPS {
+            return false;
+        }
+        let step_dt = self.cycle_len / BACKBONE_GRID_STEPS as f64;
+        layer.events.iter().any(|e| {
+            backbone_event_on_row_step(e, step, row, step_dt, self.cycle_len)
+        })
+    }
+
+    fn toggle_backbone_grid_cell(&mut self, step: usize, row: usize, midi: u8) -> bool {
+        if self.cycle_len <= 0.0 || step >= BACKBONE_GRID_STEPS {
+            return false;
+        }
+        let cycle_len = self.cycle_len;
+        let step_dt = cycle_len / BACKBONE_GRID_STEPS as f64;
+        let t_hit = step as f64 * step_dt;
+        let Some(layer) = self.layers.first_mut() else {
+            return false;
+        };
+        let on_now = layer.events.iter().any(|e| {
+            backbone_event_on_row_step(e, step, row, step_dt, cycle_len)
+        });
+        if on_now {
+            layer.events.retain(|e| {
+                !backbone_event_matches_row_step(e, row, step, step_dt, cycle_len)
+            });
+        } else {
+            layer.events.push(RecEvent {
+                t: t_hit,
+                on: true,
+                channel: DRUM_CHANNEL,
+                note: midi,
+                velocity: 110,
+            });
+            layer.events.push(RecEvent {
+                t: (t_hit + 0.02).min(self.cycle_len),
+                on: false,
+                channel: DRUM_CHANNEL,
+                note: midi,
+                velocity: 0,
+            });
+            layer.events.sort_by(event_order);
+        }
+        true
+    }
+
     fn layer_line(&self) -> String {
         let mut parts = Vec::new();
         for (i, layer) in self.layers.iter().enumerate() {
@@ -255,6 +450,108 @@ impl Sequence {
             parts.join(" · ")
         }
     }
+}
+
+/// Sub-16th machine-gun floods (held note-repeat chatter inside one grid cell)
+/// collapse to a single onset. Musical 8ths / 16ths stay separate — the
+/// same-step HashMap in [`Sequence::normalize_backbone_drums`] still merges
+/// hits that quantize onto one 16th. An older 1/8×1.05 threshold ate every
+/// closed-hat 8th on a live MIDI inject fidelity run (score 56%).
+fn collapse_drum_repeat_bursts(events: &mut Vec<RecEvent>, bpm: f32) {
+    // Closer than a 32nd (16th/2) + jitter → same burst. Exact 16ths (~0.125s
+    // at 120 BPM) and wider gaps survive.
+    let burst_gap = (60.0 / bpm as f64 / 8.0) * 1.05;
+    let mut per_note: HashMap<(u8, u8), Vec<(f64, u8)>> = HashMap::new();
+    for ev in events.iter() {
+        if ev.on && ev.channel == DRUM_CHANNEL {
+            per_note
+                .entry((ev.channel, ev.note))
+                .or_default()
+                .push((ev.t, ev.velocity));
+        }
+    }
+    let mut kept: Vec<RecEvent> = Vec::new();
+    for ((channel, note), mut ons) in per_note {
+        ons.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        let mut prev_on = f64::NEG_INFINITY;
+        for (t, velocity) in ons {
+            if prev_on < 0.0 || t - prev_on >= burst_gap {
+                kept.push(RecEvent {
+                    t,
+                    on: true,
+                    channel,
+                    note,
+                    velocity,
+                });
+            }
+            prev_on = t;
+        }
+    }
+    let mut other: Vec<RecEvent> = events
+        .iter()
+        .filter(|e| e.channel != DRUM_CHANNEL)
+        .cloned()
+        .collect();
+    for on in &kept {
+        other.push(on.clone());
+        other.push(RecEvent {
+            t: on.t + 0.02,
+            on: false,
+            channel: on.channel,
+            note: on.note,
+            velocity: 0,
+        });
+    }
+    other.sort_by(event_order);
+    *events = other;
+}
+
+fn backbone_event_on_row_step(
+    e: &RecEvent,
+    step: usize,
+    row: usize,
+    step_dt: f64,
+    cycle_len: f64,
+) -> bool {
+    e.on
+        && e.channel == DRUM_CHANNEL
+        && drum_model_for_note(e.note) == backbone_grid_row_drum_model(row)
+        && quantize_step(e.t, step_dt, cycle_len) == step
+}
+
+fn backbone_event_matches_row_step(
+    e: &RecEvent,
+    row: usize,
+    step: usize,
+    step_dt: f64,
+    cycle_len: f64,
+) -> bool {
+    e.channel == DRUM_CHANNEL
+        && drum_model_for_note(e.note) == backbone_grid_row_drum_model(row)
+        && quantize_step(e.t, step_dt, cycle_len) == step
+}
+
+/// Bucket a timestamp into a backbone grid step. Uses floor so late hits inside
+/// step 15 stay on step 15; only the loop wrap (t ≥ cycle_len) folds to step 0.
+fn quantize_step(t: f64, step_dt: f64, cycle_len: f64) -> usize {
+    if step_dt <= 0.0 {
+        return 0;
+    }
+    if cycle_len > 0.0 && t >= cycle_len - 1e-6 {
+        return 0;
+    }
+    let step = (t / step_dt).floor() as isize;
+    step.clamp(0, BACKBONE_GRID_STEPS as isize - 1) as usize
+}
+
+fn event_order(a: &RecEvent, b: &RecEvent) -> std::cmp::Ordering {
+    a.t.partial_cmp(&b.t)
+        .unwrap_or(std::cmp::Ordering::Equal)
+        .then_with(|| match (a.on, b.on) {
+            (false, true) => std::cmp::Ordering::Less,
+            (true, false) => std::cmp::Ordering::Greater,
+            _ => a.channel.cmp(&b.channel).then(a.note.cmp(&b.note)),
+        })
 }
 
 fn tile_layer(layer: &SeqLayer, cycle_len: f64, cycles: usize) -> Vec<RecEvent> {
@@ -326,9 +623,13 @@ pub enum SeqAction {
         /// a bar-quantized launch would play it up to a bar late and every
         /// recorded hit would land that far from where it was played.
         immediate: bool,
+        /// True when this upload ends a REC pass with new melody content.
+        voice_commit: bool,
     },
     Stop,
     Clear,
+    /// Sync the engine-side sine loop click (not part of the clip).
+    CueBeep(bool),
 }
 
 #[derive(Debug, Clone)]
@@ -338,10 +639,16 @@ pub struct SeqModel {
     pub status: String,
     pub layer_line: String,
     pub extend_mode: bool,
-    /// Play a clave click at the start of each loop (playback only; not exported).
+    /// Engine sine click at each loop start (playback only; not in clips).
     pub cue_beep: bool,
+    /// Filter for the live REC / overdub capture path (not playback).
+    pub record_source: SeqRecordSource,
     /// Brightness captured on the backbone take. Later overdubs don't rewrite it.
     pub baked_tone: Option<f32>,
+    /// FM vs wavetable for melody notes in the loop clip (captured on REC commit).
+    pub baked_fm: Option<bool>,
+    /// FM voice for the overdub in REVIEW; applied on KEEP, cleared on DROP.
+    staged_voice_fm: Option<bool>,
     sequence: Sequence,
     take: Vec<RecEvent>,
     take_gestures: Vec<RecGesture>,
@@ -364,7 +671,10 @@ impl SeqModel {
             layer_line: "no layers".into(),
             extend_mode: false,
             cue_beep: false,
+            record_source: SeqRecordSource::Both,
             baked_tone: None,
+            baked_fm: None,
+            staged_voice_fm: None,
             sequence: Sequence::default(),
             take: Vec::new(),
             take_gestures: Vec::new(),
@@ -423,6 +733,24 @@ impl SeqModel {
         self.sequence.layers.len()
     }
 
+    pub fn stage_voice_fm(&mut self, fm: bool) {
+        self.staged_voice_fm = Some(fm);
+    }
+
+    /// FM engine for SEQ clip melody playback (staged overdub or baked take).
+    pub fn clip_melody_fm(&self) -> bool {
+        self.staged_voice_fm
+            .or(self.baked_fm)
+            .unwrap_or(false)
+    }
+
+    pub fn wire_has_melody_keys(events: &[WireClipEvent]) -> bool {
+        use jambox_core::DRUM_CHANNEL;
+        events
+            .iter()
+            .any(|e| e.touch.is_none() && e.channel != DRUM_CHANNEL)
+    }
+
     /// Flattened clip for SEQ → PAD / song export. Pending layers included.
     pub fn snapshot(&self) -> Option<(Vec<WireClipEvent>, u32, f64)> {
         if self.sequence.is_empty() {
@@ -436,12 +764,7 @@ impl SeqModel {
     }
 
     fn playback_wire(&self, include_pending: bool) -> (Vec<WireClipEvent>, u32) {
-        let (events, length_ticks) = self.sequence.to_wire(self.bpm, include_pending);
-        if self.cue_beep && !self.sequence.is_empty() {
-            (with_cue_beep(events, self.bpm, length_ticks), length_ticks)
-        } else {
-            (events, length_ticks)
-        }
+        self.sequence.to_wire(self.bpm, include_pending)
     }
 
     pub fn rec_label(&self) -> (&'static str, u32) {
@@ -487,10 +810,14 @@ impl SeqModel {
         if self.take_started.is_none() {
             return;
         }
+        let channel = channel & 0x0f;
+        if !self.record_source.allows_channel(channel) {
+            return;
+        }
         self.take.push(RecEvent {
             t: t.max(0.0),
             on,
-            channel: channel & 0x0f,
+            channel,
             note: note & 0x7f,
             velocity: if on { velocity.max(1).min(127) } else { 0 },
         });
@@ -502,6 +829,9 @@ impl SeqModel {
             return;
         };
         if !self.is_recording() {
+            return;
+        }
+        if !self.record_source.allows_gesture() {
             return;
         }
         let t = started.elapsed().as_secs_f64();
@@ -568,6 +898,10 @@ impl SeqModel {
         let trimmed = close_open_notes(trimmed, length);
         let gestures = close_open_gestures(gestures, length);
         self.sequence.set_backbone(trimmed, gestures, length);
+        // Wall-clock take length is rarely an exact bar; snap before the
+        // 16-step drum normalize so note-repeat 1/4·1/2 lands on transport BPM.
+        self.sequence.snap_cycle_len_to_bars(self.bpm);
+        self.sequence.normalize_backbone_drums(self.bpm);
         self.state = SeqState::Playing;
         self.refresh_lines();
         let (events, length_ticks) = self.playback_wire(false);
@@ -576,6 +910,7 @@ impl SeqModel {
             length_ticks,
             launch: true,
             immediate: false,
+            voice_commit: true,
         }
     }
 
@@ -604,6 +939,7 @@ impl SeqModel {
             length_ticks,
             launch: true,
             immediate: true,
+            voice_commit: false,
         }
     }
 
@@ -674,6 +1010,7 @@ impl SeqModel {
             length_ticks,
             launch: true,
             immediate: false,
+            voice_commit: true,
         }
     }
 
@@ -685,6 +1022,9 @@ impl SeqModel {
             self.status = "nothing to KEEP".into();
             return SeqAction::None;
         }
+        if let Some(fm) = self.staged_voice_fm.take() {
+            self.baked_fm = Some(fm);
+        }
         self.state = SeqState::Playing;
         self.refresh_lines();
         let (events, length_ticks) = self.playback_wire(false);
@@ -693,6 +1033,7 @@ impl SeqModel {
             length_ticks,
             launch: true,
             immediate: false,
+            voice_commit: false,
         }
     }
 
@@ -702,6 +1043,7 @@ impl SeqModel {
             self.take.clear();
         }
         let had = self.sequence.drop_pending();
+        self.staged_voice_fm = None;
         self.state = if self.sequence.is_empty() {
             SeqState::Empty
         } else {
@@ -722,6 +1064,7 @@ impl SeqModel {
                 length_ticks,
                 launch: true,
                 immediate: false,
+                voice_commit: false,
             }
         }
     }
@@ -739,6 +1082,7 @@ impl SeqModel {
             length_ticks,
             launch: true,
             immediate: false,
+            voice_commit: false,
         }
     }
 
@@ -763,6 +1107,7 @@ impl SeqModel {
             length_ticks,
             launch: true,
             immediate: false,
+            voice_commit: false,
         }
     }
 
@@ -787,6 +1132,8 @@ impl SeqModel {
         self.take_gestures.clear();
         self.take_started = None;
         self.baked_tone = None;
+        self.baked_fm = None;
+        self.staged_voice_fm = None;
         self.state = SeqState::Empty;
         self.refresh_lines();
         SeqAction::Clear
@@ -804,6 +1151,7 @@ impl SeqModel {
             length_ticks,
             launch: self.is_playing(),
             immediate: false,
+            voice_commit: false,
         }
     }
 
@@ -819,6 +1167,7 @@ impl SeqModel {
             length_ticks,
             launch: self.is_playing(),
             immediate: false,
+            voice_commit: false,
         }
     }
 
@@ -834,25 +1183,80 @@ impl SeqModel {
     pub fn toggle_cue_beep(&mut self) -> SeqAction {
         self.cue_beep = !self.cue_beep;
         self.status = if self.cue_beep {
-            "BEEP on — clave marks loop start".into()
+            "BEEP on — sine marks loop start".into()
         } else {
             "BEEP off".into()
         };
-        if self.sequence.is_empty() {
-            return SeqAction::None;
-        }
-        let (events, length_ticks) = self.playback_wire(self.has_pending());
-        SeqAction::Upload {
-            events,
-            length_ticks,
-            launch: self.is_playing(),
-            immediate: false,
-        }
+        SeqAction::CueBeep(self.cue_beep)
     }
 
     pub fn nudge_bpm(&mut self, delta: f32) {
         self.bpm = (self.bpm + delta).clamp(40.0, 240.0);
         self.status = format!("tempo {:.0}", self.bpm);
+    }
+
+    pub fn has_backbone(&self) -> bool {
+        !self.sequence.is_empty()
+    }
+
+    /// Backbone exists and grid editing is allowed (not while REC / REVIEW).
+    pub fn backbone_grid_allowed(&self) -> bool {
+        if !self.has_backbone() || self.is_recording() {
+            return false;
+        }
+        matches!(self.state, SeqState::Playing | SeqState::Stopped)
+    }
+
+    pub fn backbone_grid_row_models(&self) -> &'static [DrumModel] {
+        &BACKBONE_GRID_ROWS
+    }
+
+    pub fn backbone_grid_cell_on(
+        &self,
+        step: usize,
+        row: usize,
+        profile: &midi_core::ControllerProfile,
+    ) -> bool {
+        let midi = backbone_grid_midi_for_row(row, profile);
+        self.sequence.backbone_grid_cell_on(step, row, midi)
+    }
+
+    /// Toggle one sixteenth cell on the backbone drum grid; re-uploads the clip.
+    /// Caller must be on the SeqGrid page (`UiMode::SeqGrid`).
+    pub fn toggle_backbone_grid_cell(
+        &mut self,
+        step: usize,
+        row: usize,
+        profile: &midi_core::ControllerProfile,
+    ) -> SeqAction {
+        if !self.backbone_grid_allowed() {
+            self.status = "GRID needs a locked backbone".into();
+            return SeqAction::None;
+        }
+        if step >= BACKBONE_GRID_STEPS || row >= BACKBONE_GRID_MAX_ROWS {
+            return SeqAction::None;
+        }
+        let midi = backbone_grid_midi_for_row(row, profile);
+        let voice = drum_model_for_note(midi);
+        let changed = self.sequence.toggle_backbone_grid_cell(step, row, midi);
+        if !changed {
+            return SeqAction::None;
+        }
+        self.status = format!(
+            "grid · {} step {}",
+            voice.name(),
+            step + 1
+        );
+        let was_playing = self.state == SeqState::Playing;
+        self.refresh_lines();
+        let (events, length_ticks) = self.playback_wire(false);
+        SeqAction::Upload {
+            events,
+            length_ticks,
+            launch: was_playing,
+            immediate: was_playing,
+            voice_commit: false,
+        }
     }
 
     fn refresh_lines(&mut self) {
@@ -881,37 +1285,6 @@ impl SeqModel {
             SeqState::Stopped => format!("stopped · {span}"),
         };
     }
-}
-
-fn with_cue_beep(
-    mut events: Vec<WireClipEvent>,
-    bpm: f32,
-    length_ticks: u32,
-) -> Vec<WireClipEvent> {
-    let off_tick = seconds_to_ticks(CUE_LEN_SEC, bpm)
-        .max(1)
-        .min(length_ticks.saturating_sub(1).max(1));
-    events.push(WireClipEvent::midi(
-        0,
-        true,
-        CUE_CHANNEL,
-        CUE_NOTE,
-        CUE_VELOCITY,
-    ));
-    events.push(WireClipEvent::midi(
-        off_tick,
-        false,
-        CUE_CHANNEL,
-        CUE_NOTE,
-        0,
-    ));
-    events.sort_by(|a, b| {
-        a.tick
-            .cmp(&b.tick)
-            .then_with(|| a.on.cmp(&b.on))
-            .then_with(|| a.note.cmp(&b.note))
-    });
-    events
 }
 
 fn trim_take_with_gestures(
@@ -1163,6 +1536,250 @@ mod tests {
     use super::*;
 
     #[test]
+    fn quantize_step_wraps_loop_boundary_to_downbeat() {
+        let cycle = 2.0;
+        let step = cycle / BACKBONE_GRID_STEPS as f64; // one bar @ 120 → 16ths
+        assert_eq!(quantize_step(0.0, step, cycle), 0);
+        assert_eq!(quantize_step(0.5, step, cycle), 4); // quarter
+        assert_eq!(quantize_step(2.0, step, cycle), 0); // bar boundary → downbeat
+        // Late hit still in the last 16th cell must not fold to step 0.
+        assert_eq!(quantize_step(2.0 - 1e-9, step, cycle), 15);
+        let late_in_15 = 15.0 * step + step * 0.8;
+        assert_eq!(quantize_step(late_in_15, step, cycle), 15);
+    }
+
+    #[test]
+    fn snap_cycle_len_pads_to_whole_bars() {
+        let mut seq = SeqModel::new();
+        seq.bpm = 120.0;
+        assert!(matches!(seq.toggle_record(), SeqAction::Stop));
+        for t in [0.0_f64, 0.5, 1.0, 1.5] {
+            seq.push_note_at(true, DRUM, 36, 100, t);
+            seq.push_note_at(false, DRUM, 36, 0, t + 0.02);
+        }
+        // Stop a little after the last hit so trim length is not an exact bar.
+        seq.take_started = Some(std::time::Instant::now() - std::time::Duration::from_millis(1800));
+        match seq.toggle_record() {
+            SeqAction::Upload { length_ticks, .. } => {
+                assert_eq!(
+                    length_ticks % (PPQ * 4),
+                    0,
+                    "expected whole bars, ticks={length_ticks}"
+                );
+            }
+            other => panic!("expected upload, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn collapse_strips_sub_sixteenth_chatter() {
+        // Three hits inside one 16th cell (~0.125s at 120) must collapse.
+        let mut ev = vec![
+            RecEvent {
+                t: 0.0,
+                on: true,
+                channel: DRUM,
+                note: 36,
+                velocity: 100,
+            },
+            RecEvent {
+                t: 0.04,
+                on: true,
+                channel: DRUM,
+                note: 36,
+                velocity: 100,
+            },
+            RecEvent {
+                t: 0.08,
+                on: true,
+                channel: DRUM,
+                note: 36,
+                velocity: 100,
+            },
+        ];
+        collapse_drum_repeat_bursts(&mut ev, 120.0);
+        let ons = ev.iter().filter(|e| e.on).count();
+        assert_eq!(ons, 1);
+    }
+
+    #[test]
+    fn collapse_keeps_eighth_hats() {
+        let mut ev: Vec<RecEvent> = (0..8)
+            .map(|i| RecEvent {
+                t: i as f64 * 0.25,
+                on: true,
+                channel: DRUM,
+                note: 42,
+                velocity: 90,
+            })
+            .collect();
+        collapse_drum_repeat_bursts(&mut ev, 120.0);
+        let ons = ev.iter().filter(|e| e.on).count();
+        assert_eq!(ons, 8, "musical 8ths must not be treated as a repeat burst");
+    }
+
+    #[test]
+    fn backbone_quantize_keeps_eighth_spaced_drums() {
+        let mut seq = SeqModel::new();
+        seq.bpm = 120.0;
+        assert!(matches!(seq.toggle_record(), SeqAction::Stop));
+        for t in [0.0_f64, 0.25, 0.5, 0.75] {
+            seq.push_note_at(true, DRUM, 42, 90, t);
+            seq.push_note_at(false, DRUM, 42, 0, t + 0.02);
+        }
+        match seq.toggle_record() {
+            SeqAction::Upload { events, .. } => {
+                let hats = events.iter().filter(|e| e.on && e.note == 42).count();
+                assert_eq!(
+                    hats, 4,
+                    "8th hats should land on four 16th cells, got {events:?}"
+                );
+            }
+            other => panic!("expected upload, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn backbone_quantize_collapses_same_sixteenth_chatter() {
+        let mut seq = SeqModel::new();
+        seq.bpm = 120.0;
+        assert!(matches!(seq.toggle_record(), SeqAction::Stop));
+        // Three onsets inside the first 16th cell → one quantized kick.
+        for t in [0.0_f64, 0.03, 0.06] {
+            seq.push_note_at(true, DRUM, 36, 100, t);
+            seq.push_note_at(false, DRUM, 36, 0, t + 0.01);
+        }
+        match seq.toggle_record() {
+            SeqAction::Upload { events, .. } => {
+                let kicks = events.iter().filter(|e| e.on && e.note == 36).count();
+                assert_eq!(
+                    kicks, 1,
+                    "sub-16th chatter should collapse to one cell, got {events:?}"
+                );
+            }
+            other => panic!("expected upload, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn backbone_grid_allowed_when_playing() {
+        let seq = seeded_backbone();
+        assert_eq!(seq.state, SeqState::Playing);
+        assert!(seq.backbone_grid_allowed());
+    }
+
+    #[test]
+    fn backbone_grid_toggle_after_stop() {
+        let mut seq = seeded_backbone();
+        seq.state = SeqState::Stopped;
+        let profile = midi_core::ControllerProfile::generic();
+        let snare_row = 13;
+        assert!(!seq.backbone_grid_cell_on(4, snare_row, &profile));
+        assert!(matches!(
+            seq.toggle_backbone_grid_cell(4, snare_row, &profile),
+            SeqAction::Upload {
+                launch: false,
+                immediate: false,
+                ..
+            }
+        ));
+        assert!(seq.backbone_grid_cell_on(4, snare_row, &profile));
+        assert!(matches!(
+            seq.toggle_backbone_grid_cell(4, snare_row, &profile),
+            SeqAction::Upload {
+                launch: false,
+                immediate: false,
+                ..
+            }
+        ));
+        assert!(!seq.backbone_grid_cell_on(4, snare_row, &profile));
+    }
+
+    #[test]
+    fn backbone_grid_toggle_while_playing_relaunches_clip() {
+        let mut seq = seeded_backbone();
+        assert_eq!(seq.state, SeqState::Playing);
+        let profile = midi_core::ControllerProfile::generic();
+        let snare_row = 13;
+        assert!(matches!(
+            seq.toggle_backbone_grid_cell(4, snare_row, &profile),
+            SeqAction::Upload {
+                launch: true,
+                immediate: true,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn backbone_grid_kick_row_toggles_every_step() {
+        let kick_row = BACKBONE_GRID_ROWS
+            .iter()
+            .position(|m| *m == DrumModel::Kick)
+            .expect("kick row");
+        let mut seq = seeded_backbone();
+        seq.state = SeqState::Stopped;
+        let profile = midi_core::ControllerProfile::generic();
+        for step in 0..BACKBONE_GRID_STEPS {
+            assert!(!seq.backbone_grid_cell_on(step, kick_row, &profile));
+            assert!(matches!(
+                seq.toggle_backbone_grid_cell(step, kick_row, &profile),
+                SeqAction::Upload { .. }
+            ));
+            assert!(
+                seq.backbone_grid_cell_on(step, kick_row, &profile),
+                "kick step {step} should turn on"
+            );
+            assert!(matches!(
+                seq.toggle_backbone_grid_cell(step, kick_row, &profile),
+                SeqAction::Upload { .. }
+            ));
+            assert!(
+                !seq.backbone_grid_cell_on(step, kick_row, &profile),
+                "kick step {step} should turn off"
+            );
+        }
+    }
+
+    #[test]
+    fn backbone_grid_toggle_off_late_kick_in_last_sixteenth() {
+        let kick_row = BACKBONE_GRID_ROWS
+            .iter()
+            .position(|m| *m == DrumModel::Kick)
+            .expect("kick row");
+        let profile = midi_core::ControllerProfile::generic();
+        let kick_note = profile.note_for_phrase_cell(kick_row);
+        let cycle = 2.0;
+        let step_dt = cycle / BACKBONE_GRID_STEPS as f64;
+        let late_t = 15.0 * step_dt + step_dt * 0.85;
+        let mut seq = SeqModel::new();
+        seq.bpm = 120.0;
+        seq.seed_playing_backbone(
+            vec![RecEvent {
+                t: late_t,
+                on: true,
+                channel: DRUM_CHANNEL,
+                note: kick_note,
+                velocity: 110,
+            }],
+            cycle,
+        );
+        seq.state = SeqState::Stopped;
+        assert!(
+            seq.backbone_grid_cell_on(15, kick_row, &profile),
+            "late kick must light step 15"
+        );
+        assert!(matches!(
+            seq.toggle_backbone_grid_cell(15, kick_row, &profile),
+            SeqAction::Upload { .. }
+        ));
+        assert!(
+            !seq.backbone_grid_cell_on(15, kick_row, &profile),
+            "toggle off must clear late kick on step 15"
+        );
+    }
+
+    #[test]
     fn kaoss_gesture_backbone_uploads_touch_events() {
         let mut seq = SeqModel::new();
         assert!(matches!(seq.toggle_record(), SeqAction::Stop));
@@ -1181,6 +1798,10 @@ mod tests {
             other => panic!("expected upload, got {other:?}"),
         }
         assert_eq!(seq.state, SeqState::Playing);
+        assert!(
+            seq.backbone_grid_allowed(),
+            "grid should be openable as soon as backbone is locked"
+        );
     }
 
     #[test]
@@ -1192,6 +1813,7 @@ mod tests {
         seq.push_note(false, 9, 36, 0);
         assert!(matches!(seq.toggle_record(), SeqAction::Upload { .. }));
         assert_eq!(seq.state, SeqState::Playing);
+        assert!(seq.backbone_grid_allowed());
         assert_eq!(
             seq.chrome_rec_label(),
             ("REC", 0x9d0006),
@@ -1209,7 +1831,7 @@ mod tests {
         assert_eq!(seq.layer_count(), 2);
     }
 
-    const DRUM: u8 = CUE_CHANNEL;
+    const DRUM: u8 = jambox_core::DRUM_CHANNEL;
 
     fn hit(t: f64, note: u8) -> [RecEvent; 2] {
         [
@@ -1539,7 +2161,7 @@ mod tests {
     }
 
     #[test]
-    fn cue_beep_injects_clave_at_loop_start() {
+    fn cue_beep_does_not_inject_clip_midi() {
         let mut seq = SeqModel::new();
         seq.sequence.set_backbone(
             vec![RecEvent {
@@ -1554,47 +2176,68 @@ mod tests {
         );
         seq.state = SeqState::Playing;
         match seq.toggle_cue_beep() {
-            SeqAction::Upload { events, .. } => {
-                assert!(
-                    events.iter().any(|e| {
-                        e.on && e.tick == 0 && e.note == CUE_NOTE && e.channel == CUE_CHANNEL
-                    }),
-                    "playback should include a clave on at tick 0, got {events:?}"
-                );
-                assert!(
-                    events.iter().any(|e| e.on && e.note == 36),
-                    "kick backbone must still be present"
-                );
-            }
-            other => panic!("expected upload with cue, got {other:?}"),
+            SeqAction::CueBeep(true) => {}
+            other => panic!("expected CueBeep, got {other:?}"),
         }
-        let snap = seq.snapshot().expect("sequence should snapshot");
-        assert!(
-            snap.0.iter().all(|e| e.note != CUE_NOTE),
-            "SAVE SEQ / >PAD must not bake the cue into the clip"
+        let (events, _) = seq.playback_wire(false);
+        assert_eq!(
+            events.iter().filter(|e| e.on).count(),
+            1,
+            "only the backbone kick should be in the wire clip"
         );
+        let snap = seq.snapshot().expect("sequence should snapshot");
+        assert_eq!(snap.0.len(), 1, "export must not add a beep note");
     }
 
     #[test]
     fn cue_beep_off_by_default() {
-        let mut seq = SeqModel::new();
-        seq.sequence.set_backbone(
-            vec![RecEvent {
-                t: 0.0,
-                on: true,
-                channel: 9,
-                note: 36,
-                velocity: 100,
-            }],
-            Vec::new(),
-            1.0,
+        let seq = SeqModel::new();
+        assert!(!seq.cue_beep);
+    }
+
+    #[test]
+    fn record_source_defaults_to_both() {
+        let seq = SeqModel::new();
+        assert_eq!(seq.record_source, SeqRecordSource::Both);
+    }
+
+    #[test]
+    fn voice_only_skips_drum_hits_during_overdub() {
+        let mut seq = seeded_backbone();
+        seq.record_source = SeqRecordSource::Voice;
+        assert!(matches!(seq.toggle_record(), SeqAction::Upload { immediate: true, .. }));
+        seq.push_note_at(true, DRUM, 38, 100, 0.25);
+        seq.push_note_at(false, DRUM, 38, 0, 0.27);
+        seq.push_note_at(true, 0, 60, 100, 0.5);
+        seq.push_note_at(false, 0, 60, 0, 0.7);
+        assert_eq!(seq.recorded_on_notes(), vec![60]);
+        let (events, _, _) = expect_upload(seq.toggle_record());
+        assert!(
+            events.iter().any(|e| e.on && e.note == 60 && e.channel != DRUM),
+            "melody should land in the take"
         );
-        seq.state = SeqState::Stopped;
-        match seq.toggle_play() {
-            SeqAction::Upload { events, .. } => {
-                assert!(events.iter().all(|e| e.note != CUE_NOTE));
-            }
-            other => panic!("expected upload, got {other:?}"),
-        }
+        assert!(
+            !events.iter().any(|e| e.on && e.note == 38),
+            "drum hits must not enter the take when SRC=VOICE"
+        );
+        // Playback of the prior backbone kick is still in the clip.
+        assert!(
+            events.iter().any(|e| e.on && e.note == 36 && e.channel == DRUM),
+            "already-recorded drums must still play"
+        );
+    }
+
+    #[test]
+    fn drums_only_skips_melody_and_gestures() {
+        let mut seq = seeded_backbone();
+        seq.record_source = SeqRecordSource::Drums;
+        assert!(matches!(seq.toggle_record(), SeqAction::Upload { immediate: true, .. }));
+        seq.push_note_at(true, 0, 72, 110, 0.2);
+        seq.push_note_at(false, 0, 72, 0, 0.4);
+        seq.push_gesture(GesturePhase::Down, 1, 0.3, 0.5, 0);
+        seq.push_note_at(true, DRUM, 37, 100, 0.5);
+        seq.push_note_at(false, DRUM, 37, 0, 0.52);
+        assert_eq!(seq.recorded_on_notes(), vec![37]);
+        assert_eq!(seq.recorded_gesture_count(), 0);
     }
 }

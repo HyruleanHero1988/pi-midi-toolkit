@@ -15,6 +15,8 @@
 #![forbid(unsafe_code)]
 
 mod arp;
+mod br;
+mod space;
 mod clip;
 mod command;
 mod drums;
@@ -22,9 +24,13 @@ mod engine;
 mod fm;
 mod fx;
 mod kaoss;
+mod tempo_fx;
 mod mix;
+mod osc;
 mod punch;
 mod repeat;
+mod seq_cue;
+mod track_preview;
 mod transport;
 mod voice;
 mod wavetable;
@@ -33,11 +39,24 @@ pub use arp::{
     walk_notes, ArpDivision, ArpEvent, ArpOrder, Arpeggiator, MAX_ARP_EVENTS_PER_BLOCK,
     MAX_ARP_OCTAVES, MAX_ARP_POOL, MAX_ARP_STEPS,
 };
-pub use clip::{
-    Clip, ClipEvent, ClipEventKind, ClipSlot, ClipVoice, LaunchMode, Sequencer, MAX_CLIPS,
-    SEQ_CLIP_SLOT, SEQ_DRUM_MIX_SLOT, SEQ_KAOSS_MIX_SLOT,
+pub use space::{
+    pack_space_param, space_slider_index, SpacePosition, SpaceSpatializer, SPACE_SLIDER_COUNT,
+    SPACE_SLIDER_LABELS, SPACE_UI_ATTACK, SPACE_UI_DIST, SPACE_UI_ELEV, SPACE_UI_LEVEL,
+    SPACE_UI_MORPH, SPACE_UI_TONE,
 };
-pub use mix::{morph_side, note_sweep, sweep_gains, width_gains, MixSource};
+pub use br::{
+    br_slider_index, br_ui_param_index, pack_br_param, stack_octave_gain, unpack_br_param,
+    br_poly_gain, br_unison_spread_half_cents, br_unison_voice_cents, unison_voice_mix,
+    BrPatch, BrPreset, BrSynth, BR_PAGE_LABELS, BR_UNISON_SPREAD_MAX_CENTS,
+    BR_PARAM_COUNT, BR_PRESET_COUNT, BR_PRESETS, BR_SLIDER_LABELS, BR_SLIDERS_PER_PAGE,
+    BR_UNISON_MAX, MAX_BR_VOICES,
+};
+pub use clip::{
+    Clip, ClipEvent, ClipEventKind, ClipSlot, ClipVoice, LaunchMode, SeqLoopCue, Sequencer,
+    MAX_CLIPS, SEQ_CLIP_SLOT, SEQ_DRUM_MIX_SLOT, SEQ_KAOSS_MIX_SLOT,
+};
+pub use mix::{morph_side, note_presence, note_sweep, sweep_gains, width_gains, MixSource};
+pub use osc::{br_saw_pulse_mix, goertzel_mag, poly_blep, pulse_polyblep, saw_polyblep};
 pub use command::{
     Command, EmitMode, FxParam, FxTarget, ScheduledCommand, SynthParam, MAX_BLOCK_COMMANDS,
 };
@@ -61,7 +80,15 @@ pub use fm::{
     unpack_fm_link, FmOpParams, FmPatch, FmRecipe, FmSynth, CLANG_LABELS, CLANG_RATIOS,
     FM_OP_COUNT, LEGACY_FM_OP_COUNT, FM_RECIPES, FM_RECIPE_COUNT, MAX_FM_VOICES, OP_COLORS, OP_NAMES,
 };
-pub use fx::{FxParams, FxUnit};
+pub use fx::{
+    FxParams, FxUnit, DELAY_TIME_SEC_MIN, DELAY_TIME_SEC_SPAN, FLANGER_RATE_HZ_MIN,
+    FLANGER_RATE_HZ_SPAN,
+};
+pub use tempo_fx::{
+    tempo_fx_delay_sec, tempo_fx_delay_unit, tempo_fx_flanger_rate_unit, tempo_fx_grid_index,
+    tempo_fx_grid_label, tempo_fx_lfo_hz, tempo_fx_tone_lfo_unit, TEMPO_FX_GRID_BEATS,
+    TEMPO_FX_GRID_LABELS, TEMPO_FX_GRID_TICKS,
+};
 pub use kaoss::{
     apply_center_deadzone, kaoss_scale, kaoss_scale_index_by_id, migrate_legacy_scale_index,
     note_at_x, note_index_at_x, pack_xy, scale_notes, slew_bend, stick_note_x, tone_at_y,
@@ -74,8 +101,10 @@ pub use repeat::{
     hw_repeat_owner, note_from_hw_repeat_owner, RepeatDivision, RepeatEvent, RepeatRack,
     HW_REPEAT_OWNER_BASE, MAX_REPEAT_EVENTS_PER_BLOCK, MAX_REPEAT_LANES,
 };
+pub use seq_cue::SeqCueClick;
+pub use track_preview::TrackPreview;
 pub use transport::{Quantize, Transport, PPQ};
-pub use voice::{release_drift_semis, VoicePool, MAX_VOICES};
+pub use voice::{release_drift_semis, VoiceContext, VoicePool, MAX_VOICES};
 pub use wavetable::{WaveBank, TABLE_MASK, TABLE_PEAK, TABLE_SIZE};
 
 /// MIDI channel used for drum voices (channel 10, zero-based).

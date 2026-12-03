@@ -24,6 +24,8 @@ pub enum FxTarget {
     DrumGroup,
     /// Master mix bus.
     Bus,
+    /// Clip slot insert (phrase pad or SEQ).
+    Clip(u8),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,6 +40,13 @@ pub enum FxParam {
     FlangerRate,
     FlangerDepth,
     FlangerFb,
+    ChorusMix,
+    ChorusRate,
+    ChorusDepth,
+    PhaserMix,
+    PhaserRate,
+    PhaserDepth,
+    PhaserFb,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,6 +55,10 @@ pub enum SynthParam {
     Tone,
     Level,
     Attack,
+    /// 0..1 → exponential decay time (peak → sustain while gated).
+    Decay,
+    /// 0..1 sustain *level* after decay (not the sustain pedal — see [`Self::Sustain`]).
+    SustainLevel,
     Release,
     /// 0..1, center 0.5. Each note glides this far in semitones across its release.
     /// 0 = −12 st, 0.5 = none, 1 = +12 st.
@@ -95,8 +108,29 @@ pub enum SynthParam {
     FmHit,
     /// Selected-op audio mix (how much you hear it).
     FmTail,
+    /// Selected-op sustain level (held level while the key is down).
+    FmSustain,
     /// FM stereo width 0..1 (key-tracked pan). 0 = dual mono.
     FmWidth,
+    /// ≥0.5 enables last-note-wins mono + legato for live FM keys.
+    FmMono,
+    /// 0..1 portamento time while mono (0 = instant).
+    FmGlide,
+    /// 0 = wavetable melody, 1 = BR (Blade Runner) engine.
+    BrEnable,
+    /// 0 = normal keys panning, 1 = binaural SPACE mode on the keys bus.
+    SpaceEnable,
+    /// Pad X 0..1 for spatial azimuth (center 0.5).
+    SpacePadX,
+    /// Pad Y 0..1 for front/back (1 = front).
+    SpacePadY,
+    /// Packed SPACE slider: index in the integer part, 0..1 ×0.01 in the fraction.
+    SpaceParam,
+    /// Preset index as a raw number. See `br::BR_PRESETS`.
+    BrPreset,
+    /// Packed BR knob: index 0..21 in the integer part, 0..1 unit ×0.01 in the fraction.
+    /// See `br::pack_br_param`.
+    BrParam,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -192,6 +226,10 @@ pub enum Command {
     SetPunchHistory {
         enabled: bool,
     },
+    /// Mix the pre-punch bus alongside the wet FX chain. Default off.
+    SetPunchDry {
+        enabled: bool,
+    },
     /// Dry capture on the headphone output. The audio callback skips render.
     SetInputBypass {
         enabled: bool,
@@ -230,6 +268,14 @@ pub enum Command {
     SetClipGain {
         slot: u8,
         value: f32,
+    },
+    /// SEQ mode loop-start click (sine on the master bus; not the drum kit).
+    SetSeqCueBeep {
+        enabled: bool,
+    },
+    /// Internal: fire one cue click at `frame_in_block`.
+    SeqCueClick {
+        accent: bool,
     },
     StartRepeat {
         owner: u32,
@@ -278,6 +324,7 @@ pub enum Command {
         mode: u8,
     },
     /// Enable/configure the key-relative arpeggiator.
+    /// `capture` false keeps latched playback running without reseeding from live notes.
     SetArp {
         enabled: bool,
         latch: bool,
@@ -285,6 +332,7 @@ pub enum Command {
         division: u8,
         octaves: u8,
         gate: u8,
+        capture: bool,
     },
     SetArpStep {
         index: u8,

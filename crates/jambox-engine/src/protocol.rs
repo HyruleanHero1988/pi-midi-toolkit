@@ -66,6 +66,9 @@ pub enum Request {
     PunchHistory {
         enabled: bool,
     },
+    PunchDry {
+        enabled: bool,
+    },
     InputBypass {
         enabled: bool,
     },
@@ -122,6 +125,12 @@ pub enum Request {
         slot: u8,
         value: f32,
     },
+    TrackPreview {
+        path: String,
+        #[serde(default = "default_preview_secs")]
+        max_secs: f32,
+    },
+    TrackPreviewStop,
     Status,
     /// Inject MIDI as if it arrived on the hardware input (touch/KAOSS, tests).
     Midi {
@@ -196,6 +205,15 @@ pub enum Request {
     },
     /// Drop and reopen the ALSA/cpal output stream without resetting engine state.
     AudioReopen,
+    /// List live audio outputs + current filter / connected card.
+    AudioDevices,
+    /// Change audio output and/or capture filter and reopen.
+    AudioSelect {
+        #[serde(default)]
+        output: Option<String>,
+        #[serde(default)]
+        input: Option<String>,
+    },
     /// List live MIDI ports and the filters the engine is watching.
     MidiPorts,
     /// Change IN/OUT name filters. Empty input = every class-compliant USB MIDI device.
@@ -245,6 +263,9 @@ pub enum Request {
         slots: [u8; 16],
         latch: bool,
     },
+    SeqCueBeep {
+        enabled: bool,
+    },
     SetArp {
         enabled: bool,
         latch: bool,
@@ -254,6 +275,8 @@ pub enum Request {
         octaves: u8,
         #[serde(default = "default_arp_gate")]
         gate: u8,
+        #[serde(default = "default_arp_capture")]
+        capture: bool,
     },
     SetArpStep {
         index: u8,
@@ -271,6 +294,14 @@ pub enum Request {
         #[serde(default)]
         sub_hz: f32,
     },
+    /// Fan-out UI automation (lab harness). Relayed to every connected client.
+    Ui {
+        action: String,
+    },
+}
+
+fn default_preview_secs() -> f32 {
+    30.0
 }
 
 const fn default_velocity() -> u8 {
@@ -301,6 +332,10 @@ const fn default_arp_gate() -> u8 {
     90
 }
 
+const fn default_arp_capture() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum FxTargetSpec {
@@ -308,6 +343,7 @@ pub enum FxTargetSpec {
     Drum { index: u8 },
     DrumGroup,
     Bus,
+    Clip { slot: u8 },
 }
 
 impl From<FxTargetSpec> for FxTarget {
@@ -317,6 +353,7 @@ impl From<FxTargetSpec> for FxTarget {
             FxTargetSpec::Drum { index } => FxTarget::Drum(index),
             FxTargetSpec::DrumGroup => FxTarget::DrumGroup,
             FxTargetSpec::Bus => FxTarget::Bus,
+            FxTargetSpec::Clip { slot } => FxTarget::Clip(slot),
         }
     }
 }
@@ -389,7 +426,10 @@ pub enum Response {
     /// Unsolicited: a MIDI event the engine heard (notes already went to DSP).
     Midi(MidiNotice),
     MidiPorts(jambox_protocol::MidiPortsReply),
+    AudioDevices(jambox_protocol::AudioDevicesReply),
     Scope(jambox_protocol::ScopeReply),
+    /// Relayed UI automation action (see [`Request::Ui`]).
+    Ui { action: String },
 }
 
 /// UI-facing MIDI echo. DSP already applied the mapped command.
@@ -530,6 +570,10 @@ pub struct StatusReply {
     pub arp_len: u8,
     #[serde(default)]
     pub arp_steps: [i8; 16],
+    #[serde(default)]
+    pub br_pre_limit_peak: f32,
+    #[serde(default)]
+    pub br_out_peak: f32,
 }
 
 /// What the control thread decides to do with a request.
@@ -583,6 +627,11 @@ pub enum Decoded {
     },
     /// Rebuild the host audio device stream (engine + rings stay up).
     AudioReopen,
+    AudioDevices,
+    AudioSelect {
+        output: Option<String>,
+        input: Option<String>,
+    },
     MidiPorts,
     MidiSelect {
         input: Option<String>,
@@ -615,9 +664,18 @@ pub enum Decoded {
     PunchPads {
         armed: bool,
     },
+    TrackPreview {
+        path: String,
+        max_secs: f32,
+    },
+    TrackPreviewStop,
     DrumRepeat {
         slots: [u8; 16],
         latch: bool,
+    },
+    /// Relay a UI automation action to every connected client.
+    Ui {
+        action: String,
     },
 }
 
@@ -639,6 +697,7 @@ pub fn parse_mode(value: &str) -> LaunchMode {
 fn clip_voice_from_wire(voice: jambox_protocol::WireClipVoice) -> jambox_core::ClipVoice {
     jambox_core::ClipVoice {
         locked: voice.locked,
+        fm: voice.fm,
         morph_a: voice.morph_a,
         morph_b: voice.morph_b,
         morph: voice.morph,
@@ -647,6 +706,8 @@ fn clip_voice_from_wire(voice: jambox_protocol::WireClipVoice) -> jambox_core::C
         delay_mix: voice.delay_mix,
         reverb_mix: voice.reverb_mix,
         flanger_mix: voice.flanger_mix,
+        chorus_mix: voice.chorus_mix,
+        phaser_mix: voice.phaser_mix,
         release_drift: voice.release_drift.map(|v| v.clamp(0.0, 1.0)),
     }
 }
@@ -657,6 +718,8 @@ fn parse_synth_param(name: &str) -> Option<SynthParam> {
         "tone" => SynthParam::Tone,
         "level" => SynthParam::Level,
         "attack" => SynthParam::Attack,
+        "decay" => SynthParam::Decay,
+        "sustain_level" => SynthParam::SustainLevel,
         "release" => SynthParam::Release,
         "release_drift" => SynthParam::ReleaseDrift,
         "vibrato_depth" => SynthParam::VibratoDepth,
@@ -685,7 +748,17 @@ fn parse_synth_param(name: &str) -> Option<SynthParam> {
         "fm_clang" => SynthParam::FmClang,
         "fm_hit" => SynthParam::FmHit,
         "fm_tail" => SynthParam::FmTail,
+        "fm_sustain" => SynthParam::FmSustain,
         "fm_width" => SynthParam::FmWidth,
+        "fm_mono" => SynthParam::FmMono,
+        "fm_glide" => SynthParam::FmGlide,
+        "br_enable" => SynthParam::BrEnable,
+        "br_preset" => SynthParam::BrPreset,
+        "br_param" => SynthParam::BrParam,
+        "space_enable" => SynthParam::SpaceEnable,
+        "space_pad_x" => SynthParam::SpacePadX,
+        "space_pad_y" => SynthParam::SpacePadY,
+        "space_param" => SynthParam::SpaceParam,
         _ => return None,
     })
 }
@@ -748,6 +821,13 @@ fn parse_fx_param(name: &str) -> Option<FxParam> {
         "flanger_rate" => FxParam::FlangerRate,
         "flanger_depth" => FxParam::FlangerDepth,
         "flanger_fb" => FxParam::FlangerFb,
+        "chorus_mix" => FxParam::ChorusMix,
+        "chorus_rate" => FxParam::ChorusRate,
+        "chorus_depth" => FxParam::ChorusDepth,
+        "phaser_mix" => FxParam::PhaserMix,
+        "phaser_rate" => FxParam::PhaserRate,
+        "phaser_depth" => FxParam::PhaserDepth,
+        "phaser_fb" => FxParam::PhaserFb,
         _ => return None,
     })
 }
@@ -844,6 +924,7 @@ pub fn decode(request: Request) -> Result<Decoded, String> {
         }
         Request::PunchBufferPrio { mode } => Decoded::Command(Command::SetPunchBufferPrio { mode }),
         Request::PunchHistory { enabled } => Decoded::Command(Command::SetPunchHistory { enabled }),
+        Request::PunchDry { enabled } => Decoded::Command(Command::SetPunchDry { enabled }),
         Request::InputBypass { enabled } => Decoded::Command(Command::SetInputBypass { enabled }),
         Request::PunchRptMode { mode } => Decoded::Command(Command::SetPunchRptMode { mode }),
         Request::PunchGrid { mode } => Decoded::Command(Command::SetPunchGrid { mode }),
@@ -895,6 +976,11 @@ pub fn decode(request: Request) -> Result<Decoded, String> {
         }),
         Request::StopAllClips => Decoded::Command(Command::StopAllClips),
         Request::ClipGain { slot, value } => Decoded::Command(Command::SetClipGain { slot, value }),
+        Request::TrackPreview { path, max_secs } => Decoded::TrackPreview {
+            path,
+            max_secs: max_secs.clamp(1.0, 120.0),
+        },
+        Request::TrackPreviewStop => Decoded::TrackPreviewStop,
         Request::Status => Decoded::StatusRequest,
         Request::Scope { wave, sub_hz } => Decoded::Scope { wave, sub_hz },
         Request::KaossScale {
@@ -978,6 +1064,8 @@ pub fn decode(request: Request) -> Result<Decoded, String> {
             division: map_repeat_division(division),
         },
         Request::AudioReopen => Decoded::AudioReopen,
+        Request::AudioDevices => Decoded::AudioDevices,
+        Request::AudioSelect { output, input } => Decoded::AudioSelect { output, input },
         Request::MidiPorts => Decoded::MidiPorts,
         Request::MidiSelect { input, output } => Decoded::MidiSelect { input, output },
         Request::ChannelMap { bits } => Decoded::ChannelMap { bits },
@@ -1002,6 +1090,8 @@ pub fn decode(request: Request) -> Result<Decoded, String> {
             stick_y_range,
         },
         Request::DrumRepeat { slots, latch } => Decoded::DrumRepeat { slots, latch },
+        Request::Ui { action } => Decoded::Ui { action },
+        Request::SeqCueBeep { enabled } => Decoded::Command(Command::SetSeqCueBeep { enabled }),
         Request::SetArp {
             enabled,
             latch,
@@ -1009,6 +1099,7 @@ pub fn decode(request: Request) -> Result<Decoded, String> {
             division,
             octaves,
             gate,
+            capture,
         } => Decoded::Command(Command::SetArp {
             enabled,
             latch,
@@ -1016,6 +1107,7 @@ pub fn decode(request: Request) -> Result<Decoded, String> {
             division: ArpDivision::from_name(&division).as_u8(),
             octaves,
             gate,
+            capture,
         }),
         Request::SetArpStep { index, interval } => {
             Decoded::Command(Command::SetArpStep { index, interval })
@@ -1112,6 +1204,15 @@ mod tests {
                 assert_eq!(source, 0);
                 assert!(active);
             }
+            _ => panic!("wrong decode"),
+        }
+    }
+
+    #[test]
+    fn punch_dry_decodes() {
+        let d = decode_line(r#"{"cmd":"punch_dry","enabled":true}"#);
+        match d {
+            Decoded::Command(Command::SetPunchDry { enabled }) => assert!(enabled),
             _ => panic!("wrong decode"),
         }
     }
@@ -1252,9 +1353,20 @@ mod tests {
                 latch: true,
                 octaves: 2,
                 gate: 90,
+                capture: true,
                 ..
             }) => {}
             _ => panic!("wrong decode"),
+        }
+        let d = decode_line(
+            r#"{"cmd":"set_arp","enabled":true,"latch":true,"order":"up","division":"quarter","octaves":0,"gate":64,"capture":false}"#,
+        );
+        match d {
+            Decoded::Command(Command::SetArp {
+                capture: false,
+                ..
+            }) => {}
+            _ => panic!("capture:false must decode"),
         }
     }
 

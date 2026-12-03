@@ -1,0 +1,20 @@
+[package]
+name = "pidi-tracks"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "USB/local audio library: scan, tags, copy, RAM decode for PiDI"
+
+[dependencies]
+symphonia = { version = "=0.5.3", default-features = false, features = ["wav", "flac", "mp3"] }
+symphonia-core = "=0.5.3"
+symphonia-metadata = "=0.5.3"
+symphonia-bundle-mp3 = "=0.5.3"
+symphonia-bundle-flac = "=0.5.3"
+symphonia-format-wav = "=0.5.3"
+encoding_rs = "=0.8.33"
+hound = "3.5"
+thiserror = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = { workspace = true }

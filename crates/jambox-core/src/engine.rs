@@ -6,24 +6,25 @@
 
 use midi_core::MidiEvent;
 
+use crate::arp::{ArpDivision, ArpEvent, ArpOrder, Arpeggiator, MAX_ARP_EVENTS_PER_BLOCK};
 use crate::clip::{
-    Clip, ClipEventKind, ClipVoice, LaunchMode, SeqEvent, Sequencer, MAX_CLIPS, MAX_SLOT_RELEASES,
-    SEQ_KAOSS_MIX_SLOT,
+    Clip, ClipEventKind, ClipVoice, LaunchMode, SeqEvent, SeqLoopCue, Sequencer, MAX_CLIPS,
+    MAX_SLOT_RELEASES, SEQ_CLIP_SLOT, SEQ_KAOSS_MIX_SLOT,
 };
-use crate::mix::MixSource;
+use crate::seq_cue::SeqCueClick;
 use crate::command::{
     Command, EmitMode, FxParam, FxTarget, ScheduledCommand, SynthParam, MAX_BLOCK_COMMANDS,
 };
 use crate::drums::{
     drum_model_for_note, DrumKit, DrumMacros, DrumModel, DRUM_MODEL_COUNT, MAX_DRUM_HITS,
 };
+use crate::br::BrSynth;
+use crate::space::SpaceSpatializer;
 use crate::fm::FmSynth;
 use crate::fx::{FxParams, FxUnit};
-use crate::punch::{boost_send_mix, PunchRack, PunchSource, PUNCH_PAD_COUNT};
-use crate::arp::{
-    ArpDivision, ArpEvent, ArpOrder, Arpeggiator, MAX_ARP_EVENTS_PER_BLOCK,
-};
 use crate::kaoss::{unpack_xy, KaossMapper, LatestTouch, TouchDelta};
+use crate::mix::MixSource;
+use crate::punch::{boost_send_mix, PunchRack, PunchSource, PUNCH_PAD_COUNT};
 use crate::repeat::{
     note_from_hw_repeat_owner, RepeatEvent, RepeatRack, MAX_REPEAT_EVENTS_PER_BLOCK,
 };
@@ -51,6 +52,8 @@ const REPEAT_QUANTIZE_START: bool = true;
 
 const ATTACK_SEC_MIN: f32 = 0.002;
 const ATTACK_SEC_MAX: f32 = 0.400;
+const DECAY_SEC_MIN: f32 = 0.010;
+const DECAY_SEC_MAX: f32 = 1.200;
 const RELEASE_SEC_MIN: f32 = 0.010;
 const RELEASE_SEC_MAX: f32 = 0.800;
 
@@ -219,6 +222,10 @@ pub struct EngineStatus {
     pub arp_len: u8,
     /// Intervals from the root, in press order. Unused slots stay 0.
     pub arp_steps: [i8; crate::arp::MAX_ARP_STEPS],
+    /// BR master bus peak before the safety limiter (0 when BR is idle).
+    pub br_pre_limit_peak: f32,
+    /// BR master bus peak after the limiter.
+    pub br_out_peak: f32,
 }
 
 pub struct JamboxEngine {
@@ -227,6 +234,10 @@ pub struct JamboxEngine {
     voices: VoicePool,
     fm: FmSynth,
     fm_enabled: bool,
+    br: BrSynth,
+    br_enabled: bool,
+    space: SpaceSpatializer,
+    space_enabled: bool,
     drums: DrumKit,
     sequencer: Sequencer,
     repeats: RepeatRack,
@@ -247,6 +258,8 @@ pub struct JamboxEngine {
 
     key_bus: Vec<f32>,
     key_bus_r: Vec<f32>,
+    seq_key_bus: Vec<f32>,
+    seq_key_bus_r: Vec<f32>,
     drum_bus: Vec<f32>,
     group_buf: Vec<f32>,
     group_buf_r: Vec<f32>,
@@ -275,6 +288,11 @@ pub struct JamboxEngine {
     input_bypass: bool,
     clip_gain: [f32; MAX_CLIPS],
     attack_sec: f32,
+    /// Global wavetable ADSR decay (all keys/clips share this for now).
+    /// Future: per-target envelopes (bass vs melody) without changing stage math.
+    decay_sec: f32,
+    /// Global sustain level 0..1 (1 = no dip after attack — legacy AR shape).
+    sustain_level: f32,
     release_sec: f32,
     vib_depth_semis: f32,
     vib_rate_hz: f32,
@@ -293,18 +311,54 @@ pub struct JamboxEngine {
     arp_emit: EmitMode,
     /// Last arp pitch the engine actually sounded — released before the next step.
     arp_live: Option<(u8, u8)>,
+    seq_cue_beep: bool,
+    seq_cue_click: SeqCueClick,
+    pub track_preview: crate::track_preview::TrackPreview,
+    seq_loop_cues: [SeqLoopCue; 8],
     status: EngineStatus,
 }
 
 /// Keys carry a stereo image (`key_bus` / `key_bus_r`); kit and mic punch run mono.
 fn new_punch_racks(sr: f32) -> [PunchRack; PunchSource::COUNT] {
     std::array::from_fn(|i| {
-        if i == PunchSource::Keys as usize {
+        if i == PunchSource::Keys as usize || i == PunchSource::Seq as usize {
             PunchRack::new_stereo(sr)
         } else {
             PunchRack::new(sr)
         }
     })
+}
+
+/// Wet clip-insert tails — route SEQ slot onto the SEQ punch bus.
+fn flush_clip_fx_tails(
+    units: &mut [FxUnit],
+    already: &[usize],
+    already_n: usize,
+    scratch: &mut [f32],
+    live_l: &mut [f32],
+    live_r: &mut [f32],
+    seq_l: &mut [f32],
+    seq_r: &mut [f32],
+    n: usize,
+) {
+    for (slot, fx) in units.iter_mut().enumerate() {
+        if already[..already_n].contains(&slot) || !fx.has_tail() {
+            continue;
+        }
+        scratch[..n].iter_mut().for_each(|s| *s = 0.0);
+        fx.process(&mut scratch[..n]);
+        if slot == SEQ_CLIP_SLOT as usize {
+            for j in 0..n {
+                seq_l[j] += scratch[j];
+                seq_r[j] += scratch[j];
+            }
+        } else {
+            for j in 0..n {
+                live_l[j] += scratch[j];
+                live_r[j] += scratch[j];
+            }
+        }
+    }
 }
 
 /// Keep wet insert tanks moving after the last voice in a group goes idle,
@@ -384,6 +438,10 @@ impl JamboxEngine {
             voices: VoicePool::new(),
             fm: FmSynth::new(),
             fm_enabled: false,
+            br: BrSynth::new(sr),
+            br_enabled: false,
+            space: SpaceSpatializer::new(sr),
+            space_enabled: false,
             drums: DrumKit::new(sr),
             sequencer: Sequencer::new(),
             repeats: RepeatRack::new(),
@@ -401,6 +459,8 @@ impl JamboxEngine {
             clip_baked: [false; MAX_CLIPS],
             key_bus: vec![0.0; MAX_BLOCK],
             key_bus_r: vec![0.0; MAX_BLOCK],
+            seq_key_bus: vec![0.0; MAX_BLOCK],
+            seq_key_bus_r: vec![0.0; MAX_BLOCK],
             drum_bus: vec![0.0; MAX_BLOCK],
             group_buf: vec![0.0; MAX_BLOCK],
             group_buf_r: vec![0.0; MAX_BLOCK],
@@ -447,6 +507,8 @@ impl JamboxEngine {
             input_bypass: false,
             clip_gain: [1.0; MAX_CLIPS],
             attack_sec: 0.012,
+            decay_sec: 0.080,
+            sustain_level: 1.0,
             release_sec: 0.030,
             vib_depth_semis: 0.5,
             vib_rate_hz: 5.0,
@@ -463,6 +525,14 @@ impl JamboxEngine {
             kaoss_emit: EmitMode::Local,
             arp_emit: EmitMode::Both,
             arp_live: None,
+            seq_cue_beep: false,
+            seq_cue_click: SeqCueClick::new(sr),
+            track_preview: crate::track_preview::TrackPreview::default(),
+            seq_loop_cues: [SeqLoopCue {
+                slot: 0,
+                frame: 0,
+                accent: true,
+            }; 8],
             status: EngineStatus::default(),
         }
     }
@@ -618,17 +688,24 @@ impl JamboxEngine {
         let punch_prio = self.punch[0].buffer_prio();
         let punch_rpt_mode = self.punch[0].rpt_mode();
         let punch_grid = self.punch[0].grid_mode();
+        let punch_dry = self.punch[0].dry();
         self.punch = new_punch_racks(sr);
         for rack in &mut self.punch {
             rack.set_buffer_prio(punch_prio);
             rack.set_rpt_mode(punch_rpt_mode);
             rack.set_grid_mode(punch_grid);
+            rack.set_dry(punch_dry);
         }
         for (src, amounts) in punch_amounts.iter().enumerate() {
             for (i, amount) in amounts.iter().enumerate() {
                 self.punch[src].set_amount(i as u8, *amount);
             }
         }
+        let space_on = self.space_enabled;
+        let space_pos = self.space.position();
+        self.space = SpaceSpatializer::new(sr);
+        self.space.set_enabled(space_on);
+        self.space.set_position(space_pos);
         self.voices.silence();
         self.fm.silence();
         self.drums.silence();
@@ -653,6 +730,11 @@ impl JamboxEngine {
                 .unwrap_or_default(),
             FxTarget::DrumGroup => self.drum_group_fx.params(),
             FxTarget::Bus => self.bus_fx.params(),
+            FxTarget::Clip(i) => self
+                .clip_fx
+                .get(i as usize)
+                .map(|f| f.params())
+                .unwrap_or_default(),
         }
     }
 
@@ -682,12 +764,23 @@ impl JamboxEngine {
         }
 
         if self.transport.running() {
-            let n = self.sequencer.collect(
+            let (n, cue_n) = self.sequencer.collect(
                 &self.transport,
                 block_start,
                 frames as u32,
                 &mut self.seq_scratch,
+                Some(&mut self.seq_loop_cues),
             );
+            if self.seq_cue_beep {
+                for cue in self.seq_loop_cues.iter().take(cue_n) {
+                    if cue.slot == SEQ_CLIP_SLOT as usize {
+                        self.timeline.push((
+                            cue.frame.min(frames as u32 - 1),
+                            Command::SeqCueClick { accent: cue.accent },
+                        ));
+                    }
+                }
+            }
             for i in 0..n {
                 let ev = self.seq_scratch[i];
                 let frame = ev.frame.min(frames as u32 - 1);
@@ -832,14 +925,23 @@ impl JamboxEngine {
             .iter()
             .chain(self.stereo_r[..frames].iter())
             .fold(0.0f32, |m, v| m.max(v.abs()));
+        let (br_pre, br_out) = if self.br_enabled || self.br.active_count() > 0 {
+            self.br.meter_peaks()
+        } else {
+            (0.0, 0.0)
+        };
         self.status = EngineStatus {
             position: self.transport.position(),
             bpm: self.transport.bpm() as f32,
-            active_voices: (self.voices.active_count() + self.fm.active_count()) as u16,
+            active_voices: (self.voices.active_count()
+                + self.fm.active_count()
+                + self.br.active_count()) as u16,
             active_drums: self.drums.active_count() as u16,
             active_repeats: self.repeats.active_count() as u16,
             playing_clips: self.sequencer.playing_count() as u16,
             peak,
+            br_pre_limit_peak: br_pre,
+            br_out_peak: br_out,
             arp_enabled: self.arp.enabled(),
             arp_latched: self.arp.latched(),
             arp_root: self.arp.root(),
@@ -884,6 +986,8 @@ impl JamboxEngine {
             clip_baked,
             key_bus,
             key_bus_r,
+            ref mut seq_key_bus,
+            ref mut seq_key_bus_r,
             drum_bus,
             group_buf,
             group_buf_r,
@@ -900,6 +1004,8 @@ impl JamboxEngine {
             stereo_width,
             clip_gain,
             attack_sec,
+            decay_sec,
+            sustain_level,
             release_sec,
             vib_depth_semis,
             vib_rate_hz,
@@ -918,6 +1024,8 @@ impl JamboxEngine {
         let sr = transport.sample_rate() as f32;
         key_bus[..n].iter_mut().for_each(|s| *s = 0.0);
         key_bus_r[..n].iter_mut().for_each(|s| *s = 0.0);
+        seq_key_bus[..n].iter_mut().for_each(|s| *s = 0.0);
+        seq_key_bus_r[..n].iter_mut().for_each(|s| *s = 0.0);
         drum_bus[..n].iter_mut().for_each(|s| *s = 0.0);
 
         // Wheel or screen — whichever asks for more, matching Python `max(_mod, _vib_always)`.
@@ -943,6 +1051,8 @@ impl JamboxEngine {
             release_drift_semis: *release_drift_semis,
             bend_slew_dt: dt,
             attack_sec: *attack_sec,
+            decay_sec: *decay_sec,
+            sustain_level: *sustain_level,
             release_sec: *release_sec,
             live_gain: *level,
             clip_gains: *clip_gain,
@@ -1013,11 +1123,7 @@ impl JamboxEngine {
                 let t = &clip_table[slot];
                 (t, t, t)
             } else {
-                (
-                    bank.morph_table(),
-                    bank.table(morph_a),
-                    bank.table(morph_b),
-                )
+                (bank.morph_table(), bank.table(morph_a), bank.table(morph_b))
             };
             voices.render_clip_stereo(
                 slot,
@@ -1028,7 +1134,8 @@ impl JamboxEngine {
                 &mut group_buf_r[..n],
                 ctx,
             );
-            let fx = if locked {
+            let seq_clip = slot == SEQ_CLIP_SLOT as usize;
+            let fx = if locked || seq_clip {
                 used_clip_fx[used_clip_fx_n] = slot;
                 used_clip_fx_n += 1;
                 clip_fx.get_mut(slot)
@@ -1036,7 +1143,19 @@ impl JamboxEngine {
                 unlocked_voice_fx = Some(bank.nearer_index());
                 voice_fx.get_mut(bank.nearer_index())
             };
-            mix_group_fx(fx, &mut group_buf[..n], &mut group_buf_r[..n], key_bus, key_bus_r, n);
+            let (dest_l, dest_r) = if seq_clip {
+                (&mut seq_key_bus[..n], &mut seq_key_bus_r[..n])
+            } else {
+                (&mut key_bus[..n], &mut key_bus_r[..n])
+            };
+            mix_group_fx(
+                fx,
+                &mut group_buf[..n],
+                &mut group_buf_r[..n],
+                dest_l,
+                dest_r,
+                n,
+            );
         }
         flush_fx_tails(
             voice_fx,
@@ -1048,14 +1167,15 @@ impl JamboxEngine {
             Some(key_bus_r),
             n,
         );
-        flush_fx_tails(
+        flush_clip_fx_tails(
             clip_fx,
             &used_clip_fx,
             used_clip_fx_n,
-            None,
             group_buf,
             key_bus,
-            Some(key_bus_r),
+            key_bus_r,
+            seq_key_bus,
+            seq_key_bus_r,
             n,
         );
 
@@ -1063,6 +1183,17 @@ impl JamboxEngine {
             group_buf[..n].iter_mut().for_each(|s| *s = 0.0);
             group_buf_r[..n].iter_mut().for_each(|s| *s = 0.0);
             fm.render_split_stereo(&mut group_buf[..n], &mut group_buf_r[..n], &mut [], ctx);
+            for i in 0..n {
+                key_bus[i] += group_buf[i];
+                key_bus_r[i] += group_buf_r[i];
+            }
+        }
+
+        if self.br_enabled || self.br.active_count() > 0 {
+            group_buf[..n].iter_mut().for_each(|s| *s = 0.0);
+            group_buf_r[..n].iter_mut().for_each(|s| *s = 0.0);
+            self.br
+                .render_split_stereo(&mut group_buf[..n], &mut group_buf_r[..n], ctx);
             for i in 0..n {
                 key_bus[i] += group_buf[i];
                 key_bus_r[i] += group_buf_r[i];
@@ -1108,6 +1239,19 @@ impl JamboxEngine {
             &mut key_bus_r[..n],
             bpm,
         );
+        punch[PunchSource::Seq as usize].process_stereo(
+            &mut seq_key_bus[..n],
+            &mut seq_key_bus_r[..n],
+            bpm,
+        );
+        for i in 0..n {
+            key_bus[i] += seq_key_bus[i];
+            key_bus_r[i] += seq_key_bus_r[i];
+        }
+        if self.space_enabled {
+            self.space
+                .process_stereo(&mut key_bus[..n], &mut key_bus_r[..n]);
+        }
         punch[PunchSource::Drums as usize].process(&mut drum_bus[..n], bpm);
         let input_gain = *input_level;
         let off = *span_off;
@@ -1152,6 +1296,8 @@ impl JamboxEngine {
             boosted.delay_mix = boost_send_mix(boosted.delay_mix, send);
             boosted.reverb_mix = boost_send_mix(boosted.reverb_mix, send);
             boosted.flanger_mix = boost_send_mix(boosted.flanger_mix, send);
+            boosted.chorus_mix = boost_send_mix(boosted.chorus_mix, send);
+            boosted.phaser_mix = boost_send_mix(boosted.phaser_mix, send);
             bus_fx.set_params(boosted);
             Some(saved)
         } else {
@@ -1184,6 +1330,10 @@ impl JamboxEngine {
             }
             out[i] = 0.5 * (l + r);
         }
+        self.seq_cue_click.mix_span(out, off);
+        if off + n <= out.len() {
+            self.track_preview.mix(&mut out[off..off + n]);
+        }
     }
 
     fn apply(
@@ -1199,7 +1349,8 @@ impl JamboxEngine {
                 note,
                 velocity,
             } => {
-                if self.arp.enabled() && channel != DRUM_CHANNEL {
+                // Capture off (latched leave / OVER): play live notes; arp keeps running.
+                if self.arp.enabled() && self.arp.capturing() && channel != DRUM_CHANNEL {
                     if velocity == 0 {
                         if let Some((ch, n)) = self.arp.note_off(note) {
                             self.apply_arp_voice(ch, n, 0, false, relative_frame, midi_out);
@@ -1220,9 +1371,8 @@ impl JamboxEngine {
             }
             Command::NoteOff { channel, note } => {
                 if channel == DRUM_CHANNEL {
-                    self.drums
-                        .set_aftertouch(drum_model_for_note(note), 0.0);
-                } else if self.arp.enabled() {
+                    self.drums.set_aftertouch(drum_model_for_note(note), 0.0);
+                } else if self.arp.enabled() && self.arp.capturing() {
                     if let Some((ch, n)) = self.arp.note_off(note) {
                         self.apply_arp_voice(ch, n, 0, false, relative_frame, midi_out);
                     }
@@ -1248,8 +1398,16 @@ impl JamboxEngine {
                 } else if channel == DRUM_CHANNEL {
                     self.drums
                         .trigger_mix(drum_model_for_note(note), velocity, mix);
+                } else if self
+                    .sequencer
+                    .slot(slot as usize)
+                    .map(|s| s.voice().fm)
+                    .unwrap_or(false)
+                {
+                    self.fm
+                        .note_on_recorded(channel, note, velocity, tone, mix);
                 } else {
-                    // Clips stay on the wavetable path so FM mode cannot rewrite a take.
+                    // Wavetable clips ignore live fm_enable so a FOLLOW take is stable.
                     let group = self.bank.nearer_index();
                     let drift_semis = self
                         .sequencer
@@ -1272,6 +1430,10 @@ impl JamboxEngine {
                     self.voices.note_off_recorded(channel, note);
                     self.fm.note_off_recorded(channel, note);
                 }
+            }
+            Command::SeqCueClick { accent } => {
+                self.seq_cue_click
+                    .trigger_in_block(relative_frame, accent);
             }
             Command::AllNotesOff => {
                 self.voices.all_notes_off();
@@ -1346,6 +1508,11 @@ impl JamboxEngine {
                     rack.set_history(enabled);
                 }
             }
+            Command::SetPunchDry { enabled } => {
+                for rack in &mut self.punch {
+                    rack.set_dry(enabled);
+                }
+            }
             Command::SetInputBypass { enabled } => {
                 self.input_bypass = enabled;
             }
@@ -1397,6 +1564,7 @@ impl JamboxEngine {
                 let i = (slot as usize).min(MAX_CLIPS - 1);
                 self.clip_gain[i] = value.clamp(0.0, 2.0);
             }
+            Command::SetSeqCueBeep { enabled } => self.seq_cue_beep = enabled,
             Command::StartRepeat {
                 owner,
                 channel,
@@ -1440,8 +1608,7 @@ impl JamboxEngine {
             Command::StopRepeat { owner } => {
                 self.repeats.stop(owner);
                 if let Some(note) = note_from_hw_repeat_owner(owner) {
-                    self.drums
-                        .set_aftertouch(drum_model_for_note(note), 0.0);
+                    self.drums.set_aftertouch(drum_model_for_note(note), 0.0);
                 }
             }
             Command::StopAllRepeats => self.repeats.stop_all(),
@@ -1496,7 +1663,8 @@ impl JamboxEngine {
                 octaves,
             } => {
                 self.kaoss.configure(scale_index, key, root_midi, octaves);
-                self.kaoss_seq.configure(scale_index, key, root_midi, octaves);
+                self.kaoss_seq
+                    .configure(scale_index, key, root_midi, octaves);
             }
             Command::ClipTouchDown {
                 owner,
@@ -1522,11 +1690,13 @@ impl JamboxEngine {
                 division,
                 octaves,
                 gate,
+                capture,
             } => {
                 self.arp.set_order(ArpOrder::from_u8(order));
                 self.arp.set_division(ArpDivision::from_u8(division));
                 self.arp.set_octaves(octaves);
                 self.arp.set_gate(gate);
+                self.arp.set_capture(capture);
                 if let Some((ch, n)) = self.arp.set_latch(latch) {
                     self.apply_arp_voice(ch, n, 0, false, relative_frame, midi_out);
                 }
@@ -1613,6 +1783,7 @@ impl JamboxEngine {
         let bend = self.bend_semis;
         self.voices.note_off_latched(channel, note, bend);
         self.fm.note_off_latched(channel, note, bend);
+        self.br.note_off_latched(channel, note, bend);
     }
 
     fn sound_on(&mut self, channel: u8, note: u8, velocity: u8, mix: MixSource) {
@@ -1623,12 +1794,13 @@ impl JamboxEngine {
         if channel == DRUM_CHANNEL {
             self.drums
                 .trigger_mix(drum_model_for_note(note), velocity, mix);
+        } else if self.br_enabled {
+            self.br.note_on(channel, note, velocity);
         } else if self.fm_enabled {
             self.fm.note_on(channel, note, velocity);
         } else {
             let group = self.bank.nearer_index();
-            self.voices
-                .note_on_mix(channel, note, velocity, group, mix);
+            self.voices.note_on_mix(channel, note, velocity, group, mix);
         }
     }
 
@@ -1781,6 +1953,10 @@ impl JamboxEngine {
         self.input_bypass
     }
 
+    pub fn punch_dry(&self) -> bool {
+        self.punch[0].dry()
+    }
+
     /// Apply control commands without rendering a block. The dry-input path
     /// uses this so bypass can be turned off without waiting for a render.
     pub fn apply_scheduled(&mut self, commands: &[ScheduledCommand], midi_out: &mut MidiOutSink) {
@@ -1811,7 +1987,6 @@ impl JamboxEngine {
 
     fn set_synth(&mut self, param: SynthParam, value: f32) {
         let unit = value.clamp(0.0, 1.0);
-        let mut macros = self.drums.macros();
         match param {
             SynthParam::Morph => self.bank.set_morph(unit),
             SynthParam::Tone => self.tone = unit,
@@ -1819,6 +1994,8 @@ impl JamboxEngine {
             SynthParam::Attack => {
                 self.attack_sec = map_exp_time(unit, ATTACK_SEC_MIN, ATTACK_SEC_MAX)
             }
+            SynthParam::Decay => self.decay_sec = map_exp_time(unit, DECAY_SEC_MIN, DECAY_SEC_MAX),
+            SynthParam::SustainLevel => self.sustain_level = unit,
             SynthParam::Release => {
                 self.release_sec = map_exp_time(unit, RELEASE_SEC_MIN, RELEASE_SEC_MAX)
             }
@@ -1838,26 +2015,14 @@ impl JamboxEngine {
                     self.bend_semis = value;
                 }
             }
-            SynthParam::DrumPitch => {
-                macros.pitch = unit;
-                self.drums.set_macros(macros);
-            }
-            SynthParam::DrumDecay => {
-                macros.decay = unit;
-                self.drums.set_macros(macros);
-            }
-            SynthParam::DrumNoise => {
-                macros.noise = unit;
-                self.drums.set_macros(macros);
-            }
-            SynthParam::DrumTone => {
-                macros.tone = unit;
-                self.drums.set_macros(macros);
-            }
-            SynthParam::DrumAmp => {
-                macros.level = unit;
-                self.drums.set_macros(macros);
-            }
+            // Kit-wide knob / ALL DRUMS: rewrite only the touched field on each
+            // voice. Copying model 0's whole struct used to wipe snare LEVEL
+            // when a kick-side pitch/tone CC arrived.
+            SynthParam::DrumPitch => self.drums.map_macros_all(|m| m.pitch = unit),
+            SynthParam::DrumDecay => self.drums.map_macros_all(|m| m.decay = unit),
+            SynthParam::DrumNoise => self.drums.map_macros_all(|m| m.noise = unit),
+            SynthParam::DrumTone => self.drums.map_macros_all(|m| m.tone = unit),
+            SynthParam::DrumAmp => self.drums.map_macros_all(|m| m.level = unit),
             SynthParam::DrumLevel => self.drum_level = unit,
             SynthParam::InputLevel => self.input_level = unit,
             SynthParam::Sweep => self.sweep = unit,
@@ -1866,21 +2031,90 @@ impl JamboxEngine {
                 let on = unit >= 0.5;
                 self.voices.set_sustain(on);
                 self.fm.set_sustain(on);
+                self.br.set_sustain(on);
             }
             SynthParam::FmEnable => {
                 let enable = value > 0.5;
                 if enable != self.fm_enabled {
                     if enable {
                         self.voices.all_notes_off_live();
+                        self.br.all_notes_off();
+                        self.br_enabled = false;
+                        self.space_enabled = false;
+                        self.space.set_enabled(false);
                     } else {
                         self.fm.all_notes_off();
                     }
                     self.fm_enabled = enable;
                 }
             }
+            SynthParam::BrEnable => {
+                let enable = value > 0.5;
+                if enable != self.br_enabled {
+                    if enable {
+                        self.voices.all_notes_off_live();
+                        self.fm.all_notes_off();
+                        self.fm_enabled = false;
+                        self.space_enabled = false;
+                        self.space.set_enabled(false);
+                    } else {
+                        self.br.all_notes_off();
+                    }
+                    self.br_enabled = enable;
+                }
+            }
+            SynthParam::SpaceEnable => {
+                let enable = value > 0.5;
+                if enable != self.space_enabled {
+                    if enable {
+                        self.voices.all_notes_off_live();
+                        self.fm.all_notes_off();
+                        self.br.all_notes_off();
+                        self.fm_enabled = false;
+                        self.br_enabled = false;
+                    }
+                    self.space_enabled = enable;
+                    self.space.set_enabled(enable);
+                }
+            }
+            SynthParam::SpacePadX => {
+                let mut pos = self.space.position();
+                pos.pad_x = unit;
+                self.space.set_position(pos);
+            }
+            SynthParam::SpacePadY => {
+                let mut pos = self.space.position();
+                pos.pad_y = unit;
+                self.space.set_position(pos);
+            }
+            SynthParam::SpaceParam => {
+                let (index, unit) = crate::space::unpack_space_param(value);
+                let mut pos = self.space.position();
+                match index {
+                    crate::space::SPACE_UI_ELEV => pos.elev = unit,
+                    crate::space::SPACE_UI_DIST => pos.distance = unit,
+                    _ => {}
+                }
+                self.space.set_position(pos);
+            }
+            SynthParam::BrPreset => {
+                self.br.set_preset(
+                    value
+                        .round()
+                        .clamp(0.0, (crate::br::BR_PRESET_COUNT - 1) as f32)
+                        as usize,
+                );
+            }
+            SynthParam::BrParam => {
+                let (index, unit) = crate::br::unpack_br_param(value);
+                self.br.set_param(index, unit);
+            }
             SynthParam::FmRecipe => {
                 self.fm.set_recipe(
-                    value.round().clamp(0.0, (crate::fm::FM_RECIPE_COUNT - 1) as f32) as usize,
+                    value
+                        .round()
+                        .clamp(0.0, (crate::fm::FM_RECIPE_COUNT - 1) as f32)
+                        as usize,
                 );
             }
             SynthParam::FmOp => {
@@ -1897,7 +2131,10 @@ impl JamboxEngine {
             SynthParam::FmClang => self.fm.set_clang(unit),
             SynthParam::FmHit => self.fm.set_hit(unit),
             SynthParam::FmTail => self.fm.set_tail(unit),
+            SynthParam::FmSustain => self.fm.set_op_sustain(unit),
             SynthParam::FmWidth => self.fm.set_width(unit),
+            SynthParam::FmMono => self.fm.set_mono(unit >= 0.5),
+            SynthParam::FmGlide => self.fm.set_glide(unit),
         }
     }
 
@@ -1923,6 +2160,7 @@ impl JamboxEngine {
             FxTarget::Drum(i) => self.drum_fx.get_mut(i as usize),
             FxTarget::DrumGroup => Some(&mut self.drum_group_fx),
             FxTarget::Bus => Some(&mut self.bus_fx),
+            FxTarget::Clip(i) => self.clip_fx.get_mut(i as usize),
         };
         let Some(slot) = slot else { return };
         let mut params = slot.params();
@@ -1937,6 +2175,13 @@ impl JamboxEngine {
             FxParam::FlangerRate => params.flanger_rate = unit,
             FxParam::FlangerDepth => params.flanger_depth = unit,
             FxParam::FlangerFb => params.flanger_fb = unit,
+            FxParam::ChorusMix => params.chorus_mix = unit,
+            FxParam::ChorusRate => params.chorus_rate = unit,
+            FxParam::ChorusDepth => params.chorus_depth = unit,
+            FxParam::PhaserMix => params.phaser_mix = unit,
+            FxParam::PhaserRate => params.phaser_rate = unit,
+            FxParam::PhaserDepth => params.phaser_depth = unit,
+            FxParam::PhaserFb => params.phaser_fb = unit,
         }
         slot.set_params(params);
     }
@@ -1993,9 +2238,7 @@ mod tests {
     }
 
     fn rising_crossings(buf: &[f32]) -> usize {
-        buf.windows(2)
-            .filter(|w| w[0] <= 0.0 && w[1] > 0.0)
-            .count()
+        buf.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count()
     }
 
     #[test]
@@ -2207,6 +2450,82 @@ mod tests {
     }
 
     #[test]
+    fn fm_op_4_and_5_select_e_and_f_not_clamped_to_unit() {
+        let mut e = engine();
+        apply_now(
+            &mut e,
+            Command::SetSynth {
+                param: SynthParam::FmRecipe,
+                value: 0.0,
+            },
+        );
+        apply_now(
+            &mut e,
+            Command::SetSynth {
+                param: SynthParam::FmOp,
+                value: 4.0,
+            },
+        );
+        apply_now(
+            &mut e,
+            Command::SetSynth {
+                param: SynthParam::FmClang,
+                value: 0.91,
+            },
+        );
+        assert_eq!(e.fm.selected(), 4);
+        assert!((e.fm.patch().ops[4].ratio - 0.91).abs() < 0.01);
+        apply_now(
+            &mut e,
+            Command::SetSynth {
+                param: SynthParam::FmOp,
+                value: 5.0,
+            },
+        );
+        apply_now(
+            &mut e,
+            Command::SetSynth {
+                param: SynthParam::FmClang,
+                value: 0.12,
+            },
+        );
+        assert_eq!(e.fm.selected(), 5);
+        assert!((e.fm.patch().ops[5].ratio - 0.12).abs() < 0.01);
+        assert!((e.fm.patch().ops[4].ratio - 0.91).abs() < 0.01);
+    }
+
+    #[test]
+    fn fm_sustain_sets_the_selected_op_held_level() {
+        let mut e = engine();
+        apply_now(
+            &mut e,
+            Command::SetSynth {
+                param: SynthParam::FmRecipe,
+                value: 0.0,
+            },
+        );
+        let bell_sus = e.fm.patch().ops[3].sustain;
+        apply_now(
+            &mut e,
+            Command::SetSynth {
+                param: SynthParam::FmOp,
+                value: 3.0,
+            },
+        );
+        apply_now(
+            &mut e,
+            Command::SetSynth {
+                param: SynthParam::FmSustain,
+                value: 0.91,
+            },
+        );
+        assert!(
+            (e.fm.patch().ops[3].sustain - 0.91).abs() < 0.01,
+            "fm_sustain must override recipe sustain ({bell_sus})"
+        );
+    }
+
+    #[test]
     fn a_mid_block_note_stays_silent_until_its_frame() {
         let mut e = engine();
         let mut out = vec![0.0f32; 512];
@@ -2283,7 +2602,9 @@ mod tests {
         assert!(!e.input_bypass());
         e.render(
             &mut out,
-            &[ScheduledCommand::now(Command::SetInputBypass { enabled: true })],
+            &[ScheduledCommand::now(Command::SetInputBypass {
+                enabled: true,
+            })],
             &mut midi,
         );
         assert!(e.input_bypass());
@@ -2294,6 +2615,27 @@ mod tests {
             &mut midi,
         );
         assert!(!e.input_bypass());
+    }
+
+    #[test]
+    fn punch_dry_flag_follows_the_command() {
+        let mut e = engine();
+        let mut midi = MidiOutSink::new();
+        assert!(!e.punch_dry());
+        e.apply_scheduled(
+            &[ScheduledCommand::now(Command::SetPunchDry {
+                enabled: true,
+            })],
+            &mut midi,
+        );
+        assert!(e.punch_dry());
+        e.apply_scheduled(
+            &[ScheduledCommand::now(Command::SetPunchDry {
+                enabled: false,
+            })],
+            &mut midi,
+        );
+        assert!(!e.punch_dry());
     }
 
     #[test]
@@ -2450,11 +2792,7 @@ mod tests {
         );
         let (l, r) = e.last_stereo();
         assert!(peak(l) > 0.01, "hard left must still speak on L");
-        assert!(
-            peak(r) < 1e-4,
-            "hard left must mute R, peak={}",
-            peak(r)
-        );
+        assert!(peak(r) < 1e-4, "hard left must mute R, peak={}", peak(r));
     }
 
     #[test]
@@ -2526,6 +2864,63 @@ mod tests {
             &mut midi,
         );
         assert_eq!(peak(&out), 0.0, "clip gain 0 must silence that clip");
+    }
+
+    #[test]
+    fn live_level_does_not_duck_fm_clip_keys() {
+        let mut e = engine();
+        let clip = Clip::new(
+            vec![ClipEvent {
+                tick: 0,
+                kind: ClipEventKind::NoteOn {
+                    channel: 0,
+                    note: 69,
+                    velocity: 120,
+                },
+            }],
+            PPQ * 4,
+        );
+        e.apply_clip_update(
+            0,
+            Some(Box::new(clip)),
+            Some(LaunchMode::Loop),
+            Some(1.0),
+            Some(ClipVoice {
+                fm: true,
+                ..ClipVoice::default()
+            }),
+        );
+        let mut out = vec![0.0f32; 512];
+        let mut midi = MidiOutSink::new();
+        e.render(
+            &mut out,
+            &[
+                ScheduledCommand::now(Command::SetSynth {
+                    param: SynthParam::Level,
+                    value: 0.0,
+                }),
+                ScheduledCommand::now(Command::ClipNoteOn {
+                    slot: 0,
+                    channel: 0,
+                    note: 69,
+                    velocity: 120,
+                }),
+            ],
+            &mut midi,
+        );
+        assert!(
+            peak(&out) > 0.01,
+            "sequenced FM keys must still speak when LIVE is down"
+        );
+        e.render(
+            &mut out,
+            &[ScheduledCommand::now(Command::SetClipGain {
+                slot: 0,
+                value: 0.0,
+            })],
+            &mut midi,
+        );
+        assert_eq!(peak(&out), 0.0, "clip gain 0 must silence FM clip keys");
     }
 
     #[test]
@@ -2828,7 +3223,8 @@ mod tests {
             }
             (l, r)
         };
-        let diff = |a: &[f32], b: &[f32]| -> f32 { a.iter().zip(b).map(|(x, y)| (x - y).abs()).sum() };
+        let diff =
+            |a: &[f32], b: &[f32]| -> f32 { a.iter().zip(b).map(|(x, y)| (x - y).abs()).sum() };
         let (dry_l, dry_r) = render_stereo(None);
         assert!(diff(&dry_l, &dry_r) > 1.0, "test needs a stereo image");
         for (name, slot) in [
@@ -2896,8 +3292,20 @@ mod tests {
         let mut midi = MidiOutSink::new();
         dry.render(&mut buf, &on, &mut midi);
         wet.render(&mut buf, &on, &mut midi);
-        apply_now(&mut dry, Command::SetPunchLock { source: 0, locked: true });
-        apply_now(&mut wet, Command::SetPunchLock { source: 0, locked: true });
+        apply_now(
+            &mut dry,
+            Command::SetPunchLock {
+                source: 0,
+                locked: true,
+            },
+        );
+        apply_now(
+            &mut wet,
+            Command::SetPunchLock {
+                source: 0,
+                locked: true,
+            },
+        );
         apply_now(
             &mut dry,
             Command::NoteOff {
@@ -3015,7 +3423,8 @@ mod tests {
             e.render(&mut out, &[], &mut midi);
         }
         assert_eq!(
-            e.status().active_voices, 0,
+            e.status().active_voices,
+            0,
             "dry voice must be gone before we listen for the echo"
         );
 
@@ -3147,7 +3556,10 @@ mod tests {
         }
         let wave = wobble(false);
         let fm = wobble(true);
-        assert!(wave > 1.0, "mod wheel should wobble a wavetable note, diff={wave}");
+        assert!(
+            wave > 1.0,
+            "mod wheel should wobble a wavetable note, diff={wave}"
+        );
         assert!(fm > 1.0, "mod wheel should wobble an FM note, diff={fm}");
     }
 
@@ -3525,6 +3937,181 @@ mod tests {
     }
 
     #[test]
+    fn global_adsr_decay_and_sustain_level_apply() {
+        let mut e = engine();
+        apply_now(
+            &mut e,
+            Command::SetSynth {
+                param: SynthParam::Decay,
+                value: 1.0,
+            },
+        );
+        apply_now(
+            &mut e,
+            Command::SetSynth {
+                param: SynthParam::SustainLevel,
+                value: 0.4,
+            },
+        );
+        assert!((e.sustain_level - 0.4).abs() < 1e-6);
+        assert!(
+            e.decay_sec > 0.5,
+            "max decay knob should be long, got {}",
+            e.decay_sec
+        );
+    }
+
+    #[test]
+    fn snare_level_survives_kick_trigger_and_kit_wide_pitch() {
+        let mut e = engine();
+        apply_now(
+            &mut e,
+            Command::SetDrumMacro {
+                model: DrumModel::Snare.index() as u8,
+                param: SynthParam::DrumAmp,
+                value: 0.92,
+            },
+        );
+        apply_now(
+            &mut e,
+            Command::NoteOn {
+                channel: DRUM_CHANNEL,
+                note: 36,
+                velocity: 110,
+            },
+        );
+        assert!(
+            (e.drum_macros_for(DrumModel::Snare).level - 0.92).abs() < 1e-6,
+            "kick note-on must not rewrite snare LEVEL"
+        );
+        apply_now(
+            &mut e,
+            Command::SetSynth {
+                param: SynthParam::DrumPitch,
+                value: 0.2,
+            },
+        );
+        assert!(
+            (e.drum_macros_for(DrumModel::Snare).level - 0.92).abs() < 1e-6,
+            "kit-wide pitch must not stamp kick LEVEL onto snare"
+        );
+        assert!((e.drum_macros_for(DrumModel::Snare).pitch - 0.2).abs() < 1e-6);
+        assert!((e.drum_macros_for(DrumModel::Kick).pitch - 0.2).abs() < 1e-6);
+    }
+
+    #[test]
+    fn playing_loud_snare_does_not_raise_kick_level() {
+        let mut e = engine();
+        apply_now(
+            &mut e,
+            Command::SetDrumMacro {
+                model: DrumModel::Snare.index() as u8,
+                param: SynthParam::DrumAmp,
+                value: 0.95,
+            },
+        );
+        apply_now(
+            &mut e,
+            Command::SetDrumMacro {
+                model: DrumModel::Kick.index() as u8,
+                param: SynthParam::DrumAmp,
+                value: 0.25,
+            },
+        );
+        for velocity in [1u8, 40, 80, 110, 127] {
+            apply_now(
+                &mut e,
+                Command::NoteOn {
+                    channel: DRUM_CHANNEL,
+                    note: 45, // B6 → snare after A6/B6 swap
+                    velocity,
+                },
+            );
+            apply_now(
+                &mut e,
+                Command::NoteOff {
+                    channel: DRUM_CHANNEL,
+                    note: 45,
+                },
+            );
+            assert!(
+                (e.drum_macros_for(DrumModel::Snare).level - 0.95).abs() < 1e-6,
+                "snare LEVEL must stay 0.95 after vel={velocity}"
+            );
+            assert!(
+                (e.drum_macros_for(DrumModel::Kick).level - 0.25).abs() < 1e-6,
+                "kick LEVEL must stay 0.25 after snare vel={velocity}, got {}",
+                e.drum_macros_for(DrumModel::Kick).level
+            );
+        }
+        apply_now(
+            &mut e,
+            Command::NoteOn {
+                channel: DRUM_CHANNEL,
+                note: 36,
+                velocity: 20,
+            },
+        );
+        assert!(
+            (e.drum_macros_for(DrumModel::Snare).level - 0.95).abs() < 1e-6,
+            "soft kick must not pull snare LEVEL down"
+        );
+        assert!(
+            (e.drum_macros_for(DrumModel::Kick).level - 0.25).abs() < 1e-6,
+            "kick LEVEL must stay put when kick itself is triggered"
+        );
+    }
+
+    #[test]
+    fn playing_loud_kick_does_not_raise_snare_level() {
+        let mut e = engine();
+        apply_now(
+            &mut e,
+            Command::SetDrumMacro {
+                model: DrumModel::Kick.index() as u8,
+                param: SynthParam::DrumAmp,
+                value: 0.9,
+            },
+        );
+        apply_now(
+            &mut e,
+            Command::SetDrumMacro {
+                model: DrumModel::Snare.index() as u8,
+                param: SynthParam::DrumAmp,
+                value: 0.3,
+            },
+        );
+        for velocity in [30u8, 90, 127] {
+            apply_now(
+                &mut e,
+                Command::NoteOn {
+                    channel: DRUM_CHANNEL,
+                    note: 36,
+                    velocity,
+                },
+            );
+            assert!(
+                (e.drum_macros_for(DrumModel::Kick).level - 0.9).abs() < 1e-6,
+                "kick LEVEL unchanged at vel={velocity}"
+            );
+            assert!(
+                (e.drum_macros_for(DrumModel::Snare).level - 0.3).abs() < 1e-6,
+                "snare LEVEL must not inherit kick's loudness at vel={velocity}"
+            );
+        }
+        apply_now(
+            &mut e,
+            Command::NoteOn {
+                channel: DRUM_CHANNEL,
+                note: 45,
+                velocity: 100,
+            },
+        );
+        assert!((e.drum_macros_for(DrumModel::Kick).level - 0.9).abs() < 1e-6);
+        assert!((e.drum_macros_for(DrumModel::Snare).level - 0.3).abs() < 1e-6);
+    }
+
+    #[test]
     fn drum_aftertouch_opens_tone_until_the_pad_lifts() {
         let mut e = engine();
         apply_now(
@@ -3677,6 +4264,11 @@ mod tests {
         );
         let mut bright = vec![0.0f32; 2048];
         let mut midi = MidiOutSink::new();
+        // Warm past the attack so consecutive blocks sit at sustain.
+        for _ in 0..4 {
+            clip_only.render(&mut bright, &[], &mut midi);
+        }
+        bright.fill(0.0);
         clip_only.render(&mut bright, &[], &mut midi);
         apply_now(
             &mut clip_only,
@@ -3748,13 +4340,20 @@ mod tests {
         e.render(&mut out, &[], &mut midi);
         assert!(e.status().active_voices >= 2);
 
-        apply_now(&mut e, Command::ClipNoteOff { channel: 0, note: 60 });
+        apply_now(
+            &mut e,
+            Command::ClipNoteOff {
+                channel: 0,
+                note: 60,
+            },
+        );
         for _ in 0..64 {
             out.iter_mut().for_each(|s| *s = 0.0);
             e.render(&mut out, &[], &mut midi);
         }
         assert_eq!(
-            e.status().active_voices, 1,
+            e.status().active_voices,
+            1,
             "live melody should keep sounding after the pad note ends"
         );
         assert!(peak(&out) > 0.01);
@@ -3804,7 +4403,13 @@ mod tests {
             }],
             PPQ * 8,
         );
-        let _ = e.apply_clip_update(0, Some(Box::new(clip)), Some(LaunchMode::Loop), None, Some(voice));
+        let _ = e.apply_clip_update(
+            0,
+            Some(Box::new(clip)),
+            Some(LaunchMode::Loop),
+            None,
+            Some(voice),
+        );
         apply_now(
             e,
             Command::LaunchClip {
@@ -3839,10 +4444,7 @@ mod tests {
         };
 
         let mut locked = engine();
-        apply_now(
-            &mut locked,
-            Command::SetMorphPair { a: 0, b: 0 },
-        );
+        apply_now(&mut locked, Command::SetMorphPair { a: 0, b: 0 });
         apply_now(
             &mut locked,
             Command::SetSynth {
@@ -3887,12 +4489,35 @@ mod tests {
         );
     }
 
-    fn pad_render(voice: ClipVoice, live_pair: (u16, u16), live_fx: Option<(u16, FxParam, f32)>) -> Vec<f32> {
+    fn pad_render(
+        voice: ClipVoice,
+        live_pair: (u16, u16),
+        live_fx: Option<(u16, FxParam, f32)>,
+    ) -> Vec<f32> {
         let mut e = engine();
-        apply_now(&mut e, Command::SetMorphPair { a: live_pair.0, b: live_pair.1 });
-        apply_now(&mut e, Command::SetSynth { param: SynthParam::Morph, value: 0.0 });
+        apply_now(
+            &mut e,
+            Command::SetMorphPair {
+                a: live_pair.0,
+                b: live_pair.1,
+            },
+        );
+        apply_now(
+            &mut e,
+            Command::SetSynth {
+                param: SynthParam::Morph,
+                value: 0.0,
+            },
+        );
         if let Some((i, param, v)) = live_fx {
-            apply_now(&mut e, Command::SetFx { target: FxTarget::Voice(i), param, value: v });
+            apply_now(
+                &mut e,
+                Command::SetFx {
+                    target: FxTarget::Voice(i),
+                    param,
+                    value: v,
+                },
+            );
         }
         load_locked_clip(&mut e, voice);
         let mut midi = MidiOutSink::new();
@@ -3929,8 +4554,14 @@ mod tests {
             live_sine,
             None,
         );
-        assert!(correlate(&follow, &sine_ref) > 0.99, "FOLLOW plays the live sine");
-        assert!(correlate(&lock, &sine_ref) < 0.9, "LOCK keeps its recorded saw");
+        assert!(
+            correlate(&follow, &sine_ref) > 0.99,
+            "FOLLOW plays the live sine"
+        );
+        assert!(
+            correlate(&lock, &sine_ref) < 0.9,
+            "LOCK keeps its recorded saw"
+        );
     }
 
     #[test]
@@ -3952,17 +4583,36 @@ mod tests {
 
     fn drift_crossings(locked: bool) -> (usize, usize) {
         let mut e = engine();
-        apply_now(&mut e, Command::SetSynth { param: SynthParam::Release, value: 1.0 });
-        apply_now(&mut e, Command::SetSynth { param: SynthParam::ReleaseDrift, value: 0.5 });
+        apply_now(
+            &mut e,
+            Command::SetSynth {
+                param: SynthParam::Release,
+                value: 1.0,
+            },
+        );
+        apply_now(
+            &mut e,
+            Command::SetSynth {
+                param: SynthParam::ReleaseDrift,
+                value: 0.5,
+            },
+        );
         let clip = Clip::new(
             vec![
                 ClipEvent {
                     tick: 0,
-                    kind: ClipEventKind::NoteOn { channel: 0, note: 57, velocity: 120 },
+                    kind: ClipEventKind::NoteOn {
+                        channel: 0,
+                        note: 57,
+                        velocity: 120,
+                    },
                 },
                 ClipEvent {
                     tick: 192,
-                    kind: ClipEventKind::NoteOff { channel: 0, note: 57 },
+                    kind: ClipEventKind::NoteOff {
+                        channel: 0,
+                        note: 57,
+                    },
                 },
             ],
             PPQ * 4,
@@ -3972,8 +4622,20 @@ mod tests {
             release_drift: Some(1.0),
             ..ClipVoice::default()
         };
-        let _ = e.apply_clip_update(0, Some(Box::new(clip)), Some(LaunchMode::Loop), None, Some(voice));
-        apply_now(&mut e, Command::LaunchClip { slot: 0, quantize: Quantize::Off });
+        let _ = e.apply_clip_update(
+            0,
+            Some(Box::new(clip)),
+            Some(LaunchMode::Loop),
+            None,
+            Some(voice),
+        );
+        apply_now(
+            &mut e,
+            Command::LaunchClip {
+                slot: 0,
+                quantize: Quantize::Off,
+            },
+        );
         let mut midi = MidiOutSink::new();
         let mut block = vec![0.0f32; 1024];
         for _ in 0..5 {
@@ -3996,6 +4658,63 @@ mod tests {
         assert!(
             z1 <= z0 + z0 / 3,
             "FOLLOW with the live DRIFT slider centered must not drift, {z0} -> {z1}"
+        );
+    }
+
+    #[test]
+    fn seq_clip_uses_clip_insert_even_when_not_locked() {
+        let mut e = engine();
+        let voice = ClipVoice {
+            locked: false,
+            morph_a: 0,
+            morph_b: 0,
+            delay_mix: 0.75,
+            ..ClipVoice::default()
+        };
+        let clip = Clip::new(
+            vec![ClipEvent {
+                tick: 0,
+                kind: ClipEventKind::NoteOn {
+                    channel: 0,
+                    note: 60,
+                    velocity: 120,
+                },
+            }],
+            PPQ * 4,
+        );
+        let _ = e.apply_clip_update(
+            SEQ_CLIP_SLOT as usize,
+            Some(Box::new(clip)),
+            Some(LaunchMode::Loop),
+            None,
+            Some(voice),
+        );
+        apply_now(
+            &mut e,
+            Command::SetFx {
+                target: FxTarget::Clip(SEQ_CLIP_SLOT),
+                param: FxParam::DelayMix,
+                value: 0.75,
+            },
+        );
+        apply_now(
+            &mut e,
+            Command::SetFx {
+                target: FxTarget::Voice(0),
+                param: FxParam::DelayMix,
+                value: 0.0,
+            },
+        );
+        apply_now(
+            &mut e,
+            Command::LaunchClip {
+                slot: SEQ_CLIP_SLOT,
+                quantize: Quantize::Off,
+            },
+        );
+        assert!(
+            (e.clip_fx[SEQ_CLIP_SLOT as usize].params().delay_mix - 0.75).abs() < 1e-6,
+            "SEQ insert must be independent of live voice FX"
         );
     }
 
@@ -4101,9 +4820,62 @@ mod tests {
     }
 
     fn zero_crossings(buf: &[f32]) -> usize {
-        buf.windows(2)
-            .filter(|w| w[0] <= 0.0 && w[1] > 0.0)
-            .count()
+        buf.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count()
+    }
+
+    #[test]
+    fn fm_baked_clip_plays_fm_even_when_live_fm_is_off() {
+        let mut e = engine();
+        apply_now(
+            &mut e,
+            Command::SetSynth {
+                param: SynthParam::FmEnable,
+                value: 0.0,
+            },
+        );
+        let clip = Clip::new(
+            vec![ClipEvent {
+                tick: 0,
+                kind: ClipEventKind::NoteOn {
+                    channel: 0,
+                    note: 60,
+                    velocity: 120,
+                },
+            }],
+            PPQ * 4,
+        );
+        e.apply_clip_update(
+            0,
+            Some(Box::new(clip)),
+            Some(LaunchMode::Loop),
+            Some(0.8),
+            Some(ClipVoice {
+                fm: true,
+                tone: 0.8,
+                ..ClipVoice::default()
+            }),
+        );
+        apply_now(
+            &mut e,
+            Command::LaunchClip {
+                slot: 0,
+                quantize: Quantize::Off,
+            },
+        );
+        let mut out = vec![0.0f32; 4096];
+        let mut midi = MidiOutSink::new();
+        for _ in 0..3 {
+            e.render(&mut out, &[], &mut midi);
+        }
+        assert!(
+            e.fm.active_count() >= 1,
+            "baked-FM clip should route melody through FM"
+        );
+        assert!(
+            e.voices.active_count() == 0,
+            "baked-FM clip should not start wavetable clip voices"
+        );
+        assert!(energy(&out) > 0.01);
     }
 
     #[test]
@@ -4143,6 +4915,7 @@ mod tests {
                 division: crate::ArpDivision::Quarter.as_u8(),
                 octaves: 0,
                 gate: 64,
+                capture: true,
             },
         );
         let mut out = vec![0.0f32; 512];
@@ -4189,6 +4962,112 @@ mod tests {
     }
 
     #[test]
+    fn arp_capture_off_keeps_latched_pattern_unchanged() {
+        let mut e = engine();
+        apply_now(
+            &mut e,
+            Command::SetArp {
+                enabled: true,
+                latch: true,
+                order: crate::ArpOrder::Order.as_u8(),
+                division: crate::ArpDivision::Quarter.as_u8(),
+                octaves: 0,
+                gate: 64,
+                capture: true,
+            },
+        );
+        let mut out = vec![0.0f32; 512];
+        let mut midi = MidiOutSink::new();
+        e.render(
+            &mut out,
+            &[
+                ScheduledCommand::now(Command::NoteOn {
+                    channel: 0,
+                    note: 60,
+                    velocity: 120,
+                }),
+                ScheduledCommand::now(Command::NoteOn {
+                    channel: 0,
+                    note: 64,
+                    velocity: 120,
+                }),
+                ScheduledCommand::now(Command::NoteOn {
+                    channel: 0,
+                    note: 67,
+                    velocity: 120,
+                }),
+            ],
+            &mut midi,
+        );
+        e.render(
+            &mut out,
+            &[
+                ScheduledCommand::now(Command::NoteOff {
+                    channel: 0,
+                    note: 60,
+                }),
+                ScheduledCommand::now(Command::NoteOff {
+                    channel: 0,
+                    note: 64,
+                }),
+                ScheduledCommand::now(Command::NoteOff {
+                    channel: 0,
+                    note: 67,
+                }),
+            ],
+            &mut midi,
+        );
+        assert!(e.status().arp_latched);
+        let root = e.status().arp_root;
+        let steps = e.status().arp_steps;
+        let len = e.status().arp_len;
+        apply_now(
+            &mut e,
+            Command::SetArp {
+                enabled: true,
+                latch: true,
+                order: crate::ArpOrder::Order.as_u8(),
+                division: crate::ArpDivision::Quarter.as_u8(),
+                octaves: 0,
+                gate: 64,
+                capture: false,
+            },
+        );
+        e.render(
+            &mut out,
+            &[
+                ScheduledCommand::now(Command::NoteOn {
+                    channel: 0,
+                    note: 62,
+                    velocity: 120,
+                }),
+                ScheduledCommand::now(Command::NoteOn {
+                    channel: 0,
+                    note: 65,
+                    velocity: 120,
+                }),
+                ScheduledCommand::now(Command::NoteOn {
+                    channel: 0,
+                    note: 69,
+                    velocity: 120,
+                }),
+            ],
+            &mut midi,
+        );
+        assert_eq!(e.status().arp_root, root, "capture off must not retarget root");
+        assert_eq!(e.status().arp_len, len);
+        assert_eq!(
+            &e.status().arp_steps[..len as usize],
+            &steps[..len as usize],
+            "capture off must not rewrite steps"
+        );
+        assert!(
+            e.status().arp_latched && e.status().arp_enabled,
+            "latched playback must keep running"
+        );
+    }
+
+    #[test]
     fn arp_does_not_thru_the_root_as_a_block_chord() {
         let mut e = engine();
         apply_now(
@@ -4200,6 +5079,7 @@ mod tests {
                 division: crate::ArpDivision::Quarter.as_u8(),
                 octaves: 0,
                 gate: 40,
+                capture: true,
             },
         );
         let mut out = vec![0.0f32; 256];
@@ -4243,6 +5123,7 @@ mod tests {
                 division: crate::ArpDivision::Quarter.as_u8(),
                 octaves: 0,
                 gate: 90,
+                capture: true,
             },
         );
         let mut out = vec![0.0f32; 256];
@@ -4271,5 +5152,131 @@ mod tests {
             "unlatched lift must release the sounding arp step"
         );
         assert!(!e.status().arp_latched);
+    }
+
+    #[test]
+    fn seq_cue_beep_is_master_sine_not_a_drum_voice() {
+        let mut e = engine();
+        apply_now(&mut e, Command::SetSeqCueBeep { enabled: true });
+        let clip = Clip::new(
+            vec![ClipEvent {
+                tick: PPQ,
+                kind: ClipEventKind::NoteOn {
+                    channel: DRUM_CHANNEL,
+                    note: 36,
+                    velocity: 100,
+                },
+            }],
+            PPQ * 4,
+        );
+        let slot = e.sequencer_mut().slot_mut(SEQ_CLIP_SLOT as usize).unwrap();
+        slot.set_clip(Some(clip));
+        slot.set_mode(LaunchMode::Loop);
+        apply_now(
+            &mut e,
+            Command::LaunchClip {
+                slot: SEQ_CLIP_SLOT,
+                quantize: Quantize::Off,
+            },
+        );
+        let mut midi = MidiOutSink::new();
+        let mut buf = vec![0.0f32; 4096];
+        e.render(&mut buf, &[], &mut midi);
+        assert!(
+            energy(&buf) > 1e-6,
+            "loop-start cue should be audible on the master bus"
+        );
+        assert_eq!(
+            e.status().active_drums,
+            0,
+            "cue must not trigger a kit voice (e.g. clave)"
+        );
+    }
+
+    #[test]
+    fn seq_clip_sixteenth_clave_is_even_across_loop_passes() {
+        use crate::repeat::RepeatDivision;
+        let mut e = engine();
+        let sixteenth = PPQ / 4;
+        let bar = PPQ * 4;
+        let events: Vec<ClipEvent> = (0..16)
+            .map(|i| ClipEvent {
+                tick: i * sixteenth,
+                kind: ClipEventKind::NoteOn {
+                    channel: DRUM_CHANNEL,
+                    note: 50,
+                    velocity: 110,
+                },
+            })
+            .collect();
+        let clip = Clip::new(events, bar);
+        let slot = e.sequencer_mut().slot_mut(SEQ_CLIP_SLOT as usize).unwrap();
+        slot.set_clip(Some(clip));
+        slot.set_mode(LaunchMode::Loop);
+        apply_now(
+            &mut e,
+            Command::StartRepeat {
+                owner: crate::hw_repeat_owner(50),
+                channel: DRUM_CHANNEL,
+                note: 50,
+                velocity: 110,
+                division: RepeatDivision::Sixteenth,
+            },
+        );
+        apply_now(&mut e, Command::StopAllRepeats);
+        apply_now(
+            &mut e,
+            Command::LaunchClip {
+                slot: SEQ_CLIP_SLOT,
+                quantize: Quantize::Off,
+            },
+        );
+        let bar_samples = e.transport().samples_per_beat() as u64 * 4;
+        let launch_skip = e.transport().samples_per_beat() as u64 * 4;
+        let mut pos = 0u64;
+        while pos < launch_skip {
+            let block = 512u32.min((launch_skip - pos) as u32);
+            let mut buf = vec![0.0f32; block as usize];
+            e.render(&mut buf, &[], &mut MidiOutSink::new());
+            pos += block as u64;
+        }
+        let mut pass_energy = Vec::new();
+        for _ in 0..4 {
+            let mut acc = 0.0f32;
+            let mut samples = 0u64;
+            while samples < bar_samples {
+                let mut buf = vec![0.0f32; 512];
+                e.render(&mut buf, &[], &mut MidiOutSink::new());
+                acc += energy(&buf);
+                samples += 512;
+            }
+            pass_energy.push(acc);
+        }
+        for pair in pass_energy.windows(2) {
+            let hi = pair[0].max(pair[1]).max(1e-12);
+            let lo = pair[0].min(pair[1]).max(1e-12);
+            assert!(
+                hi / lo < 1.12,
+                "each loop pass should carry the same 1/16 clave grid, got {pass_energy:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn wire_ch1_pad_number_does_not_hit_kit() {
+        let mut e = engine();
+        let mut out = vec![0.0f32; 512];
+        let mut midi = MidiOutSink::new();
+        e.render(
+            &mut out,
+            &[ScheduledCommand::now(Command::NoteOn {
+                channel: 0,
+                note: 40,
+                velocity: 110,
+            })],
+            &mut midi,
+        );
+        assert_eq!(e.status().active_drums, 0);
+        assert!(peak(&out) > 0.0, "ch1 pad-number note should still sound");
     }
 }

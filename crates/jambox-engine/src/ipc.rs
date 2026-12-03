@@ -11,10 +11,10 @@ use std::io::{BufRead, BufReader, Write};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
-use jambox_core::{pack_xy, Command, LatestTouch};
+use jambox_core::{note_from_hw_repeat_owner, pack_xy, Command, LatestTouch, DRUM_CHANNEL};
 use tracing::{debug, info, warn};
 
-use crate::audio::AudioHealth;
+use crate::audio::{self, AudioHealth};
 use crate::bus::{ClipUpdate, ControlSide, MidiInSide};
 use crate::midi::{ingest, MidiIo, MidiMap};
 use crate::protocol::{decode, Decoded, MidiNotice, Request, Response, StatusReply};
@@ -68,6 +68,19 @@ impl ClientHub {
         let mut guard = self.txs.lock().unwrap_or_else(|p| p.into_inner());
         guard.retain(|(id, tx)| origin == Some(*id) || tx.send(line.clone()).is_ok());
     }
+
+    /// Fan out a UI automation action to every connected client (including the
+    /// sender). Lab harnesses use this to arm SEQ without mock touch.
+    pub fn broadcast_ui(&self, action: &str) {
+        let line = match serde_json::to_string(&Response::Ui {
+            action: action.to_string(),
+        }) {
+            Ok(s) => s,
+            Err(_) => return,
+        };
+        let mut guard = self.txs.lock().unwrap_or_else(|p| p.into_inner());
+        guard.retain(|(_id, tx)| tx.send(line.clone()).is_ok());
+    }
 }
 
 /// Where the UI connects.
@@ -120,6 +133,8 @@ impl StatusCache {
             arp_step: s.arp_step,
             arp_len: s.arp_len,
             arp_steps: s.arp_steps,
+            br_pre_limit_peak: s.br_pre_limit_peak,
+            br_out_peak: s.br_out_peak,
         }
     }
 }
@@ -408,12 +423,56 @@ pub fn handle_line(
             velocity,
             division,
         }) => handle_repeat(
-            control, cache, session, gesture, phase, note, channel, velocity, division,
+            control, cache, session, map, gesture, phase, note, channel, velocity, division,
         ),
+        Ok(Decoded::TrackPreview { path, max_secs }) => {
+            use std::path::Path;
+            use std::sync::Arc;
+            match pidi_tracks::decode_to_pcm_limited(
+                Path::new(&path),
+                pidi_tracks::ENGINE_SAMPLE_RATE,
+                Some(max_secs),
+            ) {
+                Ok(decoded) => {
+                    if control.send_preview(crate::bus::PreviewUpdate::Play(Arc::new(
+                        decoded.samples,
+                    ))) {
+                        Response::Ok
+                    } else {
+                        Response::Error {
+                            message: "preview ring full".to_string(),
+                        }
+                    }
+                }
+                Err(message) => Response::Error { message },
+            }
+        }
+        Ok(Decoded::TrackPreviewStop) => {
+            let _ = control.send_preview(crate::bus::PreviewUpdate::Stop);
+            Response::Ok
+        }
         Ok(Decoded::AudioReopen) => {
             info!("control: audio reopen requested");
             health.request_reopen();
             Response::Ok
+        }
+        Ok(Decoded::AudioDevices) => Response::AudioDevices(audio_devices_reply(health)),
+        Ok(Decoded::AudioSelect { output, input }) => {
+            let mut reopen = false;
+            if let Some(filter) = output {
+                info!(filter = %filter, "audio: output filter from kiosk");
+                health.set_output_filter(&filter);
+                reopen = true;
+            }
+            if let Some(filter) = input {
+                info!(filter = %filter, "audio: input filter from kiosk");
+                health.set_input_filter(&filter);
+                reopen = true;
+            }
+            if reopen {
+                health.request_reopen();
+            }
+            Response::AudioDevices(audio_devices_reply(health))
         }
         Ok(Decoded::MidiPorts) => Response::MidiPorts(midi_io.snapshot()),
         Ok(Decoded::MidiSelect { input, output }) => {
@@ -464,6 +523,10 @@ pub fn handle_line(
                     let _ = send_or_drop(control, cache, Command::StopRepeat { owner });
                 }
             }
+            Response::Ok
+        }
+        Ok(Decoded::Ui { action }) => {
+            hub.broadcast_ui(&action);
             Response::Ok
         }
     }
@@ -538,6 +601,7 @@ fn handle_repeat(
     control: &mut ControlSide,
     cache: &mut StatusCache,
     session: &mut ClientSession,
+    map: &MidiMap,
     gesture: u32,
     phase: RepeatPhase,
     note: u8,
@@ -545,8 +609,12 @@ fn handle_repeat(
     velocity: u8,
     division: jambox_core::RepeatDivision,
 ) -> Response {
+    let hw_owner = note_from_hw_repeat_owner(gesture).is_some();
     match phase {
         RepeatPhase::Down => {
+            if hw_owner && channel == DRUM_CHANNEL {
+                map.set_hw_repeat_latched(note, true);
+            }
             session.track_repeat(gesture);
             if send_or_drop(
                 control,
@@ -567,6 +635,9 @@ fn handle_repeat(
             }
         }
         RepeatPhase::Up | RepeatPhase::Cancel => {
+            if hw_owner && channel == DRUM_CHANNEL {
+                map.set_hw_repeat_latched(note, false);
+            }
             session.untrack_repeat(gesture);
             if send_or_drop(control, cache, Command::StopRepeat { owner: gesture }) {
                 Response::Ok
@@ -720,6 +791,56 @@ fn spawn_client<S: ClientStream>(
             }
         }
     });
+}
+
+fn audio_devices_reply(health: &AudioHealth) -> jambox_protocol::AudioDevicesReply {
+    // Never re-enumerate ALSA while exclusive hw: play/capture may be live —
+    // cpal's device list opens every soft plugin and breaks duplex.
+    let outputs = {
+        let mut cached = health.listed_outputs();
+        if cached.is_empty() {
+            if health.output_sample_rate() == 0 {
+                let live = audio::list_outputs();
+                health.set_listed_outputs(live.clone());
+                cached = live;
+            } else {
+                let connected = health.output_device();
+                if !connected.is_empty() {
+                    cached.push(connected);
+                }
+            }
+        }
+        cached
+    };
+    let inputs = {
+        let mut cached = health.listed_inputs();
+        if cached.is_empty() {
+            if health.output_sample_rate() == 0 {
+                let live = crate::capture::list_inputs();
+                health.set_listed_inputs(live.clone());
+                cached = live;
+            } else {
+                let connected = health.input_device();
+                if !connected.is_empty() {
+                    cached.push(connected);
+                }
+                // Always offer the live play card as a line-in choice for duplex HATs.
+                let out = health.output_device();
+                if !out.is_empty() && !cached.iter().any(|n| n == &out) {
+                    cached.push(out);
+                }
+            }
+        }
+        cached
+    };
+    jambox_protocol::AudioDevicesReply {
+        outputs,
+        inputs,
+        output_filter: health.output_filter(),
+        input_filter: health.input_filter(),
+        output_connected: health.output_device(),
+        input_connected: health.input_device(),
+    }
 }
 
 #[cfg(test)]

@@ -195,6 +195,7 @@
         <tr><th>PRESETS</th><td>Eight named slots for a session snapshot, plus FACTORY.</td></tr>
         <tr><th>FX</th><td>Inserts plus keys vs kit trims, and EP-style punch-in pads.</td></tr>
         <tr><th>MIX</th><td>LIVE / KIT / SEQ buses and per-pad clip faders.</td></tr>
+        <tr><th>ENV</th><td>Global ADSR (Attack / Decay / Sustain / Release) for all wavetable voices, with a live curve plot above the faders.</td></tr>
         <tr><th>MAP</th><td>MIDI channel remap: tap an input channel, then pick one or more outputs.</td></tr>
         <tr><th>SETTINGS</th><td>WIFI, UPDATE, FONT, plus tiles through to LOG and PORTS.</td></tr>
       </table>
@@ -261,7 +262,7 @@
       </figure>
       <table>
         <tr><th>Pad grid</th><td>Tap to play / select. Pads with note repeat show a teal tint plus 1/4 · 1/8 · TRIP.</td></tr>
-        <tr><th>NOTE REPEAT</th><td>Per selected drum (or ALL DRUMS). OFF is one-shot. HOLD a pad (screen or MPK) to repeat at 1/4, 1/8, 1/8T, 1/16, or TRIPLE — hits stay on that beat grid.</td></tr>
+        <tr><th>NOTE REPEAT</th><td>Per selected drum (or ALL DRUMS). OFF is one-shot. HOLD a pad (screen or MPK) to repeat at 1/4, 1/8, 1/8T, 1/16, 1/2, or 1 — hits stay on that beat grid.</td></tr>
         <tr><th>LOCK / HOLD</th><td>HOLD (default): repeat while the pad is down. LOCK: tap a pad to start, tap again to stop. Locked repeats keep the same grid after you let go. PANIC / NOTES OFF clears latched lanes.</td></tr>
         <tr><th>WAVE</th><td>Opens the one-shot scope + TONE SNAP PITCH DECAY sliders.</td></tr>
         <tr><th>ALL DRUMS</th><td>Point macros / note repeat / insert FX at the shared kit bus.</td></tr>
@@ -367,6 +368,9 @@
         <tr><th>FL RATE</th><td>X = flanger rate, Y = flanger mix. Curated FX twin of FLANGE.</td></tr>
         <tr><th>LVL FX / DEC FX / ATK FX</th><td>SHOW ALL FX twins of LEVEL / DECAY / ATTACK.</td></tr>
         <tr><th>SPACE / RESO / WASH / CRUSH / DUB / SWELL</th><td>SHOW ALL extras — delay/reverb/drive pairs. Lift restores unless HOLD is on.</td></tr>
+        <tr><th>SCREAM</th><td>Destroy gesture. X = isolator (left LPF / right HPF via Punch filters), Y = drive. Lift springs Punch arms.</td></tr>
+        <tr><th>VINYL</th><td>Destroy gesture. X = Punch TAPE (motor/tape slowdown), Y = Punch CRUSH. Lift springs.</td></tr>
+        <tr><th>DROP</th><td>Destroy gesture. X = Punch DROP, Y = isolator. Lift springs. (Beat chop stays on the punch-link strip / Punch SLICE pad — not a PROG.)</td></tr>
       </table>
       <p class="note"><strong>Every NOTE effect has an FX path.</strong> FILTER / ECHO / WAH FX and the other orange tiles do not play notes. If you open them on an empty pad you hear silence. Latch a sound first (or run a GATE arp / HOLD), then sculpt. Pad FX follows SET → VOICE / DRUMS / BOTH. For <em>different</em> reverb on keys vs kit, use FX MODE sliders (TARGET: VOICE vs TARGET: DRUMS) — those inserts are independent.</p>
     </section>

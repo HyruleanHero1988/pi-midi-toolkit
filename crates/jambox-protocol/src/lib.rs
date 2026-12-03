@@ -19,10 +19,12 @@ pub const NATIVE_FEATURES: &[&str] = &[
     "sample_clock_repeat",
     "runtime_diagnostics",
     "audio_reopen",
+    "audio_devices",
     "midi_ports",
     "channel_map",
     "arp",
     "stereo",
+    "ui_actions",
 ];
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -87,7 +89,7 @@ pub enum Request {
         value: f32,
     },
     /// EP-style punch-in pad. `slot` 0..7, `amount` 0 = off.
-    /// `source` 0 keys, 1 drums, 2 mic. Missing → keys.
+    /// `source` 0 keys, 1 drums, 2 mic, 3 SEQ clip voice. Missing → keys.
     PunchFx {
         #[serde(default)]
         source: u8,
@@ -110,6 +112,10 @@ pub enum Request {
     },
     /// Idle punch-history ring. Armed buffer FX still records.
     PunchHistory {
+        enabled: bool,
+    },
+    /// Mix pre-punch (dry) audio alongside the wet FX chain.
+    PunchDry {
         enabled: bool,
     },
     /// Copy capture to the headphones with no synth, punch, or bus FX.
@@ -174,6 +180,13 @@ pub enum Request {
         slot: u8,
         value: f32,
     },
+    /// Decode and play a short Library preview (control thread decodes).
+    TrackPreview {
+        path: String,
+        #[serde(default = "default_preview_secs")]
+        max_secs: f32,
+    },
+    TrackPreviewStop,
     Status,
     Midi {
         kind: String,
@@ -252,6 +265,17 @@ pub enum Request {
     /// Drop and reopen the ALSA/cpal output stream without resetting engine state.
     /// Used after a headphone jack swap leaves the PCM open but silent.
     AudioReopen,
+    /// List live audio output/input devices and the filters / connected cards.
+    AudioDevices,
+    /// Change audio output and/or capture name filters and reopen streams.
+    /// Empty `output` = AUTO ranked play device. Empty `input` = AUTO capture
+    /// (USB mic if present, else HiFiBerry line-in). Omitted fields stay as-is.
+    AudioSelect {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        input: Option<String>,
+    },
     /// List live MIDI ports and the filters the engine is watching.
     MidiPorts,
     /// Change IN/OUT name filters. Empty input = every class-compliant USB MIDI
@@ -307,13 +331,19 @@ pub enum Request {
         stick_y_range: Option<String>,
     },
     /// Per kit-voice note-repeat map for hardware pads. `slots[i]`: 0 = off,
-    /// 1 = 1/4, 2 = 1/8, 3 = 1/8T, 4 = 1/16, 5 = triple. `latch` keeps the
+    /// 1 = 1/4, 2 = 1/8, 3 = 1/8T, 4 = 1/16, 5 = legacy (→ 1/8), 6 = 1/2, 7 = 1.
+    /// `latch` keeps the
     /// grid running after the pad is released.
     DrumRepeat {
         slots: [u8; 16],
         latch: bool,
     },
+    /// SEQ loop-start sine click (playback only; not recorded in clips).
+    SeqCueBeep {
+        enabled: bool,
+    },
     /// Enable and configure the key-relative arpeggiator.
+    /// `capture` false = latched playback continues; live notes do not reseed/retarget.
     SetArp {
         enabled: bool,
         latch: bool,
@@ -323,6 +353,8 @@ pub enum Request {
         octaves: u8,
         #[serde(default = "default_arp_gate")]
         gate: u8,
+        #[serde(default = "default_arp_capture")]
+        capture: bool,
     },
     SetArpStep {
         index: u8,
@@ -341,6 +373,15 @@ pub enum Request {
         #[serde(default)]
         sub_hz: f32,
     },
+    /// Fan-out UI automation (lab harness). Engine relays to every connected
+    /// client; pidi-native handles `seq_rec` / `seq_clear` / `seq_dump` / …
+    Ui {
+        action: String,
+    },
+}
+
+fn default_preview_secs() -> f32 {
+    30.0
 }
 
 const fn default_velocity() -> u8 {
@@ -371,6 +412,10 @@ const fn default_arp_gate() -> u8 {
     90
 }
 
+const fn default_arp_capture() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum FxTargetSpec {
@@ -378,6 +423,7 @@ pub enum FxTargetSpec {
     Drum { index: u8 },
     DrumGroup,
     Bus,
+    Clip { slot: u8 },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -424,10 +470,12 @@ impl WireClipEvent {
 }
 
 /// Morph + voice-insert snapshot carried on `clip_load`.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Default)]
 pub struct WireClipVoice {
     #[serde(default)]
     pub locked: bool,
+    #[serde(default)]
+    pub fm: bool,
     #[serde(default)]
     pub morph_a: u16,
     #[serde(default)]
@@ -442,6 +490,10 @@ pub struct WireClipVoice {
     pub reverb_mix: f32,
     #[serde(default)]
     pub flanger_mix: f32,
+    #[serde(default)]
+    pub chorus_mix: f32,
+    #[serde(default)]
+    pub phaser_mix: f32,
     /// DRIFT slider captured with the take. Absent follows the live slider.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release_drift: Option<f32>,
@@ -456,7 +508,26 @@ pub enum Response {
     Status(StatusReply),
     Midi(MidiNotice),
     MidiPorts(MidiPortsReply),
+    AudioDevices(AudioDevicesReply),
     Scope(ScopeReply),
+    /// Relayed UI automation action (see [`Request::Ui`]).
+    Ui { action: String },
+}
+
+/// Live ALSA/cpal devices for the Settings OUT / IN pickers.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct AudioDevicesReply {
+    pub outputs: Vec<String>,
+    #[serde(default)]
+    pub inputs: Vec<String>,
+    #[serde(default)]
+    pub output_filter: String,
+    #[serde(default)]
+    pub input_filter: String,
+    #[serde(default)]
+    pub output_connected: String,
+    #[serde(default)]
+    pub input_connected: String,
 }
 
 /// One triggered view of the master mix. Each column is the min and max sample
@@ -550,6 +621,12 @@ pub struct StatusReply {
     /// Intervals from the root, press order. Only the first `arp_len` entries count.
     #[serde(default)]
     pub arp_steps: [i8; 16],
+    /// BR bus peak before the limiter (linear; >1 ≈ 0 dBFS clip).
+    #[serde(default)]
+    pub br_pre_limit_peak: f32,
+    /// BR bus peak after the limiter.
+    #[serde(default)]
+    pub br_out_peak: f32,
 }
 
 #[cfg(test)]
@@ -684,6 +761,7 @@ mod tests {
             division: "sixteenth".into(),
             octaves: 2,
             gate: 90,
+            capture: true,
         };
         let json = serde_json::to_string(&request).unwrap();
         assert!(json.contains("\"cmd\":\"set_arp\""));

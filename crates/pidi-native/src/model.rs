@@ -7,13 +7,15 @@ use crate::chords::{self, ChordSpec, Overlay as ChordsOverlay, QualityRow, PALET
 use crate::client::Outbox;
 use crate::font::FontStyle;
 use crate::host::{self, HostTask};
-use crate::kaoss_ui::{self, KaossPicker, KAOSS_PROGRAMS};
+use crate::kaoss_ui::{self, KaossPicker, KaossProgramFilter, KAOSS_PROGRAMS};
 use crate::layout::{Hit, Layout, Rect, Surface, NAV_H, SCREEN_H};
 use crate::mode::UiMode;
 use crate::phrases::{self, PhrasePad};
 use crate::presets::{self, PresetSnapshot};
 use crate::screensaver;
-use crate::scroll::{self, ScrollKind, TOUCH_SCROLL_THRESH_PX};
+use crate::scroll::{
+    self, ScrollCoast, ScrollEnd, ScrollGesture, ScrollKind, ScrollPhase, TOUCH_SCROLL_THRESH_PX,
+};
 use crate::seq::{SeqAction, SeqModel, SEQ_CLIP_SLOT, SEQ_DRUM_MIX_SLOT, SEQ_KAOSS_MIX_SLOT};
 use crate::session::{self, ClipQuantize, OutMode, SessionState};
 use crate::song_viz::{self, VizNote};
@@ -21,12 +23,14 @@ use crate::songs::{self, SONG_CLIP_SLOT};
 use crate::voice_bake;
 use crate::waves;
 use jambox_core::{
-    drum_model_for_note, kaoss_scale, note_at_x, scale_notes, stick_note_x, velocity_at_y, DrumKit,
-    DrumMacros, DrumModel, DRUM_MODEL_COUNT, DRUM_PREVIEW_SAMPLES, DRUM_PREVIEW_SR,
+    drum_model_for_note, hw_repeat_owner, kaoss_scale, note_at_x, scale_notes, stick_note_x,
+    tempo_fx_delay_unit, tempo_fx_flanger_rate_unit, tempo_fx_grid_label, tempo_fx_tone_lfo_unit,
+    velocity_at_y, DrumKit, DrumMacros, DrumModel, DRUM_MODEL_COUNT, DRUM_PREVIEW_SAMPLES,
+    DRUM_PREVIEW_SR,
 };
 use jambox_protocol::{
-    MidiNotice, MidiPortsReply, RepeatDivision, RepeatPhase, StatusReply, TouchPhase,
-    WireClipEvent, WireClipVoice,
+    AudioDevicesReply, MidiNotice, MidiPortsReply, RepeatDivision, RepeatPhase, StatusReply,
+    TouchPhase, WireClipEvent, WireClipVoice,
 };
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -37,11 +41,30 @@ pub const LED_ROWS: usize = 7;
 /// Same whole-BPM window the Kaoss ± buttons already used.
 pub const KAOSS_BPM_MIN: f32 = 40.0;
 pub const KAOSS_BPM_MAX: f32 = 240.0;
+
+/// Full-screen option sheet for lists with 4+ choices.
+/// Short lists (≤3) stay press-to-cycle on the button itself.
+/// Named `SettingsPicker` for the Settings page origins; also used on FX / Pads / ARP / PORTS.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsPicker {
+    Scale,
+    KaossYBend,
+    KaossYVel,
+    PunchPrio,
+    PadsChannel,
+    ArpDivision,
+    ArpGate,
+    MapIn,
+    MapOut,
+    AudioOut,
+    AudioIn,
+}
+
+const KAOSS_Y_BEND_STEPS: [u8; 5] = [12, 7, 5, 2, 1];
+const KAOSS_Y_VEL_SPANS: [(u8, u8); 5] = [(72, 127), (1, 127), (40, 127), (100, 127), (127, 127)];
 #[allow(dead_code)]
 pub const KICK_NOTE: u8 = 36;
 pub const DRUM_CHANNEL: u8 = 9;
-/// Repeat-lane owners for locked on-screen pads (`0x2000 | note`).
-const LOCK_REPEAT_OWNER: u32 = 0x2000;
 pub const MAX_FINGERS: usize = 5;
 /// Hold still on the bottom edge this long to leave FULL PAD (Tk uses ~700ms).
 pub const KAOSS_PLAY_EXIT_MS: u64 = 500;
@@ -67,26 +90,28 @@ pub enum RepeatDivisionChoice {
     Eighth,
     EighthTriplet,
     Sixteenth,
-    Triple,
     Half,
     Whole,
 }
 
 impl RepeatDivisionChoice {
-    /// New entries go at the end: grid cell indices are stable (tests use 0/4/5).
-    pub const ALL: [Self; 8] = [
+    /// NOTE REPEAT picker cells (stable indices: tests use 0 / 4).
+    pub const ALL: [Self; 7] = [
         Self::Off,
         Self::Quarter,
         Self::Eighth,
         Self::EighthTriplet,
         Self::Sixteenth,
-        Self::Triple,
         Self::Half,
         Self::Whole,
     ];
 
     /// Inverse of `as_slot`; unknown slots (newer files) → Off.
+    /// Slot 5 was the removed quarter-triplet (“TRIPLE”) — map to 1/8.
     pub fn from_slot(slot: u8) -> Self {
+        if slot == 5 {
+            return Self::Eighth;
+        }
         Self::ALL
             .iter()
             .copied()
@@ -109,7 +134,6 @@ impl RepeatDivisionChoice {
             Self::Eighth => 2,
             Self::EighthTriplet => 3,
             Self::Sixteenth => 4,
-            Self::Triple => 5,
             Self::Half => 6,
             Self::Whole => 7,
         }
@@ -121,7 +145,6 @@ impl RepeatDivisionChoice {
             Self::Eighth => RepeatDivision::Eighth,
             Self::EighthTriplet => RepeatDivision::EighthTriplet,
             Self::Sixteenth => RepeatDivision::Sixteenth,
-            Self::Triple => RepeatDivision::QuarterTriplet,
             Self::Half => RepeatDivision::Half,
             Self::Whole => RepeatDivision::Whole,
         }
@@ -134,7 +157,6 @@ impl RepeatDivisionChoice {
             Self::Eighth => "1/8",
             Self::EighthTriplet => "1/8T",
             Self::Sixteenth => "1/16",
-            Self::Triple => "TRIPLE",
             Self::Half => "1/2",
             Self::Whole => "1",
         }
@@ -147,7 +169,6 @@ impl RepeatDivisionChoice {
             Self::Eighth => Some("1/8"),
             Self::EighthTriplet => Some("1/8T"),
             Self::Sixteenth => Some("1/16"),
-            Self::Triple => Some("TRIP"),
             Self::Half => Some("1/2"),
             Self::Whole => Some("1"),
         }
@@ -168,7 +189,6 @@ impl RepeatDivisionChoice {
             Self::Eighth => jambox_core::PPQ as u64 / 2,
             Self::EighthTriplet => jambox_core::PPQ as u64 / 3,
             Self::Sixteenth => jambox_core::PPQ as u64 / 4,
-            Self::Triple => jambox_core::PPQ as u64 * 2 / 3,
             Self::Half => jambox_core::PPQ as u64 * 2,
             Self::Whole => jambox_core::PPQ as u64 * 4,
         }
@@ -180,6 +200,100 @@ pub enum FxEditTarget {
     Bus,
     Voice,
     DrumGroup,
+}
+
+impl FxEditTarget {
+    pub const ALL: [Self; 3] = [Self::Bus, Self::Voice, Self::DrumGroup];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Bus => "BUS",
+            Self::Voice => "VOICE",
+            Self::DrumGroup => "DRUMS",
+        }
+    }
+
+    pub fn index(self) -> usize {
+        match self {
+            Self::Bus => 0,
+            Self::Voice => 1,
+            Self::DrumGroup => 2,
+        }
+    }
+}
+
+/// Secondary insert-FX knobs (0..1), parallel to the six wet mixes.
+/// Mix amounts live in `fx_bus` / `fx_voice` / `fx_drum`; these are TIME/FB/RATE/…
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FxDetailParams {
+    pub delay_time: f32,
+    pub delay_fb: f32,
+    pub reverb_size: f32,
+    pub flanger_rate: f32,
+    pub flanger_depth: f32,
+    pub flanger_fb: f32,
+    pub chorus_rate: f32,
+    pub chorus_depth: f32,
+    pub phaser_rate: f32,
+    pub phaser_depth: f32,
+    pub phaser_fb: f32,
+}
+
+impl Default for FxDetailParams {
+    fn default() -> Self {
+        // Match jambox_core::FxParams::default (non-mix fields).
+        Self {
+            delay_time: 0.28,
+            delay_fb: 0.35,
+            reverb_size: 0.45,
+            flanger_rate: 0.35,
+            flanger_depth: 0.70,
+            flanger_fb: 0.45,
+            chorus_rate: 0.35,
+            chorus_depth: 0.40,
+            phaser_rate: 0.35,
+            phaser_depth: 0.85,
+            phaser_fb: 0.55,
+        }
+    }
+}
+
+impl FxDetailParams {
+    fn get(&self, name: &str) -> Option<f32> {
+        Some(match name {
+            "delay_time" => self.delay_time,
+            "delay_fb" => self.delay_fb,
+            "reverb_size" => self.reverb_size,
+            "flanger_rate" => self.flanger_rate,
+            "flanger_depth" => self.flanger_depth,
+            "flanger_fb" => self.flanger_fb,
+            "chorus_rate" => self.chorus_rate,
+            "chorus_depth" => self.chorus_depth,
+            "phaser_rate" => self.phaser_rate,
+            "phaser_depth" => self.phaser_depth,
+            "phaser_fb" => self.phaser_fb,
+            _ => return None,
+        })
+    }
+
+    fn set(&mut self, name: &str, value: f32) -> bool {
+        let v = value.clamp(0.0, 1.0);
+        match name {
+            "delay_time" => self.delay_time = v,
+            "delay_fb" => self.delay_fb = v,
+            "reverb_size" => self.reverb_size = v,
+            "flanger_rate" => self.flanger_rate = v,
+            "flanger_depth" => self.flanger_depth = v,
+            "flanger_fb" => self.flanger_fb = v,
+            "chorus_rate" => self.chorus_rate = v,
+            "chorus_depth" => self.chorus_depth = v,
+            "phaser_rate" => self.phaser_rate = v,
+            "phaser_depth" => self.phaser_depth = v,
+            "phaser_fb" => self.phaser_fb = v,
+            _ => return false,
+        }
+        true
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -249,21 +363,37 @@ pub struct NativeModel {
     pub phrases: [PhrasePad; 16],
     pub phrase_playing: [bool; 16],
     pub pads_edit: bool,
+    /// Home launcher layout editor (drag tiles to reorder).
+    pub home_edit: bool,
+    /// Ordered home tiles (top-left first). Merged with shipping set on load.
+    pub home_tile_order: Vec<UiMode>,
     pub pads_clear_armed: bool,
     pub pads_mode_armed: bool,
     pub pads_selected: usize,
     pub pads_recording: Option<usize>,
     pub pad_rec_events: Vec<PadRecEvent>,
     pub pad_rec_started: Option<Instant>,
+    /// On-screen keyboard to name the selected pad.
+    pub pad_name_open: bool,
+    pub pad_name_buf: String,
     pub seq_to_pad_armed: bool,
     pub status_line: String,
     pub synth_params: [f32; 5],
+    /// Global ADSR decay (0..1 → engine exp time). Shared with all wavetable voices.
+    pub env_decay: f32,
+    /// Global ADSR sustain level (0..1). 1.0 = classic attack/release hold.
+    pub env_sustain: f32,
     /// Release pitch glide. 0.5 is no drift; above rises, below falls (±12 st).
     pub release_drift: f32,
     /// Wavetable stereo width. 0 = dual-mono, 1 = A/B split plus keyboard pan.
     pub synth_width: f32,
     /// Last synth-slider tap (index, time) for double-tap-to-neutral.
     synth_slider_tap: Option<(usize, Instant)>,
+    fx_slider_tap: Option<(usize, Instant)>,
+    fm_slider_tap: Option<(usize, Instant)>,
+    env_slider_tap: Option<(usize, Instant)>,
+    /// Last wave-viz horizontal slider tap (signal, param, time).
+    wave_slider_tap: Option<(usize, u8, Instant)>,
     pub vibrato_always: f32,
     /// Vibrato depth in semitones (0..2).
     pub vibrato_depth: f32,
@@ -285,6 +415,8 @@ pub struct NativeModel {
     pub synth_vib_open: bool,
     pub synth_pick_scroll: i32,
     pub home_scroll: i32,
+    /// Post-lift fling coast for any [`ScrollKind`] sheet.
+    pub scroll_coast: Option<ScrollCoast>,
     /// On-screen keyboard octave relative to C4 (−3 = C1 … +3 = C7).
     pub synth_octave: i8,
     /// Four-operator FM playground: recipe, selected op, per-op knobs, draw matrix.
@@ -295,8 +427,27 @@ pub struct NativeModel {
     pub fm_params: [f32; 4],
     /// FM WIDTH slider (global, not per-op). 0 = dual mono (old sound).
     pub fm_width: f32,
+    /// FM mono toggle (last-note-wins legato) and GLIDE slider (0..1).
+    pub fm_mono: bool,
+    pub fm_glide: f32,
     /// True while the heard graph is the saved user patch, not a recipe.
     pub fm_user_live: bool,
+    /// Live melody on keys / Kaoss: FM when true, morph synth when false.
+    /// Set only when entering SYN or FM pages; leaving those pages does not flip it.
+    pub melody_fm: bool,
+    /// Blade Runner engine — mutually exclusive with `melody_fm` and wavetable.
+    pub melody_br: bool,
+    /// Binaural SPACE engine — wavetable + KEMAR HRTF on the keys bus.
+    pub melody_space: bool,
+    pub space_pad_x: f32,
+    pub space_pad_y: f32,
+    pub space_elev: f32,
+    pub space_dist: f32,
+    space_slider_tap: Option<(usize, Instant)>,
+    pub br_page: usize,
+    pub br_preset: usize,
+    pub br_params: [f32; jambox_core::BR_PARAM_COUNT],
+    br_slider_tap: Option<(usize, Instant)>,
     pub fm_user_index: Option<usize>,
     /// Name shown on the play-screen patch button.
     pub fm_patch_name: String,
@@ -319,7 +470,7 @@ pub struct NativeModel {
     pub kit_all_drums: bool,
     /// WAVE drill-down: sliders + CRT one-shot for the current edit target.
     pub kit_edit_open: bool,
-    /// NOTE REPEAT drill-down: none / 1/4 / 1/8 / 1/8T / 1/16 / triple.
+    /// NOTE REPEAT drill-down: none / 1/4 / 1/8 / 1/8T / 1/16 / 1/2 / 1.
     pub kit_repeat_open: bool,
     pub kit_wave: [f32; KIT_WAVE_POINTS],
     kit_wave_dirty: bool,
@@ -335,6 +486,8 @@ pub struct NativeModel {
     /// When true, pad FX stays after the finger lifts. When false, it springs back.
     pub kaoss_fx_hold: bool,
     kaoss_fx_spring: Option<KaossFxSpring>,
+    /// SPIKE 1 — in-flight soft FX Release (wet mixes ramping to spring).
+    kaoss_fx_release: Option<KaossFxReleaseTail>,
     kaoss_delay_time: f32,
     kaoss_delay_fb: f32,
     kaoss_reverb_size: f32,
@@ -342,6 +495,8 @@ pub struct NativeModel {
     pub kaoss_program: usize,
     pub kaoss_gate: usize,
     pub kaoss_show_all: bool,
+    /// PROG picker category chip (NOTE / FX / MIDI / ALL). Persisted in session.
+    pub kaoss_prog_filter: KaossProgramFilter,
     pub kaoss_channel: u8,
     pub kaoss_settings_open: bool,
     pub kaoss_settings_scroll: i32,
@@ -373,6 +528,11 @@ pub struct NativeModel {
     pub song_files: Vec<PathBuf>,
     pub song_selected: usize,
     pub song_scroll: usize,
+    /// K1 absolute position for LIBRARY list scroll (0..1).
+    pub(crate) library_knob_unit: f32,
+    /// Frames of on-screen button highlight after MPK/touch press.
+    pub library_btn_flash: [u8; 8],
+    pub library: crate::library::LibraryState,
     pub song_playing: bool,
     pub song_loop: bool,
     pub song_viz_open: bool,
@@ -381,12 +541,20 @@ pub struct NativeModel {
     song_viz_name: String,
     song_origin: Option<Instant>,
     song_elapsed_ticks: f64,
-    pub fx_bus: [f32; 4],
-    pub fx_voice: [f32; 4],
+    pub fx_bus: [f32; 6],
+    pub fx_voice: [f32; 6],
+    /// SEQ clip voice insert snapshot (slot [`SEQ_CLIP_SLOT`]).
+    pub fx_seq: [f32; 6],
     /// Voice flanger LFO rate (0..1). Independent of SYNTH FLANGE mix.
+    /// Kept in sync with `fx_detail[Voice].flanger_rate`.
     pub fx_flanger_rate: f32,
-    pub fx_drum: [f32; 4],
+    pub fx_drum: [f32; 6],
+    /// Secondary knobs per insert target: [bus, voice, drum_group].
+    pub fx_detail: [FxDetailParams; 3],
     pub fx_target: FxEditTarget,
+    pub fx_voice_scope: session::VoiceFxScope,
+    /// EFFECTS page: which insert (0..5) is open for fine-tune, if any.
+    pub effects_edit: Option<usize>,
     pub punch_amount: [f32; Layout::PUNCH_PAD_COUNT],
     pub punch_armed: [bool; Layout::PUNCH_PAD_COUNT],
     /// FX GRAB: freeze loop is playing (committed after a hold).
@@ -407,8 +575,25 @@ pub struct NativeModel {
     pub punch_grid_mode: jambox_core::PunchGridMode,
     /// Bank A pads arm punch FX. Off: those pads play the kit.
     pub punch_pads_fx: bool,
+    /// Pad aftertouch drives that pad's punch amount on the FX page.
+    pub punch_aftertouch: bool,
+    /// Last Bank A pad that saw note-on / poly pressure (channel AT fallback).
+    punch_aftertouch_pad: Option<usize>,
+    /// Mix pre-punch (dry) audio alongside the wet FX chain. Default off.
+    pub punch_dry: bool,
     /// Idle 4-second punch rings. Off skips them until a buffer effect, LOCK, or GRAB is on.
     pub punch_history: bool,
+    /// KAOSS↔Punch pairing: linked rack slot sculpted by the pad's right strip.
+    /// `None` = off. Product rule: pad = gesture instrument; Punch = rack
+    /// (don't expose the full Punch rack as PROG entries — SCREAM/VINYL/DROP
+    /// are the curated destroy exceptions that ride Punch DSP).
+    pub kaoss_punch_link: Option<usize>,
+    /// True while the strip finger momentarily armed the linked slot (lift → disarm).
+    kaoss_punch_strip_momentary: bool,
+    /// Instant PROG favorite slots (`KAOSS_FAV_EMPTY` = unassigned).
+    pub kaoss_prog_favs: [u16; kaoss_ui::KAOSS_FAV_SLOTS],
+    /// Punch slots momentary-armed by a destroy PROG gesture (lift restores).
+    kaoss_destroy_punch_mask: u8,
     /// Headphones play the capture ring only. Synth, punch, and bus FX stay quiet.
     pub input_bypass: bool,
     /// FX SET sheet (granularity, prio, repeat mode).
@@ -430,6 +615,14 @@ pub struct NativeModel {
     pub midi_out_connected: String,
     pub midi_inputs: Vec<String>,
     pub midi_outputs: Vec<String>,
+    /// ALSA/cpal output name substring. Empty = AUTO ranked pick.
+    pub audio_out_filter: String,
+    pub audio_out_connected: String,
+    pub audio_outputs: Vec<String>,
+    /// ALSA/cpal capture name substring. Empty = AUTO (USB else HiFiBerry).
+    pub audio_in_filter: String,
+    pub audio_in_connected: String,
+    pub audio_inputs: Vec<String>,
     /// Map for the live keybed (MPK, SMK-37, …). Unknown ports stay MPK-compatible.
     pub controller_profile: midi_core::ControllerProfile,
     pub last_midi_activity: String,
@@ -554,12 +747,15 @@ pub struct NativeModel {
     pub power_warn: bool,
     /// SET→FULL VEL: rewrite keyboard note-ons to 127. On by default for MPK.
     pub full_vel: bool,
-    /// SET→SCALE: `KAOSS_SCALES` index the keybed snaps to (0 = OFF).
+    /// SET→SCALE: `KAOSS_SCALES` index the keybed maps onto (0 = OFF).
     pub scale_lock: u8,
     /// SET→Y BEND: Kaoss pad Y bend range, ± semitones.
     pub kaoss_y_bend: u8,
     /// SET→Y VEL: Kaoss pad Y velocity span (bottom, top).
     pub kaoss_y_vel: (u8, u8),
+    /// Settings option sheet (scale / Y bend / Y vel).
+    pub settings_picker: Option<SettingsPicker>,
+    pub settings_picker_scroll: i32,
     /// SET→MIDI controller assignment sheet.
     pub midi_panel_open: bool,
     pub midi_assign_pick: usize,
@@ -619,8 +815,8 @@ struct KaossFxSpring {
     vibrato_depth: f32,
     vibrato_always: f32,
     vibrato_rate: f32,
-    fx_voice: [f32; 4],
-    fx_drum: [f32; 4],
+    fx_voice: [f32; 6],
+    fx_drum: [f32; 6],
     fx_flanger_rate: f32,
     delay_time: f32,
     delay_fb: f32,
@@ -628,6 +824,21 @@ struct KaossFxSpring {
     tone_lfo_amount: f32,
     bend: f32,
     sweep: f32,
+    /// Punch amounts / armed flags captured before a destroy PROG touch.
+    punch_amount: [f32; Layout::PUNCH_PAD_COUNT],
+    punch_armed: [bool; Layout::PUNCH_PAD_COUNT],
+}
+
+/// SPIKE 1 — soft FX Release: ramp insert wet mixes to the pre-touch spring.
+/// Non-mix params snap immediately in `spring_kaoss_fx`; only drive / delay /
+/// reverb / flange mixes ease out so `FxUnit` tanks stay audible briefly.
+#[derive(Clone, Copy)]
+struct KaossFxReleaseTail {
+    voice_from: [f32; 6],
+    voice_to: [f32; 6],
+    drum_from: [f32; 6],
+    drum_to: [f32; 6],
+    elapsed: f32,
 }
 
 impl Default for NativeModel {
@@ -661,18 +872,28 @@ impl NativeModel {
             phrases: std::array::from_fn(|_| PhrasePad::default()),
             phrase_playing: [false; 16],
             pads_edit: false,
+            home_edit: false,
+            home_tile_order: crate::layout::default_home_tile_order(),
             pads_clear_armed: false,
             pads_mode_armed: false,
             pads_selected: 0,
             pads_recording: None,
             pad_rec_events: Vec::new(),
             pad_rec_started: None,
+            pad_name_open: false,
+            pad_name_buf: String::new(),
             seq_to_pad_armed: false,
             status_line: String::new(),
             synth_params: [0.5, 0.5, 0.8, 0.05, 0.3],
+            env_decay: 0.35,
+            env_sustain: 1.0,
             release_drift: 0.5,
             synth_width: 0.6,
             synth_slider_tap: None,
+            fx_slider_tap: None,
+            fm_slider_tap: None,
+            env_slider_tap: None,
+            wave_slider_tap: None,
             vibrato_always: 0.0,
             vibrato_depth: 0.5,
             vibrato_rate: 5.0,
@@ -688,12 +909,15 @@ impl NativeModel {
             synth_vib_open: false,
             synth_pick_scroll: 0,
             home_scroll: 0,
+            scroll_coast: None,
             synth_octave: 0,
             fm_recipe: 0,
             fm_selected: 3,
             fm_ops: fm_patch.ops,
             fm_matrix: fm_patch.matrix,
             fm_width: 0.0,
+            fm_mono: false,
+            fm_glide: 0.0,
             fm_params: [
                 fm_patch.ops[3].ratio,
                 fm_patch.ops[3].audio,
@@ -701,6 +925,18 @@ impl NativeModel {
                 fm_patch.ops[3].env,
             ],
             fm_user_live: false,
+            melody_fm: false,
+            melody_br: false,
+            melody_space: false,
+            space_pad_x: 0.5,
+            space_pad_y: 1.0,
+            space_elev: jambox_core::SpacePosition::default().elev,
+            space_dist: jambox_core::SpacePosition::default().distance,
+            space_slider_tap: None,
+            br_page: 0,
+            br_preset: 0,
+            br_params: Self::br_params_from_preset(0),
+            br_slider_tap: None,
             fm_user_index: None,
             fm_patch_name: "BELL".into(),
             fm_patches: Vec::new(),
@@ -729,6 +965,7 @@ impl NativeModel {
             kaoss_hold: false,
             kaoss_fx_hold: false,
             kaoss_fx_spring: None,
+            kaoss_fx_release: None,
             kaoss_delay_time: 0.0,
             kaoss_delay_fb: 0.0,
             kaoss_reverb_size: 0.0,
@@ -736,6 +973,7 @@ impl NativeModel {
             kaoss_program: 0,
             kaoss_gate: 0,
             kaoss_show_all: false,
+            kaoss_prog_filter: KaossProgramFilter::default(),
             kaoss_channel: 0,
             kaoss_settings_open: false,
             kaoss_settings_scroll: 0,
@@ -763,6 +1001,9 @@ impl NativeModel {
             song_files: Vec::new(),
             song_selected: 0,
             song_scroll: 0,
+            library_knob_unit: 0.5,
+            library_btn_flash: [0; 8],
+            library: crate::library::LibraryState::new(crate::paths::track_library_dir()),
             song_playing: false,
             song_loop: false,
             song_viz_open: false,
@@ -771,11 +1012,15 @@ impl NativeModel {
             song_viz_name: String::new(),
             song_origin: None,
             song_elapsed_ticks: 0.0,
-            fx_bus: [0.0, 0.0, 0.0, 0.0],
-            fx_voice: [0.0, 0.0, 0.0, 0.0],
+            fx_bus: [0.0; 6],
+            fx_voice: [0.0; 6],
+            fx_seq: [0.0; 6],
             fx_flanger_rate: 0.35,
-            fx_drum: [0.0, 0.0, 0.0, 0.0],
+            fx_drum: [0.0; 6],
+            fx_detail: [FxDetailParams::default(); 3],
             fx_target: FxEditTarget::Bus,
+            fx_voice_scope: session::VoiceFxScope::Live,
+            effects_edit: None,
             punch_amount: [0.0; Layout::PUNCH_PAD_COUNT],
             punch_armed: [false; Layout::PUNCH_PAD_COUNT],
             punch_locked: false,
@@ -789,7 +1034,14 @@ impl NativeModel {
             punch_rpt_mode: jambox_core::PunchRptMode::Refresh,
             punch_grid_mode: jambox_core::PunchGridMode::Beat,
             punch_pads_fx: true,
+            punch_aftertouch: false,
+            punch_aftertouch_pad: None,
+            punch_dry: false,
             punch_history: true,
+            kaoss_punch_link: None,
+            kaoss_punch_strip_momentary: false,
+            kaoss_prog_favs: kaoss_ui::default_prog_favs(),
+            kaoss_destroy_punch_mask: 0,
             input_bypass: false,
             fx_settings_open: false,
             drum_level: 1.0,
@@ -805,6 +1057,12 @@ impl NativeModel {
             midi_out_connected: String::new(),
             midi_inputs: Vec::new(),
             midi_outputs: Vec::new(),
+            audio_out_filter: String::new(),
+            audio_out_connected: String::new(),
+            audio_outputs: Vec::new(),
+            audio_in_filter: String::new(),
+            audio_in_connected: String::new(),
+            audio_inputs: Vec::new(),
             controller_profile: midi_core::ControllerProfile::mpk_mini(),
             last_midi_activity: String::new(),
             channel_map_bits: [0; 16],
@@ -899,6 +1157,8 @@ impl NativeModel {
             scale_lock: 0,
             kaoss_y_bend: jambox_core::DEFAULT_Y_BEND_SEMIS,
             kaoss_y_vel: (jambox_core::DEFAULT_Y_VEL_MIN, jambox_core::DEFAULT_Y_VEL_MAX),
+            settings_picker: None,
+            settings_picker_scroll: 0,
             midi_panel_open: false,
             midi_assign_pick: 1,
             midi_stick_x: midi_core::MidiDest::default_for(midi_core::MidiSource::StickX),
@@ -1009,6 +1269,8 @@ impl NativeModel {
         self.update_busy = false;
         self.update_confirming = false;
         self.midi_panel_open = false;
+        self.settings_picker = None;
+        self.settings_picker_scroll = 0;
         self.wifi_panel_open = false;
         self.wifi_kb_open = false;
         self.wifi_job = None;
@@ -1017,6 +1279,7 @@ impl NativeModel {
         self.status_line.clear();
         self.kaoss_picker = None;
         self.kaoss_picker_scroll = 0;
+        self.sync_kaoss_prog_favs_layout();
         self.kaoss_settings_open = false;
         self.kaoss_settings_scroll = 0;
         self.kaoss_color_picker_open = false;
@@ -1032,6 +1295,7 @@ impl NativeModel {
         self.kit_edit_open = false;
         self.kit_repeat_open = false;
         self.fx_settings_open = false;
+        self.effects_edit = None;
         self.chords_overlay = None;
         self.chords_arm = false;
         self.map_out_edit = None;
@@ -1043,27 +1307,50 @@ impl NativeModel {
         }
         self.wave_setup = false;
         self.wave_fullscreen = false;
+        if mode != UiMode::Home {
+            self.home_edit = false;
+        }
         if mode != UiMode::Kaoss && self.kaoss_full {
             self.kaoss_full = false;
             self.kaoss_full_exit_since = None;
             self.layout.apply_kaoss_full(false);
+            self.sync_kaoss_prog_favs_layout();
         }
     }
 
     fn sync_melody_engine(&mut self, outbox: &mut Outbox) {
-        if self.mode == UiMode::Fm {
+        if self.melody_br {
+            self.push_br_params(outbox);
+            outbox.synth("br_enable", 1.0);
+            outbox.synth("fm_enable", 0.0);
+            outbox.synth("space_enable", 0.0);
+        } else if self.melody_fm {
             self.push_fm_params(outbox);
             outbox.synth("fm_enable", 1.0);
-            outbox.knob_map("fm");
+            outbox.synth("br_enable", 0.0);
+            outbox.synth("space_enable", 0.0);
+        } else if self.melody_space {
+            self.push_space_params(outbox);
+            outbox.synth("space_enable", 1.0);
+            outbox.synth("fm_enable", 0.0);
+            outbox.synth("br_enable", 0.0);
         } else {
             outbox.synth("fm_enable", 0.0);
-            if self.mode == UiMode::Drums {
-                outbox.knob_map("drums");
-            } else if self.mode == UiMode::Fx {
-                outbox.knob_map("punch");
-            } else {
-                outbox.knob_map("keys");
-            }
+            outbox.synth("br_enable", 0.0);
+            outbox.synth("space_enable", 0.0);
+        }
+        if self.mode == UiMode::Fm {
+            outbox.knob_map("fm");
+        } else if self.mode == UiMode::Br {
+            outbox.knob_map("br");
+        } else if self.mode == UiMode::Space {
+            outbox.knob_map("space");
+        } else if self.mode == UiMode::Drums {
+            outbox.knob_map("drums");
+        } else if self.mode == UiMode::Fx {
+            outbox.knob_map("punch");
+        } else {
+            outbox.knob_map("keys");
         }
     }
 
@@ -1077,8 +1364,36 @@ impl NativeModel {
         if self.mode == UiMode::Arp && mode != UiMode::Arp {
             self.leave_arp_mode(outbox);
         }
+        let leaving_fx = self.mode == UiMode::Fx && mode != UiMode::Fx;
+        if mode == UiMode::Fm {
+            self.melody_fm = true;
+            self.melody_br = false;
+            self.melody_space = false;
+        } else if mode == UiMode::Br {
+            self.melody_br = true;
+            self.melody_fm = false;
+            self.melody_space = false;
+        } else if mode == UiMode::Space {
+            self.melody_space = true;
+            self.melody_fm = false;
+            self.melody_br = false;
+        } else if mode == UiMode::Synth {
+            self.melody_fm = false;
+            self.melody_br = false;
+            self.melody_space = false;
+        }
         self.set_mode(mode);
         self.sync_melody_engine(outbox);
+        // Re-assert Pads→FX whenever FX opens so a stale engine flag cannot
+        // leave the kit firing under a green PAD FX button.
+        if mode == UiMode::Fx {
+            outbox.punch_pads(self.punch_pads_fx);
+        } else if leaving_fx {
+            // "pads → kit" is an FX-page choice only; never leave the engine
+            // flag off after Ray leaves FX (ch1 would have played drums).
+            self.punch_pads_fx = true;
+            outbox.punch_pads(true);
+        }
         if mode == UiMode::Arp {
             self.enter_arp_mode(outbox);
         }
@@ -1088,6 +1403,14 @@ impl NativeModel {
             } else {
                 jambox_core::fm_recipe(self.fm_recipe).hint.into()
             };
+        }
+        if mode == UiMode::Br {
+            let preset = jambox_core::BR_PRESETS[self.br_preset % jambox_core::BR_PRESET_COUNT];
+            self.status_line = format!("{} — {}", preset.label, preset.hint);
+        }
+        if mode == UiMode::Space {
+            self.status_line =
+                "Headphones — drag XY source; ELEV and DIST reshape the HRTF".into();
         }
         if mode == UiMode::Ports {
             outbox.midi_ports();
@@ -1099,6 +1422,10 @@ impl NativeModel {
             } else {
                 format!("{} songs", self.song_files.len())
             };
+        }
+        if mode == UiMode::Library {
+            self.library.on_enter();
+            self.status_line = self.library.status_line.clone();
         }
         if mode == UiMode::Presets {
             let dir = presets::presets_dir_from_env();
@@ -1124,15 +1451,21 @@ impl NativeModel {
             UiMode::Home
                 | UiMode::Synth
                 | UiMode::Fm
+                | UiMode::Br
+                | UiMode::Space
                 | UiMode::Seq
+                | UiMode::SeqGrid
                 | UiMode::Pads
                 | UiMode::Kaoss
                 | UiMode::Chords
                 | UiMode::Arp
                 | UiMode::Songs
+                | UiMode::Library
                 | UiMode::Presets
                 | UiMode::Fx
+                | UiMode::Effects
                 | UiMode::Mix
+                | UiMode::Env
                 | UiMode::Map
                 | UiMode::Ports
                 | UiMode::Log
@@ -1172,6 +1505,9 @@ impl NativeModel {
         if self.midi_panel_open {
             return Some("midi");
         }
+        if self.settings_picker.is_some() {
+            return Some("settings_picker");
+        }
         if self.wifi_kb_open {
             return Some("wifi_kb");
         }
@@ -1208,6 +1544,9 @@ impl NativeModel {
         if self.fx_settings_open {
             return Some("fx_settings");
         }
+        if self.effects_edit.is_some() {
+            return Some("effects_edit");
+        }
         if self.chords_overlay.is_some() {
             return Some("chords");
         }
@@ -1216,6 +1555,9 @@ impl NativeModel {
         }
         if self.song_viz_open {
             return Some("song_viz");
+        }
+        if self.pad_name_open {
+            return Some("pad_name");
         }
         if self.fm_name_open {
             return Some("fm_name");
@@ -1233,6 +1575,7 @@ impl NativeModel {
         self.kaoss_bpm_numpad = false;
         self.kaoss_bpm_digits.clear();
         self.kaoss_picker = None;
+        self.sync_kaoss_prog_favs_layout();
         if self.kaoss_full {
             self.leave_kaoss_full();
         }
@@ -1257,13 +1600,39 @@ impl NativeModel {
         self.push_arp_pattern(outbox);
         outbox.emit_mode("arp", self.arp.out.wire());
         self.status_line = if self.arp.latch {
-            "ARP LATCH · hold a chord, let go, then play a key to move it".into()
+            if self.arp.feed_outside {
+                "ARP LATCH · FEED on — outside keys/chords still feed".into()
+            } else {
+                "ARP LATCH · OVER — leave and strum without rewriting".into()
+            }
         } else {
             "ARP · hold the notes, in order. LATCH keeps them when you let go".into()
         };
     }
 
     fn leave_arp_mode(&mut self, outbox: &mut Outbox) {
+        // Latched patterns keep running outside ARP UI; only tear down when
+        // latch is off (or an explicit silence/panic/unlatch path runs).
+        // Default OVER (feed_outside=false): capture off so Chords/keys play
+        // through without reseeding. FEED keeps capture armed outside ARP.
+        if self.arp.latch {
+            outbox.set_arp(
+                true,
+                true,
+                self.arp.order.wire(),
+                self.arp.division.wire(),
+                self.arp.octaves,
+                self.arp.gate,
+                self.arp.feed_outside,
+            );
+            return;
+        }
+        self.disable_arp(outbox);
+        outbox.all_notes_off();
+    }
+
+    /// Disarm the engine arp so later note-ons are not stolen outside ARP UI.
+    fn disable_arp(&mut self, outbox: &mut Outbox) {
         outbox.set_arp(
             false,
             self.arp.latch,
@@ -1271,11 +1640,12 @@ impl NativeModel {
             self.arp.division.wire(),
             self.arp.octaves,
             self.arp.gate,
+            false,
         );
-        outbox.all_notes_off();
     }
 
     fn push_arp_config(&mut self, outbox: &mut Outbox) {
+        // On the ARP page, capture is always armed so you can author/retarget.
         outbox.set_arp(
             true,
             self.arp.latch,
@@ -1283,6 +1653,7 @@ impl NativeModel {
             self.arp.division.wire(),
             self.arp.octaves,
             self.arp.gate,
+            true,
         );
         outbox.emit_mode("arp", self.arp.out.wire());
         self.session_dirty = true;
@@ -1359,6 +1730,7 @@ impl NativeModel {
     fn close_kaoss_settings(&mut self) {
         self.kaoss_settings_open = false;
         self.kaoss_settings_scroll = 0;
+        self.scroll_coast = None;
         self.kaoss_color_picker_open = false;
         self.status_line.clear();
     }
@@ -1371,14 +1743,96 @@ impl NativeModel {
             self.leave_kaoss_full();
         }
         self.kaoss_picker = None;
+        self.sync_kaoss_prog_favs_layout();
         self.kaoss_color_picker_open = false;
         self.kaoss_bpm_open = false;
         self.kaoss_bpm_numpad = false;
         self.kaoss_bpm_digits.clear();
         self.kaoss_settings_open = true;
         self.kaoss_settings_scroll = 0;
+        self.scroll_coast = None;
         self.status_line = "KAOSS settings".into();
         self.mark_dirty();
+    }
+
+    /// Activate a KAOSS-settings control after a scroll gesture resolved as a tap.
+    fn apply_kaoss_settings_control(&mut self, hit: Hit, outbox: &mut Outbox) {
+        match hit {
+            Hit::KaossWipeFx => self.wipe_kaoss_fx(outbox),
+            Hit::KaossFxDest(index) => {
+                self.kaoss_fx_target =
+                    session::KaossFxTarget::ALL[index as usize % session::KaossFxTarget::ALL.len()];
+                self.status_line = format!("kaoss FX → {}", self.kaoss_fx_target.label());
+                self.mark_dirty();
+            }
+            Hit::KaossShowAll => {
+                self.kaoss_show_all = !self.kaoss_show_all;
+                self.status_line = if self.kaoss_show_all {
+                    "SHOW ALL programs".into()
+                } else {
+                    "starter programs".into()
+                };
+                self.mark_dirty();
+            }
+            Hit::KaossAxes => {
+                self.kaoss_show_axis_labels = !self.kaoss_show_axis_labels;
+                self.status_line = if self.kaoss_show_axis_labels {
+                    "axis labels ON".into()
+                } else {
+                    "axis labels OFF".into()
+                };
+                self.mark_dirty();
+            }
+            Hit::KaossGridLines => {
+                self.kaoss_show_grid_lines = !self.kaoss_show_grid_lines;
+                self.status_line = if self.kaoss_show_grid_lines {
+                    "grid lines ON".into()
+                } else {
+                    "grid lines OFF".into()
+                };
+                self.mark_dirty();
+            }
+            Hit::KaossViz | Hit::KaossVizCells => {
+                self.kaoss_viz_style = crate::kaoss_viz::KaossVizStyle::Cells;
+                self.status_line = format!(
+                    "PAD VIZ: CELLS · {}",
+                    crate::kaoss_viz::pad_color_label(self.kaoss_mono_color)
+                );
+                self.mark_dirty();
+            }
+            Hit::KaossVizGlow => {
+                self.kaoss_viz_style = crate::kaoss_viz::KaossVizStyle::Glow;
+                self.status_line = format!(
+                    "PAD VIZ: GLOW · {}",
+                    crate::kaoss_viz::pad_color_label(self.kaoss_mono_color)
+                );
+                self.mark_dirty();
+            }
+            Hit::KaossColor => self.open_kaoss_color_picker(),
+            Hit::KaossGridWidthUp => {
+                self.kaoss_grid_width = (self.kaoss_grid_width + 1).clamp(1, 6);
+                self.status_line = format!("grid {} px", self.kaoss_grid_width);
+                self.mark_dirty();
+            }
+            Hit::KaossGridWidthDown => {
+                self.kaoss_grid_width = (self.kaoss_grid_width - 1).clamp(1, 6);
+                self.status_line = format!("grid {} px", self.kaoss_grid_width);
+                self.mark_dirty();
+            }
+            Hit::KaossOutPick(index) => {
+                self.kaoss_out = OutMode::ALL[index % OutMode::ALL.len()];
+                outbox.emit_mode("kaoss", self.kaoss_out.wire());
+                self.status_line = self.kaoss_out.label().into();
+                self.push_log(format!("kaoss {}", self.kaoss_out.label()));
+                self.mark_dirty();
+            }
+            Hit::KaossChannelPick(ch) => {
+                self.kaoss_channel = ch.min(15);
+                self.status_line = format!("kaoss CH {}", self.kaoss_channel + 1);
+                self.mark_dirty();
+            }
+            _ => {}
+        }
     }
 
     fn open_kaoss_bpm(&mut self) {
@@ -1386,6 +1840,7 @@ impl NativeModel {
             self.leave_kaoss_full();
         }
         self.kaoss_picker = None;
+        self.sync_kaoss_prog_favs_layout();
         self.kaoss_settings_open = false;
         self.kaoss_settings_scroll = 0;
         self.kaoss_color_picker_open = false;
@@ -1432,6 +1887,546 @@ impl NativeModel {
         self.status_line = "KAOSS settings".into();
     }
 
+    fn open_settings_picker(&mut self, kind: SettingsPicker) {
+        if kind == SettingsPicker::PadsChannel && !self.pads_edit {
+            self.status_line = "switch to EDIT first".into();
+            self.mark_dirty();
+            return;
+        }
+        self.midi_panel_open = false;
+        self.settings_picker = Some(kind);
+        self.settings_picker_scroll = 0;
+        self.status_line = match kind {
+            SettingsPicker::Scale => "pick scale".into(),
+            SettingsPicker::KaossYBend => "pick Y bend".into(),
+            SettingsPicker::KaossYVel => "pick Y vel".into(),
+            SettingsPicker::PunchPrio => "pick buffer prio".into(),
+            SettingsPicker::PadsChannel => "pick pad channel".into(),
+            SettingsPicker::ArpDivision => "pick ARP division".into(),
+            SettingsPicker::ArpGate => "pick ARP gate".into(),
+            SettingsPicker::MapIn => "pick MIDI in".into(),
+            SettingsPicker::MapOut => "pick MIDI out".into(),
+            SettingsPicker::AudioOut => "pick audio out".into(),
+            SettingsPicker::AudioIn => "pick audio in".into(),
+        };
+        self.mark_dirty();
+    }
+
+    fn close_settings_picker(&mut self) {
+        self.settings_picker = None;
+        self.settings_picker_scroll = 0;
+        self.status_line.clear();
+        self.mark_dirty();
+    }
+
+    fn audio_picker_outputs(names: &[String]) -> Vec<&String> {
+        let skip = |lower: &str| -> bool {
+            lower == "null"
+                || lower.starts_with("dmix:")
+                || lower.starts_with("dsnoop:")
+                || lower.contains("pulse")
+                || lower.contains("jack")
+                || lower.contains("pipewire")
+                || lower.contains("hdmi")
+                || lower.contains("monitor")
+        };
+        let card_token = |lower: &str| -> Option<String> {
+            lower.split("card=").nth(1).map(|c| {
+                c.split([',', ':'])
+                    .next()
+                    .unwrap_or(c)
+                    .to_string()
+            })
+        };
+        let mut seen_hw_cards: Vec<String> = Vec::new();
+        for name in names {
+            let lower = name.to_ascii_lowercase();
+            if skip(&lower) {
+                continue;
+            }
+            if lower.starts_with("hw:card=") {
+                if let Some(card) = card_token(&lower) {
+                    seen_hw_cards.push(card);
+                }
+            }
+        }
+        let mut out: Vec<&String> = Vec::new();
+        for name in names {
+            let lower = name.to_ascii_lowercase();
+            if skip(&lower) {
+                continue;
+            }
+            // Prefer direct hw: over default/sysdefault/plughw for the same card.
+            if lower.starts_with("default")
+                || lower.starts_with("sysdefault")
+                || lower.starts_with("plughw:")
+            {
+                if let Some(card) = card_token(&lower) {
+                    if seen_hw_cards.iter().any(|c| c == &card) {
+                        continue;
+                    }
+                }
+            }
+            out.push(name);
+        }
+        out
+    }
+
+    /// Compact label for Settings AUDIO / the picker sheet.
+    pub fn short_audio_label(name: &str) -> String {
+        let lower = name.to_ascii_lowercase();
+        if lower.contains("hifiberry")
+            || lower.contains("dacplus")
+            || lower.contains("sndrpihifiberry")
+        {
+            return "HIFIBERRY".into();
+        }
+        if lower.contains("headphone") || lower.contains("bcm2835") {
+            return "HEADPHONE".into();
+        }
+        if lower == "usb" || lower.contains("usb") || lower.contains("pnp") {
+            if let Some(rest) = lower.split("card=").nth(1) {
+                let card = rest.split([',', ':']).next().unwrap_or(rest);
+                if !card.is_empty() && card != "usb" {
+                    return card.to_ascii_uppercase();
+                }
+            }
+            return "USB".into();
+        }
+        if let Some(rest) = lower.split("card=").nth(1) {
+            let card = rest.split([',', ':']).next().unwrap_or(rest);
+            if !card.is_empty() {
+                return card.to_ascii_uppercase();
+            }
+        }
+        let trimmed = name.trim();
+        if trimmed.len() > 18 {
+            format!("{}…", &trimmed[..17])
+        } else if trimmed.is_empty() {
+            "AUTO".into()
+        } else {
+            trimmed.to_ascii_uppercase()
+        }
+    }
+
+    pub fn audio_out_button_label(&self) -> String {
+        let name = if !self.audio_out_connected.trim().is_empty() {
+            Self::short_audio_label(&self.audio_out_connected)
+        } else if self.audio_out_filter.trim().is_empty() {
+            "AUTO".into()
+        } else {
+            Self::short_audio_label(&self.audio_out_filter)
+        };
+        format!("OUT {name}")
+    }
+
+    pub fn audio_in_button_label(&self) -> String {
+        let name = if !self.audio_in_connected.trim().is_empty() {
+            Self::short_audio_label(&self.audio_in_connected)
+        } else if self.audio_in_filter.trim().is_empty() {
+            "AUTO".into()
+        } else {
+            Self::short_audio_label(&self.audio_in_filter)
+        };
+        format!("IN {name}")
+    }
+
+    fn map_picker_ports(names: &[String]) -> Vec<&String> {
+        let hardware: Vec<&String> = names
+            .iter()
+            .filter(|n| !midi_core::is_virtual_port_name(n))
+            .collect();
+        if hardware.is_empty() {
+            names.iter().collect()
+        } else {
+            hardware
+        }
+    }
+
+    pub fn settings_picker_count(&self, kind: SettingsPicker) -> usize {
+        match kind {
+            SettingsPicker::Scale => jambox_core::KAOSS_SCALES.len(),
+            SettingsPicker::KaossYBend => KAOSS_Y_BEND_STEPS.len(),
+            SettingsPicker::KaossYVel => KAOSS_Y_VEL_SPANS.len(),
+            SettingsPicker::PunchPrio => jambox_core::PunchBufferPrio::ALL.len(),
+            SettingsPicker::PadsChannel => 17, // rec + CH1..CH16
+            SettingsPicker::ArpDivision => jambox_core::ArpDivision::ALL.len(),
+            SettingsPicker::ArpGate => crate::arp::GATE_PRESETS.len(),
+            SettingsPicker::MapIn => 1 + Self::map_picker_ports(&self.midi_inputs).len(),
+            SettingsPicker::MapOut => 1 + Self::map_picker_ports(&self.midi_outputs).len(),
+            SettingsPicker::AudioOut => 1 + Self::audio_picker_outputs(&self.audio_outputs).len(),
+            SettingsPicker::AudioIn => 1 + Self::audio_picker_outputs(&self.audio_inputs).len(),
+        }
+    }
+
+    pub fn settings_picker_title(kind: SettingsPicker) -> &'static str {
+        match kind {
+            SettingsPicker::Scale => "SCALE",
+            SettingsPicker::KaossYBend => "Y BEND",
+            SettingsPicker::KaossYVel => "Y VEL",
+            SettingsPicker::PunchPrio => "PRIO",
+            SettingsPicker::PadsChannel => "PAD CH",
+            SettingsPicker::ArpDivision => "ARP DIV",
+            SettingsPicker::ArpGate => "ARP GATE",
+            SettingsPicker::MapIn => "MIDI IN",
+            SettingsPicker::MapOut => "MIDI OUT",
+            SettingsPicker::AudioOut => "AUDIO OUT",
+            SettingsPicker::AudioIn => "AUDIO IN",
+        }
+    }
+
+    pub fn settings_picker_hint(kind: SettingsPicker) -> &'static str {
+        match kind {
+            SettingsPicker::Scale => "keybed maps each key to the next scale degree",
+            SettingsPicker::KaossYBend => "pad Y pitch bend range",
+            SettingsPicker::KaossYVel => "pad Y velocity span",
+            SettingsPicker::PunchPrio => "who wins when buffer FX overlap",
+            SettingsPicker::PadsChannel => "MIDI out channel for this pad",
+            SettingsPicker::ArpDivision => "step rate",
+            SettingsPicker::ArpGate => "note length as % of the step",
+            SettingsPicker::MapIn => "ALL = every hardware USB MIDI in",
+            SettingsPicker::MapOut => "AUTO = first non-keybed out",
+            SettingsPicker::AudioOut => "AUTO = HiFiBerry / headphone / first card",
+            SettingsPicker::AudioIn => "AUTO = USB mic if present, else HiFiBerry line-in",
+        }
+    }
+
+    pub fn settings_picker_label(&self, kind: SettingsPicker, index: usize) -> String {
+        match kind {
+            SettingsPicker::Scale => jambox_core::kaoss_scale(index).label.to_string(),
+            SettingsPicker::KaossYBend => {
+                format!("±{}", KAOSS_Y_BEND_STEPS[index % KAOSS_Y_BEND_STEPS.len()])
+            }
+            SettingsPicker::KaossYVel => {
+                let (lo, hi) = KAOSS_Y_VEL_SPANS[index % KAOSS_Y_VEL_SPANS.len()];
+                format!("{lo}-{hi}")
+            }
+            SettingsPicker::PunchPrio => jambox_core::PunchBufferPrio::ALL
+                [index % jambox_core::PunchBufferPrio::ALL.len()]
+            .label()
+            .to_string(),
+            SettingsPicker::PadsChannel => {
+                if index == 0 {
+                    "REC".into()
+                } else {
+                    format!("CH{}", (index - 1) % 16 + 1)
+                }
+            }
+            SettingsPicker::ArpDivision => jambox_core::ArpDivision::ALL
+                [index % jambox_core::ArpDivision::ALL.len()]
+            .label()
+            .to_string(),
+            SettingsPicker::ArpGate => {
+                let g = crate::arp::GATE_PRESETS[index % crate::arp::GATE_PRESETS.len()];
+                format!("{}%", (u16::from(g) * 100 / 127).max(1))
+            }
+            SettingsPicker::MapIn => {
+                if index == 0 {
+                    "ALL".into()
+                } else {
+                    let ports = Self::map_picker_ports(&self.midi_inputs);
+                    ports
+                        .get(index - 1)
+                        .map(|n| midi_core::short_port_label(n).to_string())
+                        .unwrap_or_else(|| "—".into())
+                }
+            }
+            SettingsPicker::MapOut => {
+                if index == 0 {
+                    "AUTO".into()
+                } else {
+                    let ports = Self::map_picker_ports(&self.midi_outputs);
+                    ports
+                        .get(index - 1)
+                        .map(|n| midi_core::short_port_label(n).to_string())
+                        .unwrap_or_else(|| "—".into())
+                }
+            }
+            SettingsPicker::AudioOut => {
+                if index == 0 {
+                    "AUTO".into()
+                } else {
+                    let ports = Self::audio_picker_outputs(&self.audio_outputs);
+                    ports
+                        .get(index - 1)
+                        .map(|n| Self::short_audio_label(n))
+                        .unwrap_or_else(|| "—".into())
+                }
+            }
+            SettingsPicker::AudioIn => {
+                if index == 0 {
+                    "AUTO".into()
+                } else {
+                    let ports = Self::audio_picker_outputs(&self.audio_inputs);
+                    ports
+                        .get(index - 1)
+                        .map(|n| Self::short_audio_label(n))
+                        .unwrap_or_else(|| "—".into())
+                }
+            }
+        }
+    }
+
+    pub fn settings_picker_selected(&self, kind: SettingsPicker) -> usize {
+        match kind {
+            SettingsPicker::Scale => {
+                (self.scale_lock as usize) % jambox_core::KAOSS_SCALES.len()
+            }
+            SettingsPicker::KaossYBend => KAOSS_Y_BEND_STEPS
+                .iter()
+                .position(|&s| s == self.kaoss_y_bend)
+                .unwrap_or(0),
+            SettingsPicker::KaossYVel => KAOSS_Y_VEL_SPANS
+                .iter()
+                .position(|&s| s == self.kaoss_y_vel)
+                .unwrap_or(0),
+            SettingsPicker::PunchPrio => jambox_core::PunchBufferPrio::ALL
+                .iter()
+                .position(|&p| p == self.punch_buffer_prio)
+                .unwrap_or(0),
+            SettingsPicker::PadsChannel => {
+                let ch = self.phrases[self.pads_selected.min(15)].out_channel;
+                if ch < 0 {
+                    0
+                } else {
+                    (ch as usize).min(15) + 1
+                }
+            }
+            SettingsPicker::ArpDivision => jambox_core::ArpDivision::ALL
+                .iter()
+                .position(|&d| d == self.arp.division)
+                .unwrap_or(0),
+            SettingsPicker::ArpGate => crate::arp::GATE_PRESETS
+                .iter()
+                .position(|&g| g == self.arp.gate)
+                .unwrap_or(0),
+            SettingsPicker::MapIn => {
+                if self.midi_in_filter.trim().is_empty() {
+                    0
+                } else {
+                    let ports = Self::map_picker_ports(&self.midi_inputs);
+                    let cur = self.midi_in_filter.trim().to_ascii_lowercase();
+                    ports
+                        .iter()
+                        .position(|n| n.to_ascii_lowercase().contains(&cur))
+                        .map(|i| i + 1)
+                        .unwrap_or(0)
+                }
+            }
+            SettingsPicker::MapOut => {
+                if self.midi_out_filter.trim().is_empty() {
+                    0
+                } else {
+                    let ports = Self::map_picker_ports(&self.midi_outputs);
+                    let cur = self.midi_out_filter.trim().to_ascii_lowercase();
+                    ports
+                        .iter()
+                        .position(|n| n.to_ascii_lowercase().contains(&cur))
+                        .map(|i| i + 1)
+                        .unwrap_or(0)
+                }
+            }
+            SettingsPicker::AudioOut => {
+                if self.audio_out_filter.trim().is_empty() {
+                    0
+                } else {
+                    let ports = Self::audio_picker_outputs(&self.audio_outputs);
+                    let cur = self.audio_out_filter.trim().to_ascii_lowercase();
+                    ports
+                        .iter()
+                        .position(|n| {
+                            let n = n.to_ascii_lowercase();
+                            n.contains(&cur) || cur.contains(&n)
+                        })
+                        .map(|i| i + 1)
+                        .unwrap_or(0)
+                }
+            }
+            SettingsPicker::AudioIn => {
+                if self.audio_in_filter.trim().is_empty() {
+                    0
+                } else {
+                    let ports = Self::audio_picker_outputs(&self.audio_inputs);
+                    let cur = self.audio_in_filter.trim().to_ascii_lowercase();
+                    ports
+                        .iter()
+                        .position(|n| {
+                            let n = n.to_ascii_lowercase();
+                            n.contains(&cur) || cur.contains(&n)
+                        })
+                        .map(|i| i + 1)
+                        .unwrap_or(0)
+                }
+            }
+        }
+    }
+
+    fn apply_settings_picker(&mut self, index: usize, outbox: &mut Outbox) {
+        let Some(kind) = self.settings_picker else {
+            return;
+        };
+        match kind {
+            SettingsPicker::Scale => {
+                self.scale_lock = (index % jambox_core::KAOSS_SCALES.len()) as u8;
+                self.push_scale_lock(outbox);
+                self.status_line = self.scale_lock_label();
+            }
+            SettingsPicker::KaossYBend => {
+                self.kaoss_y_bend = KAOSS_Y_BEND_STEPS[index % KAOSS_Y_BEND_STEPS.len()];
+                self.push_kaoss_y_range(outbox);
+                self.status_line = self.kaoss_y_bend_label();
+            }
+            SettingsPicker::KaossYVel => {
+                self.kaoss_y_vel = KAOSS_Y_VEL_SPANS[index % KAOSS_Y_VEL_SPANS.len()];
+                self.push_kaoss_y_range(outbox);
+                self.status_line = self.kaoss_y_vel_label();
+            }
+            SettingsPicker::PunchPrio => {
+                self.punch_buffer_prio =
+                    jambox_core::PunchBufferPrio::ALL[index % jambox_core::PunchBufferPrio::ALL.len()];
+                outbox.punch_buffer_prio(self.punch_buffer_prio.as_u8());
+                self.status_line = format!(
+                    "buffer prio {} — {}",
+                    self.punch_buffer_prio.label(),
+                    match self.punch_buffer_prio {
+                        jambox_core::PunchBufferPrio::TapeRptDrop => "TAPE wins (bounce)",
+                        jambox_core::PunchBufferPrio::RptTapeDrop => "RPT wins, keeps the drop pitch",
+                        jambox_core::PunchBufferPrio::DropTapeRpt => "DROP wins",
+                        jambox_core::PunchBufferPrio::RptOnTape => "repeat on tape",
+                        jambox_core::PunchBufferPrio::Engage => "first effect keeps its pitch",
+                    }
+                );
+            }
+            SettingsPicker::PadsChannel => {
+                if !self.pads_edit {
+                    self.status_line = "switch to EDIT first".into();
+                    return;
+                }
+                let pad = self.pads_selected.min(15);
+                let next = if index == 0 {
+                    -1
+                } else {
+                    ((index - 1) % 16) as i8
+                };
+                self.phrases[pad].out_channel = next;
+                let dir = phrases::phrases_dir_from_env();
+                let _ = phrases::save_pad(&dir, pad, &self.phrases[pad], self.bpm);
+                self.status_line = if next < 0 {
+                    format!("{} OUT:rec", phrases::pad_label(pad))
+                } else {
+                    format!("{} OUT:CH{}", phrases::pad_label(pad), next + 1)
+                };
+            }
+            SettingsPicker::ArpDivision => {
+                self.arp.division =
+                    jambox_core::ArpDivision::ALL[index % jambox_core::ArpDivision::ALL.len()];
+                self.push_arp_config(outbox);
+                self.status_line = format!("ARP {}", self.arp.division.label());
+            }
+            SettingsPicker::ArpGate => {
+                self.arp.gate = crate::arp::GATE_PRESETS[index % crate::arp::GATE_PRESETS.len()];
+                self.push_arp_config(outbox);
+                self.status_line = format!("ARP gate {}", self.arp.gate_label());
+            }
+            SettingsPicker::MapIn => {
+                if index == 0 {
+                    self.midi_in_filter.clear();
+                } else {
+                    let ports = Self::map_picker_ports(&self.midi_inputs);
+                    if let Some(name) = ports.get(index - 1) {
+                        self.midi_in_filter = (*name).clone();
+                    }
+                }
+                self.apply_midi_select(outbox);
+            }
+            SettingsPicker::MapOut => {
+                if index == 0 {
+                    self.midi_out_filter.clear();
+                } else {
+                    let ports = Self::map_picker_ports(&self.midi_outputs);
+                    if let Some(name) = ports.get(index - 1) {
+                        self.midi_out_filter = (*name).clone();
+                    }
+                }
+                self.apply_midi_select(outbox);
+            }
+            SettingsPicker::AudioOut => {
+                if index == 0 {
+                    self.audio_out_filter.clear();
+                } else {
+                    let ports = Self::audio_picker_outputs(&self.audio_outputs);
+                    if let Some(name) = ports.get(index - 1) {
+                        self.audio_out_filter = Self::audio_filter_for_device(name);
+                    }
+                }
+                self.apply_audio_out_select(outbox);
+            }
+            SettingsPicker::AudioIn => {
+                if index == 0 {
+                    self.audio_in_filter.clear();
+                } else {
+                    let ports = Self::audio_picker_outputs(&self.audio_inputs);
+                    if let Some(name) = ports.get(index - 1) {
+                        self.audio_in_filter = Self::audio_filter_for_device(name);
+                    }
+                }
+                self.apply_audio_in_select(outbox);
+            }
+        }
+        self.mark_dirty();
+    }
+
+    fn audio_filter_for_device(name: &str) -> String {
+        let lower = name.to_ascii_lowercase();
+        if lower.contains("hifiberry")
+            || lower.contains("sndrpihifiberry")
+            || lower.contains("dacplus")
+        {
+            return "hifiberry".into();
+        }
+        if lower.contains("headphone") || lower.contains("bcm2835") {
+            return "headphone".into();
+        }
+        if lower.contains("usb") || lower.contains("pnp") {
+            if let Some(rest) = name
+                .split("CARD=")
+                .nth(1)
+                .or_else(|| name.split("card=").nth(1))
+            {
+                let card = rest.split([',', ':']).next().unwrap_or(rest).trim();
+                if !card.is_empty() {
+                    return card.to_string();
+                }
+            }
+            return "usb".into();
+        }
+        if let Some(rest) = name
+            .split("CARD=")
+            .nth(1)
+            .or_else(|| name.split("card=").nth(1))
+        {
+            let card = rest.split([',', ':']).next().unwrap_or(rest).trim();
+            if !card.is_empty() {
+                return card.to_string();
+            }
+        }
+        name.to_string()
+    }
+
+    /// Leave SeqGrid when the backbone is no longer editable (REC / clear / etc.).
+    fn leave_seq_grid_if_disallowed(&mut self, outbox: &mut Outbox) {
+        if self.mode != UiMode::SeqGrid || self.seq.backbone_grid_allowed() {
+            return;
+        }
+        if self.nav_stack.last() == Some(&UiMode::Seq) {
+            self.nav_back(outbox);
+        } else {
+            self.switch_mode(UiMode::Seq, outbox);
+        }
+        self.status_line = self.seq.status.clone();
+        self.mark_dirty();
+    }
+
     fn nav_back(&mut self, outbox: &mut Outbox) {
         if !self.can_nav_back() {
             return;
@@ -1440,13 +2435,17 @@ impl NativeModel {
             Some("power") => self.close_power_menu(true),
             Some("update") => self.close_update_panel(),
             Some("midi") => self.close_midi_panel(),
+            Some("settings_picker") => self.close_settings_picker(),
             Some("wifi_kb") => self.close_wifi_keyboard(),
             Some("wifi") => self.close_wifi_panel(),
             Some("kaoss_color") => self.close_kaoss_color_picker(),
             Some("kaoss_bpm_numpad") => self.close_kaoss_bpm_numpad(),
             Some("kaoss_bpm") => self.close_kaoss_bpm(),
             Some("kaoss_settings") => self.close_kaoss_settings(),
-            Some("kaoss_picker") => self.kaoss_picker = None,
+            Some("kaoss_picker") => {
+                self.kaoss_picker = None;
+                self.sync_kaoss_prog_favs_layout();
+            }
             Some("morph") => {
                 self.synth_pick_a = None;
                 self.synth_pick_scroll = 0;
@@ -1468,6 +2467,10 @@ impl NativeModel {
                 self.fx_settings_open = false;
                 self.status_line.clear();
             }
+            Some("effects_edit") => {
+                self.effects_edit = None;
+                self.status_line.clear();
+            }
             Some("chords") => {
                 self.chords_overlay = None;
                 self.status_line.clear();
@@ -1477,6 +2480,10 @@ impl NativeModel {
                 self.status_line = "MAP".into();
             }
             Some("song_viz") => self.close_song_viz(),
+            Some("pad_name") => {
+                self.pad_name_open = false;
+                self.status_line = phrases::pad_title(self.pads_selected.min(15), &self.phrases[self.pads_selected.min(15)]);
+            }
             Some("fm_name") => {
                 self.fm_name_open = false;
                 self.status_line = self.fm_patch_name.clone();
@@ -1502,16 +2509,22 @@ impl NativeModel {
             "home" => UiMode::Home,
             "syn" | "synth" => UiMode::Synth,
             "fm" => UiMode::Fm,
+            "br" => UiMode::Br,
+            "3d" | "space" | "3d space" => UiMode::Space,
             "kit" | "drums" => UiMode::Drums,
             "seq" => UiMode::Seq,
+            "grd" | "seqgrid" | "seq_grid" | "backbone_grid" => UiMode::SeqGrid,
             "pad" | "pads" => UiMode::Pads,
             "kao" | "kaoss" => UiMode::Kaoss,
             "chd" | "chords" => UiMode::Chords,
             "arp" => UiMode::Arp,
             "sng" | "songs" => UiMode::Songs,
+            "lib" | "library" => UiMode::Library,
             "pre" | "presets" => UiMode::Presets,
             "fx" => UiMode::Fx,
+            "efx" | "effects" => UiMode::Effects,
             "mix" => UiMode::Mix,
+            "env" | "envelope" | "adsr" => UiMode::Env,
             "map" => UiMode::Map,
             "port" | "ports" => UiMode::Ports,
             "log" => UiMode::Log,
@@ -1601,7 +2614,8 @@ impl NativeModel {
                 | Hit::PadsVolDown
                 | Hit::PadsVoice
                 | Hit::PadsChannel
-                | Hit::PadsSynth => Hit::None,
+                | Hit::PadsSynth
+                | Hit::PadsName => Hit::None,
                 other => other,
             }
         } else {
@@ -1648,12 +2662,22 @@ impl NativeModel {
             self.tick_kaoss_full_exit();
         }
         self.tick_song_playhead(dt);
+        if self.mode == UiMode::Library {
+            self.library.tick_usb();
+            for flash in &mut self.library_btn_flash {
+                if *flash > 0 {
+                    *flash -= 1;
+                }
+            }
+        }
         self.tick_kaoss_gate(outbox);
         // Finger-down/move is not enough: the engine snaps bend home on a
         // near-zero target, and nothing else refreshes it while the contact
         // is still. Re-send the held Y every frame.
         self.tick_kaoss_held_bend(outbox);
         self.tick_kaoss_midi_expression(dt, outbox);
+        // SPIKE 1 — ease wet mixes toward the pre-touch spring after lift.
+        self.tick_kaoss_fx_release(dt, outbox);
         self.tick_chords_combo_grace(dt, outbox);
         self.capture_held_repeats_at(Instant::now());
         self.tick_screensaver(dt);
@@ -1665,8 +2689,28 @@ impl NativeModel {
         self.poll_throttle();
         self.tick_probe();
         self.tick_ota_reload(dt);
+        self.tick_scroll_coast(dt);
         if self.mode == UiMode::Drums && self.kit_edit_open && self.kit_wave_dirty {
             self.rebuild_kit_wave();
+        }
+    }
+
+    fn tick_scroll_coast(&mut self, dt: f32) {
+        let Some(mut coast) = self.scroll_coast else {
+            return;
+        };
+        match coast.tick(dt) {
+            Some(delta) if delta != 0 => {
+                let next = self.scroll_offset(coast.kind) + delta;
+                self.set_scroll_offset(coast.kind, next);
+                self.scroll_coast = Some(coast);
+            }
+            Some(_) => {
+                self.scroll_coast = Some(coast);
+            }
+            None => {
+                self.scroll_coast = None;
+            }
         }
     }
 
@@ -1728,6 +2772,16 @@ impl NativeModel {
             self.send_midi_assign(outbox);
             outbox.channel_map(self.channel_map_bits);
             self.sync_drum_repeat_map(outbox);
+            // Engine process defaults to MODE_KEYS / pads_to_fx=true. Restore the
+            // live page map so FX stays in MODE_PUNCH and PAD FX keeps its flag
+            // after a deploy/restart without leaving the screen.
+            outbox.punch_pads(self.punch_pads_fx);
+            outbox.punch_rpt_mode(self.punch_rpt_mode.as_u8());
+            outbox.punch_grid(self.punch_grid_mode.as_u8());
+            outbox.punch_buffer_prio(self.punch_buffer_prio.as_u8());
+            outbox.punch_dry(self.punch_dry);
+            outbox.punch_history(self.punch_history);
+            self.sync_melody_engine(outbox);
         }
         self.connected = connected;
     }
@@ -1827,6 +2881,7 @@ impl NativeModel {
         }
         self.mode_before_power = self.mode;
         self.kaoss_picker = None;
+        self.sync_kaoss_prog_favs_layout();
         self.kaoss_settings_open = false;
         self.kaoss_color_picker_open = false;
         self.kaoss_bpm_open = false;
@@ -1837,6 +2892,8 @@ impl NativeModel {
         self.update_panel_open = false;
         self.update_job = None;
         self.midi_panel_open = false;
+        self.settings_picker = None;
+        self.settings_picker_scroll = 0;
         self.wifi_panel_open = false;
         self.wifi_kb_open = false;
         self.wifi_job = None;
@@ -1885,6 +2942,8 @@ impl NativeModel {
         self.update_panel_open = false;
         self.wifi_panel_open = false;
         self.wifi_kb_open = false;
+        self.settings_picker = None;
+        self.settings_picker_scroll = 0;
         self.midi_panel_open = true;
         self.status_line = format!(
             "{} → {}",
@@ -2475,11 +3534,59 @@ impl NativeModel {
         self.mark_dirty();
     }
 
+    /// Double-tap: restore factory defaults (offset centre, default thick/amp/colour).
+    fn reset_wave_slider(&mut self, signal: usize, param: u8) {
+        if signal == 3 {
+            self.wave_sub_hz = crate::wave_viz::default_sub_hz();
+            self.status_line = format!("sub {:.0} Hz", self.wave_sub_hz);
+            self.mark_dirty();
+            return;
+        }
+        let defaults = crate::wave_viz::default_signals();
+        let Some(def) = defaults.get(signal).copied() else {
+            return;
+        };
+        let Some(sig) = self.wave_signals.get_mut(signal) else {
+            return;
+        };
+        match param {
+            0 => {
+                sig.offset = def.offset;
+                self.status_line = format!("base {:.2}", def.offset);
+            }
+            1 => {
+                sig.thickness = def.thickness;
+                self.status_line = format!("thick {:.1}", def.thickness);
+            }
+            2 => {
+                sig.amplitude = def.amplitude;
+                self.status_line = format!("amp {:.2}", def.amplitude);
+            }
+            3 => {
+                sig.rgb[0] = def.rgb[0];
+                self.status_line = format!("R {}", def.rgb[0]);
+            }
+            4 => {
+                sig.rgb[1] = def.rgb[1];
+                self.status_line = format!("G {}", def.rgb[1]);
+            }
+            5 => {
+                sig.rgb[2] = def.rgb[2];
+                self.status_line = format!("B {}", def.rgb[2]);
+            }
+            _ => return,
+        }
+        self.mark_dirty();
+    }
+
     pub fn apply_session(&mut self, s: &SessionState, outbox: &mut Outbox) {
         self.bpm = s.bpm.clamp(40.0, 240.0);
         self.seq.bpm = self.bpm;
         self.seq.cue_beep = s.seq_cue_beep;
+        self.seq.record_source = s.seq_record_source;
         self.synth_params = [s.morph, s.tone, s.level, s.attack, s.release];
+        self.env_decay = s.env_decay.clamp(0.0, 1.0);
+        self.env_sustain = s.env_sustain.clamp(0.0, 1.0);
         self.release_drift = s.release_drift.clamp(0.0, 1.0);
         self.synth_width = s.synth_width.clamp(0.0, 1.0);
         self.drum_level = s.drum_level.clamp(0.0, 1.0);
@@ -2513,6 +3620,13 @@ impl NativeModel {
         self.kaoss_root_midi = kaoss_ui::clamp_root_midi(s.kaoss_root_midi);
         self.kaoss_octaves = s.kaoss_octaves.clamp(1, 4);
         self.kaoss_program = s.kaoss_program % KAOSS_PROGRAMS.len();
+        self.kaoss_prog_favs = s.kaoss_prog_favs.map(|idx| {
+            if idx == kaoss_ui::KAOSS_FAV_EMPTY {
+                kaoss_ui::KAOSS_FAV_EMPTY
+            } else {
+                (idx as usize % KAOSS_PROGRAMS.len()) as u16
+            }
+        });
         self.kaoss_gate = if s.version < 3 {
             kaoss_ui::migrate_legacy_gate_index(s.kaoss_gate)
         } else {
@@ -2521,23 +3635,37 @@ impl NativeModel {
         self.kaoss_hold = s.kaoss_hold;
         self.kaoss_fx_hold = s.kaoss_fx_hold;
         self.kaoss_fx_target = s.kaoss_fx_target;
+        self.fx_voice_scope = s.fx_voice_scope;
         self.punch_buffer_prio = jambox_core::PunchBufferPrio::from_u8(s.punch_buffer_prio);
         self.punch_rpt_mode = jambox_core::PunchRptMode::from_u8(s.punch_rpt_mode);
         self.punch_grid_mode = jambox_core::PunchGridMode::from_u8(s.punch_grid_mode);
-        self.punch_pads_fx = s.punch_pads_fx;
+        // "pads → kit" is FX-page only; a saved `false` must not survive reboot
+        // on Home with the engine still treating ch1 pads as drums.
+        self.punch_pads_fx = true;
+        self.punch_aftertouch = s.punch_aftertouch;
+        self.punch_dry = s.punch_dry;
         self.punch_history = s.punch_history;
+        self.kaoss_punch_link = s
+            .kaoss_punch_link
+            .map(|i| (i as usize) % Layout::PUNCH_PAD_COUNT);
         self.input_bypass = s.input_bypass;
         self.kaoss_show_all = s.kaoss_show_all;
+        self.kaoss_prog_filter = KaossProgramFilter::from_wire(&s.kaoss_prog_filter);
         self.kaoss_channel = s.kaoss_channel & 0x0f;
         self.fx_bus = [
             s.fx_bus[0],
             s.fx_bus[1],
             s.fx_bus[2],
             s.fx_bus_flanger.clamp(0.0, 1.0),
+            s.fx_bus_chorus.clamp(0.0, 1.0),
+            s.fx_bus_phaser.clamp(0.0, 1.0),
         ];
         // Voice flange (SYNTH / FX→VOICE); bus flange is independent global wet.
         self.fx_voice[3] = s.fx_flanger.clamp(0.0, 1.0);
+        self.fx_voice[4] = s.fx_chorus.clamp(0.0, 1.0);
+        self.fx_voice[5] = s.fx_phaser.clamp(0.0, 1.0);
         self.fx_flanger_rate = s.fx_flanger_rate.clamp(0.0, 1.0);
+        self.fx_detail[FxEditTarget::Voice.index()].flanger_rate = self.fx_flanger_rate;
         self.pads_out = s.pads_out;
         self.clip_quantize = s.clip_quantize;
         self.song_out = s.song_out;
@@ -2545,6 +3673,7 @@ impl NativeModel {
         self.chords_out = s.chords_out;
         self.arp.out = s.arp_out;
         self.arp.latch = s.arp_latch;
+        self.arp.feed_outside = s.arp_feed_outside;
         if !s.arp_order.is_empty() {
             self.arp.order = jambox_core::ArpOrder::from_name(&s.arp_order);
         }
@@ -2579,6 +3708,8 @@ impl NativeModel {
         }
         self.midi_in_filter = s.midi_in.clone();
         self.midi_out_filter = s.midi_out.clone();
+        self.audio_out_filter = s.audio_out.clone();
+        self.audio_in_filter = s.audio_in.clone();
         self.channel_map_bits = s.channel_map;
         self.probe = s.probe;
         self.power_warn = s.power_warn;
@@ -2609,8 +3740,17 @@ impl NativeModel {
         self.wave_sub_hz = s
             .wave_sub_hz
             .clamp(crate::wave_viz::SUB_HZ_MIN, crate::wave_viz::SUB_HZ_MAX);
+        let saved_home: Vec<UiMode> = s
+            .home_tiles
+            .iter()
+            .filter_map(|name| crate::layout::parse_home_tile(name))
+            .collect();
+        self.home_tile_order = crate::layout::merge_home_tile_order(&saved_home);
+        self.home_edit = false;
         self.fm_patches = s.fm_patches.clone();
         self.fm_width = s.fm_width.clamp(0.0, 1.0);
+        self.fm_mono = s.fm_mono;
+        self.fm_glide = s.fm_glide.clamp(0.0, 1.0);
         if self.fm_patches.is_empty() {
             if let Some(old) = s.fm_user {
                 self.fm_patches.push(session::FmNamedPatch {
@@ -2626,6 +3766,21 @@ impl NativeModel {
         );
         outbox.channel_map(self.channel_map_bits);
         outbox.midi_ports();
+        // Empty = keep the service CLI defaults. Only push saved preferences.
+        let out = if self.audio_out_filter.is_empty() {
+            None
+        } else {
+            Some(self.audio_out_filter.clone())
+        };
+        let inn = if self.audio_in_filter.is_empty() {
+            None
+        } else {
+            Some(self.audio_in_filter.clone())
+        };
+        if out.is_some() || inn.is_some() {
+            outbox.audio_select(out, inn);
+        }
+        outbox.audio_devices();
         self.write_midi_ports_file();
         crate::host::write_live_thru_preset(
             &self.midi_in_filter,
@@ -2653,12 +3808,16 @@ impl NativeModel {
         outbox.punch_rpt_mode(self.punch_rpt_mode.as_u8());
         outbox.punch_grid(self.punch_grid_mode.as_u8());
         outbox.punch_pads(self.punch_pads_fx);
+        outbox.punch_dry(self.punch_dry);
         outbox.punch_history(self.punch_history);
         outbox.input_bypass(self.input_bypass);
         outbox.clip_gain(SEQ_CLIP_SLOT, self.seq_level);
         outbox.clip_gain(SEQ_DRUM_MIX_SLOT, self.seq_drum_level);
         outbox.clip_gain(SEQ_KAOSS_MIX_SLOT, self.seq_kaoss_level);
+        outbox.seq_cue_beep(self.seq.cue_beep);
         outbox.synth("attack", self.synth_params[3]);
+        outbox.synth("decay", self.env_decay);
+        outbox.synth("sustain_level", self.env_sustain);
         outbox.synth("release", self.synth_params[4]);
         outbox.synth("release_drift", self.release_drift);
         outbox.synth("vibrato_always", self.vibrato_always);
@@ -2672,14 +3831,16 @@ impl NativeModel {
                 outbox.synth_drum(name, macros[i], Some(model as u8));
             }
         }
-        for (i, name) in ["drive", "delay_mix", "reverb_mix", "flanger_mix"]
-            .iter()
-            .enumerate()
-        {
+        for (i, name) in Self::FX_PARAM_NAMES.iter().enumerate() {
             outbox.fx_bus(name, self.fx_bus[i]);
         }
         self.push_voice_fx("flanger_mix", self.fx_voice[3], outbox);
+        self.push_voice_fx("chorus_mix", self.fx_voice[4], outbox);
+        self.push_voice_fx("phaser_mix", self.fx_voice[5], outbox);
         self.push_voice_fx("flanger_rate", self.fx_flanger_rate, outbox);
+        self.push_fx_detail_target(FxEditTarget::Bus, outbox);
+        self.push_fx_detail_target(FxEditTarget::Voice, outbox);
+        self.push_fx_detail_target(FxEditTarget::DrumGroup, outbox);
         self.sync_wave_bank();
         self.push_kaoss_scale(outbox);
         // Last screen is still written to settings.json, but power-on is
@@ -2703,6 +3864,8 @@ impl NativeModel {
             seq_drum_level: self.seq_drum_level,
             seq_kaoss_level: self.seq_kaoss_level,
             attack: self.synth_params[3],
+            env_decay: self.env_decay,
+            env_sustain: self.env_sustain,
             release: self.synth_params[4],
             release_drift: self.release_drift,
             synth_width: self.synth_width,
@@ -2714,21 +3877,31 @@ impl NativeModel {
             kaoss_root_midi: self.kaoss_root_midi,
             kaoss_octaves: self.kaoss_octaves,
             kaoss_program: self.kaoss_program,
+            kaoss_prog_favs: self.kaoss_prog_favs,
             kaoss_gate: self.kaoss_gate,
             kaoss_hold: self.kaoss_hold,
             kaoss_fx_hold: self.kaoss_fx_hold,
             kaoss_fx_target: self.kaoss_fx_target,
+            fx_voice_scope: self.fx_voice_scope,
             punch_buffer_prio: self.punch_buffer_prio.as_u8(),
             punch_rpt_mode: self.punch_rpt_mode.as_u8(),
             punch_grid_mode: self.punch_grid_mode.as_u8(),
             punch_pads_fx: self.punch_pads_fx,
+            punch_aftertouch: self.punch_aftertouch,
+            punch_dry: self.punch_dry,
             punch_history: self.punch_history,
+            kaoss_punch_link: self.kaoss_punch_link.map(|i| i as u8),
             input_bypass: self.input_bypass,
             fx_bus: [self.fx_bus[0], self.fx_bus[1], self.fx_bus[2]],
             fx_flanger: self.fx_voice[3],
             fx_flanger_rate: self.fx_flanger_rate,
             fx_bus_flanger: self.fx_bus[3],
+            fx_chorus: self.fx_voice[4],
+            fx_phaser: self.fx_voice[5],
+            fx_bus_chorus: self.fx_bus[4],
+            fx_bus_phaser: self.fx_bus[5],
             kaoss_show_all: self.kaoss_show_all,
+            kaoss_prog_filter: self.kaoss_prog_filter.wire().to_string(),
             kaoss_channel: self.kaoss_channel,
             vibrato_always: if self.kaoss_vib_borrowed {
                 self.kaoss_vib_saved_always
@@ -2753,6 +3926,7 @@ impl NativeModel {
             chords_out: self.chords_out,
             arp_out: self.arp.out,
             arp_latch: self.arp.latch,
+            arp_feed_outside: self.arp.feed_outside,
             arp_order: self.arp.order.wire().into(),
             arp_division: self.arp.division.wire().into(),
             arp_octaves: self.arp.octaves,
@@ -2766,8 +3940,11 @@ impl NativeModel {
             kaoss_viz_style: self.kaoss_viz_style.wire().into(),
             kaoss_mono_color: self.kaoss_mono_color,
             seq_cue_beep: self.seq.cue_beep,
+            seq_record_source: self.seq.record_source,
             midi_in: self.midi_in_filter.clone(),
             midi_out: self.midi_out_filter.clone(),
+            audio_out: self.audio_out_filter.clone(),
+            audio_in: self.audio_in_filter.clone(),
             channel_map: self.channel_map_bits,
             probe: self.probe,
             power_warn: self.power_warn,
@@ -2787,8 +3964,15 @@ impl NativeModel {
             fm_user: self.fm_user,
             fm_patches: self.fm_patches.clone(),
             fm_width: self.fm_width,
+            fm_mono: self.fm_mono,
+            fm_glide: self.fm_glide,
             wave_signals: self.wave_signals,
             wave_sub_hz: self.wave_sub_hz,
+            home_tiles: self
+                .home_tile_order
+                .iter()
+                .filter_map(|mode| crate::layout::home_tile_wire(*mode))
+                .collect(),
         }
     }
 
@@ -2806,6 +3990,98 @@ impl NativeModel {
         }
     }
 
+    /// Lab automation: `{"cmd":"ui","action":…}` relayed by the engine.
+    /// Arms / clears / dumps SEQ without mock touch so MIDI inject can score
+    /// record fidelity against an expected pattern.
+    pub fn on_ui_action(&mut self, action: &str, outbox: &mut Outbox) {
+        let action = action.trim().to_ascii_lowercase();
+        if let Some(raw) = action.strip_prefix("seq_bpm:") {
+            if let Ok(bpm) = raw.parse::<f32>() {
+                let bpm = bpm.clamp(40.0, 240.0);
+                self.seq.bpm = bpm;
+                self.bpm = bpm;
+                outbox.tempo(bpm);
+                self.status_line = format!("SEQ BPM {bpm:.0}");
+                self.mark_dirty();
+            } else {
+                self.push_log(format!("ui action bad bpm: {action}"));
+            }
+            return;
+        }
+        match action.as_str() {
+            "seq_rec" => {
+                let next = self.seq.toggle_record();
+                self.apply_seq_action(next, outbox);
+                self.status_line = self.seq.status.clone();
+                self.mark_dirty();
+            }
+            "seq_clear" => {
+                let next = self.seq.clear();
+                self.apply_seq_action(next, outbox);
+                self.status_line = self.seq.status.clone();
+                self.mark_dirty();
+            }
+            "seq_keep" => {
+                let next = self.seq.keep();
+                self.apply_seq_action(next, outbox);
+                self.status_line = self.seq.status.clone();
+                self.mark_dirty();
+            }
+            "seq_drop" => {
+                let next = self.seq.drop();
+                self.apply_seq_action(next, outbox);
+                self.status_line = self.seq.status.clone();
+                self.mark_dirty();
+            }
+            "seq_dump" => {
+                self.dump_seq_take();
+            }
+            other => {
+                self.push_log(format!("ui action ignored: {other}"));
+            }
+        }
+    }
+
+    fn dump_seq_take(&mut self) {
+        let path = crate::paths::data_root().join("takes").join("seq_dump.json");
+        let state = format!("{:?}", self.seq.state);
+        let recording = self.seq.is_recording();
+        let bpm = self.seq.bpm;
+        let (events, length_ticks, total_len) = match self.seq.snapshot() {
+            Some((events, length_ticks, total_len)) => (events, length_ticks, total_len),
+            None => (Vec::new(), 0, 0.0),
+        };
+        let payload = serde_json::json!({
+            "state": state,
+            "recording": recording,
+            "bpm": bpm,
+            "length_ticks": length_ticks,
+            "total_len": total_len,
+            "layer_count": self.seq.layer_count(),
+            "events": events,
+        });
+        match std::fs::write(&path, serde_json::to_vec_pretty(&payload).unwrap_or_default()) {
+            Ok(()) => {
+                self.status_line = format!("SEQ dump → {}", path.display());
+                self.push_log(format!("seq dump {} events → {}", events.len(), path.display()));
+            }
+            Err(err) => {
+                self.status_line = format!("SEQ dump failed: {err}");
+                self.push_log(format!("seq dump failed: {err}"));
+            }
+        }
+        self.mark_dirty();
+    }
+
+    pub fn fire_library_button(&mut self, index: usize, outbox: &mut Outbox) {
+        if index < self.library_btn_flash.len() {
+            self.library_btn_flash[index] = 14;
+        }
+        self.library.apply_button(index, outbox);
+        self.status_line = self.library.status_line.clone();
+        self.mark_dirty();
+    }
+
     pub fn on_midi_notice(&mut self, notice: &MidiNotice, outbox: &mut Outbox) {
         let kind = notice.kind.to_ascii_lowercase();
         let note = notice.note.unwrap_or(0);
@@ -2818,15 +4094,28 @@ impl NativeModel {
         if self.apply_punch_midi(notice, outbox) {
             return;
         }
+        if self.apply_fm_midi(notice, outbox) {
+            return;
+        }
+        if crate::library_midi::apply(self, notice, outbox) {
+            return;
+        }
+        if self.apply_phrase_pad_midi(notice, outbox) {
+            return;
+        }
         if kind == "note_on" || kind == "noteon" {
             if vel > 0 {
                 self.note_midi_held(notice.channel, true);
-                if notice.channel == DRUM_CHANNEL
-                    && self.handle_hardware_drum_repeat(note, true, outbox)
-                {
-                    self.last_midi_activity =
-                        format!("IN  ch{} n{} v{}", notice.channel + 1, note, vel);
-                    return;
+                if notice.channel == DRUM_CHANNEL {
+                    // Focus the played pad on the KIT page only. Never copy
+                    // that pad's macros onto another voice — selection is
+                    // display/edit target, not a broadcast.
+                    self.focus_kit_pad_for_note(notice.channel, note);
+                    if self.handle_hardware_drum_repeat(note, true, outbox) {
+                        self.last_midi_activity =
+                            format!("IN  ch{} n{} v{}", notice.channel + 1, note, vel);
+                        return;
+                    }
                 }
                 if self.mode != UiMode::Arp {
                     self.seq.push_note(true, notice.channel, note, vel);
@@ -2864,8 +4153,8 @@ impl NativeModel {
             let cc = notice.control.unwrap_or(0);
             let raw = notice.value.unwrap_or(0);
             self.last_midi_activity = format!("IN  ch{} cc{} v{}", notice.channel + 1, cc, raw);
-            if self.mode == UiMode::Synth && cc != 1 {
-                self.apply_synth_knob(cc, raw.min(127) as u8, outbox);
+            if cc != 1 && self.apply_page_slider_knobs(notice, outbox) {
+                return;
             }
         }
     }
@@ -2875,10 +4164,8 @@ impl NativeModel {
     }
 
     pub fn apply_midi_ports_with(&mut self, ports: &MidiPortsReply, outbox: Option<&mut Outbox>) {
-        if !ports.inputs.is_empty() || !ports.outputs.is_empty() {
-            self.midi_inputs = ports.inputs.clone();
-            self.midi_outputs = ports.outputs.clone();
-        }
+        self.midi_inputs = ports.inputs.clone();
+        self.midi_outputs = ports.outputs.clone();
         self.midi_in_connected = ports.input_connected.clone();
         self.midi_out_connected = ports.output_connected.clone();
         let next = self.live_controller_profile();
@@ -2893,7 +4180,12 @@ impl NativeModel {
         }
         self.controller_profile = next;
         self.layout.pad_notes = self.controller_profile.phrase_notes;
-        self.layout.show_on_screen_keys = !self.hardware_keybed_connected();
+        self.sync_on_screen_keys_from_ports();
+    }
+
+    fn sync_on_screen_keys_from_ports(&mut self) {
+        self.layout.show_on_screen_keys =
+            midi_core::on_screen_keys_visible(&self.midi_in_connected, &self.midi_inputs);
     }
 
     fn live_controller_profile(&self) -> midi_core::ControllerProfile {
@@ -2908,7 +4200,7 @@ impl NativeModel {
             .unwrap_or(from_connected)
     }
 
-    fn profile_for_notice(&self, notice: &MidiNotice) -> midi_core::ControllerProfile {
+    pub(crate) fn profile_for_notice(&self, notice: &MidiNotice) -> midi_core::ControllerProfile {
         if let Some(id) = notice.controller.as_deref() {
             midi_core::installed_profiles()
                 .into_iter()
@@ -2921,12 +4213,7 @@ impl NativeModel {
 
     /// Hide on-screen piano keys when a known keybed is plugged in.
     pub fn hardware_keybed_connected(&self) -> bool {
-        if midi_core::port_looks_like_keybed(&self.midi_in_connected) {
-            return true;
-        }
-        self.midi_inputs
-            .iter()
-            .any(|name| midi_core::port_looks_like_keybed(name))
+        midi_core::hardware_keybed_present(&self.midi_in_connected, &self.midi_inputs)
     }
 
     fn write_midi_ports_file(&self) {
@@ -2968,16 +4255,51 @@ impl NativeModel {
         self.push_log(self.status_line.clone());
     }
 
-    fn cycle_midi_in(&mut self, outbox: &mut Outbox) {
-        self.midi_in_filter = midi_core::cycle_port_filter(&self.midi_in_filter, &self.midi_inputs);
-        self.apply_midi_select(outbox);
+    pub fn apply_audio_devices(&mut self, reply: &AudioDevicesReply) {
+        if !reply.outputs.is_empty() {
+            self.audio_outputs = reply.outputs.clone();
+        }
+        if !reply.inputs.is_empty() {
+            self.audio_inputs = reply.inputs.clone();
+        }
+        if !reply.output_connected.trim().is_empty() {
+            self.audio_out_connected = reply.output_connected.clone();
+        } else {
+            self.audio_out_connected.clear();
+        }
+        if !reply.input_connected.trim().is_empty() {
+            self.audio_in_connected = reply.input_connected.clone();
+        } else {
+            self.audio_in_connected.clear();
+        }
+        self.mark_dirty();
     }
 
-    fn cycle_midi_out(&mut self, outbox: &mut Outbox) {
-        self.midi_out_filter =
-            midi_core::cycle_port_filter(&self.midi_out_filter, &self.midi_outputs);
-        self.apply_midi_select(outbox);
+    fn apply_audio_out_select(&mut self, outbox: &mut Outbox) {
+        outbox.all_notes_off();
+        outbox.audio_select(Some(self.audio_out_filter.clone()), None);
+        self.mark_dirty();
+        let label = if self.audio_out_filter.trim().is_empty() {
+            "AUTO".into()
+        } else {
+            Self::short_audio_label(&self.audio_out_filter)
+        };
+        self.status_line = format!("audio out={label}");
+        self.push_log(self.status_line.clone());
     }
+
+    fn apply_audio_in_select(&mut self, outbox: &mut Outbox) {
+        outbox.audio_select(None, Some(self.audio_in_filter.clone()));
+        self.mark_dirty();
+        let label = if self.audio_in_filter.trim().is_empty() {
+            "AUTO".into()
+        } else {
+            Self::short_audio_label(&self.audio_in_filter)
+        };
+        self.status_line = format!("audio in={label}");
+        self.push_log(self.status_line.clone());
+    }
+
 
     fn pick_midi_in_row(&mut self, index: usize, outbox: &mut Outbox) {
         let Some(name) = self.midi_inputs.get(index).cloned() else {
@@ -3069,48 +4391,12 @@ impl NativeModel {
         outbox.kaoss_y_range(self.kaoss_y_bend, lo, hi);
     }
 
-    /// SET→Y BEND tap: ±12 → 7 → 5 → 2 → 1 → ±12 semitones.
-    fn cycle_kaoss_y_bend(&mut self, outbox: &mut Outbox) {
-        const STEPS: [u8; 5] = [12, 7, 5, 2, 1];
-        let i = STEPS.iter().position(|&s| s == self.kaoss_y_bend).map_or(0, |i| i + 1);
-        self.kaoss_y_bend = STEPS[i % STEPS.len()];
-        self.push_kaoss_y_range(outbox);
-        self.status_line = self.kaoss_y_bend_label();
-        self.mark_dirty();
-    }
-
-    /// SET→Y VEL tap: cycle velocity spans for pad bottom→top.
-    fn cycle_kaoss_y_vel(&mut self, outbox: &mut Outbox) {
-        const SPANS: [(u8, u8); 5] = [(72, 127), (1, 127), (40, 127), (100, 127), (127, 127)];
-        let i = SPANS.iter().position(|&s| s == self.kaoss_y_vel).map_or(0, |i| i + 1);
-        self.kaoss_y_vel = SPANS[i % SPANS.len()];
-        self.push_kaoss_y_range(outbox);
-        self.status_line = self.kaoss_y_vel_label();
-        self.mark_dirty();
-    }
-
     pub fn kaoss_y_bend_label(&self) -> String {
         format!("Y BEND ±{}", self.kaoss_y_bend)
     }
 
     pub fn kaoss_y_vel_label(&self) -> String {
         format!("Y VEL {}-{}", self.kaoss_y_vel.0, self.kaoss_y_vel.1)
-    }
-
-    /// SET→SCALE tap: OFF → each curated scale (not chromatic) → OFF.
-    fn cycle_scale_lock(&mut self, outbox: &mut Outbox) {
-        let scales = jambox_core::KAOSS_SCALES;
-        let n = scales.len();
-        let mut i = self.scale_lock as usize;
-        self.scale_lock = loop {
-            i = (i + 1) % n;
-            if i == 0 || (scales[i].curated && scales[i].id != "chromatic") {
-                break i as u8;
-            }
-        };
-        self.push_scale_lock(outbox);
-        self.status_line = self.scale_lock_label();
-        self.mark_dirty();
     }
 
     pub fn scale_lock_label(&self) -> String {
@@ -3163,6 +4449,8 @@ impl NativeModel {
         self.kaoss_gate_on = false;
         self.kaoss_hold_gesture = None;
         self.kaoss_gate_gesture = None;
+        self.arp.latch = false;
+        self.disable_arp(outbox);
         let action = self.seq.stop_all();
         self.apply_seq_action(action, outbox);
         self.clear_punch(outbox);
@@ -3210,6 +4498,19 @@ impl NativeModel {
         // used to eat those taps, so VIB / settings could not be left.
         let hit = if self.layout.nav.contains(px, py) {
             self.layout.hit(self.mode, px, py)
+        } else if self.settings_picker.is_some() {
+            let base = self.layout.hit(self.mode, px, py);
+            if matches!(
+                base,
+                Hit::Nav(_) | Hit::NavBack | Hit::Power | Hit::HomeTile(_)
+            ) {
+                base
+            } else if self.layout.content.contains(px, py) {
+                let n = self.settings_picker_count(self.settings_picker.unwrap());
+                self.layout.hit_settings_picker(px, py, n)
+            } else {
+                base
+            }
         } else if self.kaoss_color_picker_open {
             let base = self.layout.hit(self.mode, px, py);
             if matches!(
@@ -3259,10 +4560,24 @@ impl NativeModel {
             } else {
                 base
             }
-        } else if let Some(_kind) = self.kaoss_picker {
+        } else if let Some(effect) = self.effects_edit {
+            let base = self.layout.hit(self.mode, px, py);
+            if matches!(
+                base,
+                Hit::Nav(_) | Hit::NavBack | Hit::Power | Hit::HomeTile(_)
+            ) {
+                base
+            } else if self.layout.content.contains(px, py) {
+                let n = Self::effect_detail_params(effect).len();
+                self.layout.hit_effects_edit(px, py, n)
+            } else {
+                base
+            }
+        } else if let Some(kind) = self.kaoss_picker {
             let base = self.layout.hit(self.mode, px, py);
             match base {
                 Hit::KaossProg
+                | Hit::KaossFav(_)
                 | Hit::KaossScale
                 | Hit::KaossKey
                 | Hit::KaossOct
@@ -3270,6 +4585,7 @@ impl NativeModel {
                 | Hit::KaossOctDown
                 | Hit::KaossHold
                 | Hit::KaossFxHold
+                | Hit::KaossPunchLink
                 | Hit::KaossGate
                 | Hit::KaossBpm
                 | Hit::KaossBpmUp
@@ -3290,7 +4606,15 @@ impl NativeModel {
                 | Hit::NavBack
                 | Hit::Power => base,
                 _ => {
-                    if self.layout.kaoss.contains(px, py) {
+                    if matches!(kind, KaossPicker::Program) {
+                        if let Some(filter_hit) = self.layout.hit_kaoss_prog_filter(px, py) {
+                            filter_hit
+                        } else if self.layout.kaoss.contains(px, py) {
+                            Hit::ScrollArea(ScrollKind::KaossPicker)
+                        } else {
+                            base
+                        }
+                    } else if self.layout.kaoss.contains(px, py) {
                         Hit::ScrollArea(ScrollKind::KaossPicker)
                     } else {
                         base
@@ -3342,6 +4666,22 @@ impl NativeModel {
             } else {
                 self.layout.hit_wifi_panel(px, py)
             }
+        } else if self.mode == UiMode::Pads && self.pad_name_open {
+            let base = self.layout.hit(self.mode, px, py);
+            if matches!(
+                base,
+                Hit::Nav(_) | Hit::NavBack | Hit::Power | Hit::HomeTile(_)
+            ) {
+                base
+            } else {
+                // Reuse the FM name keyboard geometry for pad naming.
+                match self.layout.hit_fm_name(px, py) {
+                    Hit::FmNameOk => Hit::PadsNameOk,
+                    Hit::FmNameCancel => Hit::PadsNameCancel,
+                    Hit::FmNameKey(index) => Hit::PadsNameKey(index),
+                    other => other,
+                }
+            }
         } else if self.mode == UiMode::Fm && (self.fm_patches_open || self.fm_name_open) {
             let base = self.layout.hit(self.mode, px, py);
             if matches!(
@@ -3384,7 +4724,22 @@ impl NativeModel {
                 self.layout.hit_kit_repeat(px, py)
             }
         } else if self.mode == UiMode::Home && self.layout.content.contains(px, py) {
-            Hit::ScrollArea(ScrollKind::Home)
+            // EDIT + tiles go through the scroll engine so a drag on chrome or a
+            // tile can scroll; a stationary release still taps. Editor mode keeps
+            // tile reorder as a dedicated drag surface.
+            if self.home_edit {
+                let grid = self.home_grid();
+                let edit = self.layout.home_edit_btn(self.home_scroll);
+                if edit.intersects(self.layout.content) && edit.contains(px, py) {
+                    Hit::ScrollArea(ScrollKind::Home)
+                } else if let Some(index) = grid.index_at(px, py, self.home_scroll) {
+                    Hit::HomeTileReorder(index)
+                } else {
+                    Hit::ScrollArea(ScrollKind::Home)
+                }
+            } else {
+                Hit::ScrollArea(ScrollKind::Home)
+            }
         } else if self.mode == UiMode::Wave {
             if self.layout.nav.contains(px, py) {
                 self.layout.hit(self.mode, px, py)
@@ -3393,7 +4748,12 @@ impl NativeModel {
             }
         } else if self.mode == UiMode::Songs && self.song_viz_open {
             Layout::hit_song_viz(px, py)
-        } else if self.mode == UiMode::Songs && self.layout.song_list.contains(px, py) {
+        } else if self.mode == UiMode::Library
+            && self.layout.library_list_rect().contains(px, py)
+        {
+            Hit::ScrollArea(ScrollKind::SongList)
+        } else if self.mode == UiMode::Songs && self.layout.song_list.contains(px, py)
+        {
             Hit::ScrollArea(ScrollKind::SongList)
         } else if self.mode == UiMode::Log {
             let log_top = crate::layout::HUD_H + 70;
@@ -3405,6 +4765,9 @@ impl NativeModel {
             }
         } else if self.mode == UiMode::Chords && self.chords_overlay.is_some() {
             self.hit_chords_overlay(px, py)
+        } else if self.mode == UiMode::Seq {
+            self.layout
+                .hit_seq(px, py, self.seq.backbone_grid_allowed())
         } else {
             self.layout.hit(self.mode, px, py)
         };
@@ -3446,6 +4809,36 @@ impl NativeModel {
                 self.push_nav_history(mode);
                 self.switch_mode(mode, outbox);
             }
+            Hit::HomeEdit => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.home_edit = !self.home_edit;
+                self.status_line = if self.home_edit {
+                    "drag tiles — top = first".into()
+                } else {
+                    "home layout saved".into()
+                };
+                if !self.home_edit {
+                    self.mark_dirty();
+                }
+            }
+            Hit::HomeTileReorder(index) => {
+                self.fingers[slot] = Finger {
+                    active: true,
+                    id,
+                    gesture,
+                    x: 0.0,
+                    y: 0.0,
+                    px,
+                    py,
+                    surface: Surface::HomeTileDrag {
+                        index,
+                        start_px: px,
+                        start_py: py,
+                        dragging: false,
+                    },
+                    gate_on: false,
+                };
+            }
             Hit::Power => {
                 self.tap_ui(slot, id, gesture, px, py);
                 if self.power_menu_open {
@@ -3479,6 +4872,25 @@ impl NativeModel {
                 self.mark_dirty();
             }
             Hit::Kaoss { x, y } => {
+                // Linked Punch strip owns the right edge so notes stay on the
+                // play surface — pad = instrument, Punch = rack.
+                if let Some(index) = self.kaoss_punch_link {
+                    if self.layout.in_kaoss_punch_strip(px, py) {
+                        self.fingers[slot] = Finger {
+                            active: true,
+                            id,
+                            gesture,
+                            x,
+                            y,
+                            px,
+                            py,
+                            surface: Surface::KaossPunchStrip { index },
+                            gate_on: false,
+                        };
+                        self.begin_kaoss_punch_strip(index, py, outbox);
+                        return;
+                    }
+                }
                 self.fingers[slot] = Finger {
                     active: true,
                     id,
@@ -3492,6 +4904,10 @@ impl NativeModel {
                 };
                 self.watch_kaoss_full_exit(py, true);
                 self.begin_kaoss_touch(gesture, x, y, outbox);
+            }
+            Hit::KaossPunchLink => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.cycle_kaoss_punch_link();
             }
             Hit::Drum { index, note } => {
                 if self.mode == UiMode::Drums {
@@ -3642,9 +5058,28 @@ impl NativeModel {
                 self.tap_ui(slot, id, gesture, px, py);
                 self.toggle_pads_voice(outbox);
             }
+            Hit::PadsName => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.open_pad_name();
+            }
+            Hit::PadsNameOk => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.commit_pad_name();
+            }
+            Hit::PadsNameCancel => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.pad_name_open = false;
+                let index = self.pads_selected.min(15);
+                self.status_line = phrases::pad_title(index, &self.phrases[index]);
+                self.mark_dirty();
+            }
+            Hit::PadsNameKey(index) => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.type_pad_name(index);
+            }
             Hit::PadsChannel => {
                 self.tap_ui(slot, id, gesture, px, py);
-                self.cycle_pads_channel();
+                self.open_settings_picker(SettingsPicker::PadsChannel);
             }
             Hit::PadsSynth => {
                 self.tap_ui(slot, id, gesture, px, py);
@@ -3740,6 +5175,14 @@ impl NativeModel {
                 self.nudge_vibrato_rate(-0.5, outbox);
             }
             Hit::DrumMacro(index) | Hit::KitSlider(index) => {
+                // Lock the edit target at grab time so a later pad hit (or
+                // kit_selected change) cannot retarget the same finger onto
+                // kick and leave snare's LEVEL looking "lost".
+                let drum = if self.kit_all_drums {
+                    None
+                } else {
+                    Some(self.selected_drum_model().index() as u8)
+                };
                 self.fingers[slot] = Finger {
                     active: true,
                     id,
@@ -3748,10 +5191,10 @@ impl NativeModel {
                     y: 0.0,
                     px,
                     py,
-                    surface: Surface::KitSlider { index },
+                    surface: Surface::KitSlider { index, drum },
                     gate_on: false,
                 };
-                self.apply_kit_slider(index, py, false, outbox);
+                self.apply_kit_slider(index, py, false, drum, outbox);
             }
             Hit::KitWave => {
                 self.tap_ui(slot, id, gesture, px, py);
@@ -3774,6 +5217,7 @@ impl NativeModel {
                 self.mark_dirty();
             }
             Hit::ScrollArea(kind) => {
+                self.scroll_coast = None;
                 self.fingers[slot] = Finger {
                     active: true,
                     id,
@@ -3782,12 +5226,12 @@ impl NativeModel {
                     y: 0.0,
                     px,
                     py,
-                    surface: Surface::ScrollDrag {
+                    surface: Surface::ScrollDrag(ScrollGesture::begin(
                         kind,
-                        start_py: py,
-                        scroll_at_start: self.scroll_offset(kind),
-                        dragging: false,
-                    },
+                        px,
+                        py,
+                        self.scroll_offset(kind),
+                    )),
                     gate_on: false,
                 };
             }
@@ -3798,17 +5242,16 @@ impl NativeModel {
                 self.status_line.clear();
             }
             Hit::SynthSlider(index) => {
-                const DOUBLE_TAP: Duration = Duration::from_millis(300);
                 let now = Instant::now();
                 let double = matches!(
                     self.synth_slider_tap,
-                    Some((prev, at)) if prev == index && now.duration_since(at) <= DOUBLE_TAP
+                    Some((prev, at))
+                        if prev == index && now.duration_since(at) <= Self::SLIDER_DOUBLE_TAP
                 );
                 if double {
-                    // Double-tap: snap to neutral (drift's centre is 0.5, the rest 0).
                     self.synth_slider_tap = None;
                     self.tap_ui(slot, id, gesture, px, py);
-                    let neutral = if index == 5 { 0.5 } else { 0.0 };
+                    let neutral = Self::synth_slider_neutral(index);
                     self.set_synth_slider_unit(index, neutral, false, outbox);
                 } else {
                     self.synth_slider_tap = Some((index, now));
@@ -3840,6 +5283,19 @@ impl NativeModel {
                 self.status_line = self.fm_patch_name.clone();
                 self.mark_dirty();
             }
+            Hit::FmPatchDelete => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.delete_selected_fm_patch(outbox);
+            }
+            Hit::FmGraphBg => {
+                self.tap_ui(slot, id, gesture, px, py);
+                if let Some((from, to)) = self.layout.fm_link_hit(px, py, &self.fm_matrix) {
+                    self.erase_fm_link(from, to, outbox);
+                } else {
+                    self.status_line = "tap a wire to erase · CLEAR all".into();
+                    self.mark_dirty();
+                }
+            }
             Hit::FmNameOk => {
                 self.tap_ui(slot, id, gesture, px, py);
                 self.commit_fm_name();
@@ -3855,17 +5311,25 @@ impl NativeModel {
                 self.type_fm_name(index);
             }
             Hit::FmOp(index) => {
-                self.fingers[slot] = Finger {
-                    active: true,
-                    id,
-                    gesture,
-                    x: 0.0,
-                    y: 0.0,
-                    px,
-                    py,
-                    surface: Surface::FmGraph { from: index },
-                    gate_on: false,
-                };
+                // Feedback rings sit inside the op hit pad. Treat a tap on the
+                // halo as erase so self-loops are deletable without CLEAR/redraw.
+                let feedback = self.fm_matrix[index][index];
+                if self.layout.fm_on_feedback_ring(px, py, index, feedback) {
+                    self.tap_ui(slot, id, gesture, px, py);
+                    self.erase_fm_link(index, index, outbox);
+                } else {
+                    self.fingers[slot] = Finger {
+                        active: true,
+                        id,
+                        gesture,
+                        x: 0.0,
+                        y: 0.0,
+                        px,
+                        py,
+                        surface: Surface::FmGraph { from: index },
+                        gate_on: false,
+                    };
+                }
             }
             Hit::FmClear => {
                 self.tap_ui(slot, id, gesture, px, py);
@@ -3879,11 +5343,103 @@ impl NativeModel {
                 self.tap_ui(slot, id, gesture, px, py);
                 self.open_fm_name();
             }
+            Hit::FmMono => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.toggle_fm_mono(outbox);
+            }
             Hit::FmUser => {
                 self.tap_ui(slot, id, gesture, px, py);
                 self.open_fm_patches();
             }
             Hit::FmSlider(index) => {
+                let now = Instant::now();
+                let double = matches!(
+                    self.fm_slider_tap,
+                    Some((prev, at)) if prev == index && now.duration_since(at) <= Self::SLIDER_DOUBLE_TAP
+                );
+                if double {
+                    self.fm_slider_tap = None;
+                    self.tap_ui(slot, id, gesture, px, py);
+                    self.set_fm_slider_unit(index, 0.0, outbox);
+                } else {
+                    self.fm_slider_tap = Some((index, now));
+                    self.fingers[slot] = Finger {
+                        active: true,
+                        id,
+                        gesture,
+                        x: 0.0,
+                        y: 0.0,
+                        px,
+                        py,
+                        surface: Surface::FmSlider { index },
+                        gate_on: false,
+                    };
+                    self.apply_fm_slider(index, py, outbox);
+                }
+            }
+            Hit::BrPreset(index) => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.select_br_preset(index, outbox);
+            }
+            Hit::BrPage(index) => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.br_page = index % Layout::BR_PAGE_COUNT;
+                self.status_line = jambox_core::BR_PAGE_LABELS[self.br_page].into();
+                self.mark_dirty();
+            }
+            Hit::BrSlider(index) => {
+                let now = Instant::now();
+                let double = matches!(
+                    self.br_slider_tap,
+                    Some((prev, at)) if prev == index && now.duration_since(at) <= Self::SLIDER_DOUBLE_TAP
+                );
+                if double {
+                    self.br_slider_tap = None;
+                    self.tap_ui(slot, id, gesture, px, py);
+                    self.set_br_slider_unit(index, self.br_slider_default(index), outbox);
+                } else {
+                    self.br_slider_tap = Some((index, now));
+                    self.fingers[slot] = Finger {
+                        active: true,
+                        id,
+                        gesture,
+                        x: 0.0,
+                        y: 0.0,
+                        px,
+                        py,
+                        surface: Surface::BrSlider { index },
+                        gate_on: false,
+                    };
+                    self.apply_br_slider(index, px, py, outbox);
+                }
+            }
+            Hit::SpaceSlider(index) => {
+                let now = Instant::now();
+                let double = matches!(
+                    self.space_slider_tap,
+                    Some((prev, at)) if prev == index && now.duration_since(at) <= Self::SLIDER_DOUBLE_TAP
+                );
+                if double {
+                    self.space_slider_tap = None;
+                    self.tap_ui(slot, id, gesture, px, py);
+                    self.set_space_slider_unit(index, Self::space_slider_default(index), outbox);
+                } else {
+                    self.space_slider_tap = Some((index, now));
+                    self.fingers[slot] = Finger {
+                        active: true,
+                        id,
+                        gesture,
+                        x: 0.0,
+                        y: 0.0,
+                        px,
+                        py,
+                        surface: Surface::SpaceSlider { index },
+                        gate_on: false,
+                    };
+                    self.apply_space_slider(index, px, py, outbox);
+                }
+            }
+            Hit::SpacePad => {
                 self.fingers[slot] = Finger {
                     active: true,
                     id,
@@ -3892,10 +5448,10 @@ impl NativeModel {
                     y: 0.0,
                     px,
                     py,
-                    surface: Surface::FmSlider { index },
+                    surface: Surface::SpacePad,
                     gate_on: false,
                 };
-                self.apply_fm_slider(index, py, outbox);
+                self.apply_space_pad(px, py, outbox);
             }
             Hit::SynthKey { note } => {
                 if self.hardware_keybed_connected() {
@@ -3926,6 +5482,10 @@ impl NativeModel {
             Hit::KaossProg => {
                 self.tap_ui(slot, id, gesture, px, py);
                 self.toggle_kaoss_picker(KaossPicker::Program);
+            }
+            Hit::KaossFav(slot_i) => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.tap_kaoss_fav(slot_i as usize, outbox);
             }
             Hit::KaossScale => {
                 self.tap_ui(slot, id, gesture, px, py);
@@ -4018,6 +5578,7 @@ impl NativeModel {
             Hit::KaossFull => {
                 self.tap_ui(slot, id, gesture, px, py);
                 self.kaoss_picker = None;
+                self.sync_kaoss_prog_favs_layout();
                 if self.kaoss_full {
                     self.leave_kaoss_full();
                 } else {
@@ -4142,11 +5703,7 @@ impl NativeModel {
             }
             Hit::KaossOutPick(index) => {
                 self.tap_ui(slot, id, gesture, px, py);
-                self.kaoss_out = match index {
-                    0 => OutMode::Local,
-                    1 => OutMode::Usb,
-                    _ => OutMode::Both,
-                };
+                self.kaoss_out = OutMode::ALL[index % OutMode::ALL.len()];
                 outbox.emit_mode("kaoss", self.kaoss_out.wire());
                 self.status_line = self.kaoss_out.label().into();
                 self.push_log(format!("kaoss {}", self.kaoss_out.label()));
@@ -4156,9 +5713,19 @@ impl NativeModel {
                 self.tap_ui(slot, id, gesture, px, py);
                 self.apply_kaoss_picker(index, outbox);
             }
+            Hit::KaossProgFilter(filter) => {
+                self.tap_ui(slot, id, gesture, px, py);
+                if self.kaoss_prog_filter != filter {
+                    self.kaoss_prog_filter = filter;
+                    self.kaoss_picker_scroll = 0;
+                    self.status_line = format!("programs · {}", filter.label());
+                    self.mark_dirty();
+                }
+            }
             Hit::KaossPickerClose => {
                 self.tap_ui(slot, id, gesture, px, py);
                 self.kaoss_picker = None;
+                self.sync_kaoss_prog_favs_layout();
             }
             Hit::SeqRec => {
                 self.fingers[slot] = Finger {
@@ -4189,6 +5756,8 @@ impl NativeModel {
                 };
                 let action = self.seq.toggle_play();
                 self.apply_seq_action(action, outbox);
+                self.status_line = self.seq.status.clone();
+                self.mark_dirty();
             }
             Hit::SeqKeep => {
                 self.fingers[slot] = Finger {
@@ -4296,6 +5865,16 @@ impl NativeModel {
                 self.apply_seq_action(action, outbox);
                 self.mark_dirty();
             }
+            Hit::SeqRecSource(index) => {
+                self.tap_ui(slot, id, gesture, px, py);
+                let source = crate::seq::SeqRecordSource::ALL
+                    [index as usize % crate::seq::SeqRecordSource::ALL.len()];
+                if self.seq.record_source != source {
+                    self.seq.record_source = source;
+                    self.status_line = source.status_line().into();
+                    self.mark_dirty();
+                }
+            }
             Hit::SeqStop => {
                 self.fingers[slot] = Finger {
                     active: true,
@@ -4362,12 +5941,51 @@ impl NativeModel {
                 self.status_line = self.seq.status.clone();
                 self.mark_dirty();
             }
+            Hit::SeqBackboneGridMode => {
+                self.tap_ui(slot, id, gesture, px, py);
+                if self.mode == UiMode::SeqGrid {
+                    self.nav_back(outbox);
+                } else if self.seq.backbone_grid_allowed() {
+                    self.push_nav_history(UiMode::SeqGrid);
+                    self.switch_mode(UiMode::SeqGrid, outbox);
+                    self.status_line =
+                        "BACKBONE GRID — tap cells · PLAY/STOP · DONE or ← BACK".into();
+                } else {
+                    self.status_line = "GRID needs a locked backbone".into();
+                }
+                self.mark_dirty();
+            }
+            Hit::SeqBackboneGrid { step, model: row } => {
+                let profile = &self.controller_profile;
+                self.fingers[slot] = Finger {
+                    active: true,
+                    id,
+                    gesture,
+                    x: 0.0,
+                    y: 0.0,
+                    px,
+                    py,
+                    surface: Surface::UiTap,
+                    gate_on: false,
+                };
+                if self.mode != UiMode::SeqGrid {
+                    self.status_line = "open GRID first".into();
+                    self.mark_dirty();
+                    return;
+                }
+                let row = row.min(self.seq.backbone_grid_row_models().len().saturating_sub(1));
+                let action = self.seq.toggle_backbone_grid_cell(step, row, profile);
+                self.apply_seq_action(action, outbox);
+                self.status_line = self.seq.status.clone();
+                self.mark_dirty();
+            }
             Hit::SeqToPad => {
                 self.tap_ui(slot, id, gesture, px, py);
                 self.arm_seq_to_pad(outbox);
             }
             Hit::SeqAllOff => {
                 self.tap_ui(slot, id, gesture, px, py);
+                self.disable_arp(outbox);
                 outbox.all_notes_off();
                 outbox.stop_all_clips();
                 self.phrase_playing = [false; 16];
@@ -4409,6 +6027,28 @@ impl NativeModel {
             Hit::PresetFactory => {
                 self.tap_ui(slot, id, gesture, px, py);
                 self.factory_reset_synth(outbox);
+            }
+            Hit::LibraryRow(row) => {
+                self.fingers[slot] = Finger {
+                    active: true,
+                    id,
+                    gesture,
+                    x: 0.0,
+                    y: 0.0,
+                    px,
+                    py,
+                    surface: Surface::UiTap,
+                    gate_on: false,
+                };
+                self.library.select_row(row);
+                let vis = self.layout.library_visible_rows();
+                self.library.ensure_selection_visible(vis);
+                self.status_line = self.library.status_line.clone();
+                self.mark_dirty();
+            }
+            Hit::LibraryBtn(index) => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.fire_library_button(index, outbox);
             }
             Hit::SongRow(row) => {
                 self.fingers[slot] = Finger {
@@ -4527,6 +6167,7 @@ impl NativeModel {
                     surface: Surface::UiTap,
                     gate_on: false,
                 };
+                self.disable_arp(outbox);
                 outbox.all_notes_off();
                 self.status_line = "all notes off".into();
                 self.push_log("all notes off");
@@ -4537,15 +6178,23 @@ impl NativeModel {
             }
             Hit::SettingsKaossYBend => {
                 self.tap_ui(slot, id, gesture, px, py);
-                self.cycle_kaoss_y_bend(outbox);
+                self.open_settings_picker(SettingsPicker::KaossYBend);
             }
             Hit::SettingsKaossYVel => {
                 self.tap_ui(slot, id, gesture, px, py);
-                self.cycle_kaoss_y_vel(outbox);
+                self.open_settings_picker(SettingsPicker::KaossYVel);
             }
             Hit::SettingsScale => {
                 self.tap_ui(slot, id, gesture, px, py);
-                self.cycle_scale_lock(outbox);
+                self.open_settings_picker(SettingsPicker::Scale);
+            }
+            Hit::SettingsPickerPick(index) => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.apply_settings_picker(index, outbox);
+            }
+            Hit::SettingsPickerDone => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.close_settings_picker();
             }
             Hit::SettingsMidi => {
                 self.tap_ui(slot, id, gesture, px, py);
@@ -4576,28 +6225,65 @@ impl NativeModel {
                 }
             }
             Hit::SettingsAudio => {
-                self.fingers[slot] = Finger {
-                    active: true,
-                    id,
-                    gesture,
-                    x: 0.0,
-                    y: 0.0,
-                    px,
-                    py,
-                    surface: Surface::UiTap,
-                    gate_on: false,
-                };
-                // Clear hanging notes, then reopen ALSA after a jack swap.
-                outbox.all_notes_off();
-                outbox.audio_reopen();
-                self.status_line = "audio reopen".into();
-                self.push_log("audio reopen");
+                self.tap_ui(slot, id, gesture, px, py);
+                outbox.audio_devices();
+                self.open_settings_picker(SettingsPicker::AudioOut);
+            }
+            Hit::SettingsAudioIn => {
+                self.tap_ui(slot, id, gesture, px, py);
+                outbox.audio_devices();
+                self.open_settings_picker(SettingsPicker::AudioIn);
             }
             Hit::FxTarget => {
                 self.tap_ui(slot, id, gesture, px, py);
                 self.cycle_fx_target();
             }
+            Hit::FxVoiceScope => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.cycle_fx_voice_scope();
+            }
             Hit::FxSlider(index) => {
+                let now = Instant::now();
+                let double = matches!(
+                    self.fx_slider_tap,
+                    Some((prev, at)) if prev == index && now.duration_since(at) <= Self::SLIDER_DOUBLE_TAP
+                );
+                if double {
+                    self.fx_slider_tap = None;
+                    self.tap_ui(slot, id, gesture, px, py);
+                    self.set_fx_slider_unit(index, 0.0, outbox);
+                } else {
+                    self.fx_slider_tap = Some((index, now));
+                    self.fingers[slot] = Finger {
+                        active: true,
+                        id,
+                        gesture,
+                        x: 0.0,
+                        y: 0.0,
+                        px,
+                        py,
+                        surface: Surface::FxSlider { index },
+                        gate_on: false,
+                    };
+                    self.apply_fx_slider(index, px, py, false, outbox);
+                }
+            }
+            Hit::EffectEdit(index) => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.effects_edit = Some(index.min(Layout::FX_INSERT_COUNT - 1));
+                self.status_line = format!(
+                    "{} edit",
+                    Self::FX_INSERT_LABELS[index.min(Layout::FX_INSERT_COUNT - 1)].to_ascii_lowercase()
+                );
+                self.mark_dirty();
+            }
+            Hit::EffectEditClose => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.effects_edit = None;
+                self.status_line.clear();
+                self.mark_dirty();
+            }
+            Hit::EffectDetailSlider(index) => {
                 self.fingers[slot] = Finger {
                     active: true,
                     id,
@@ -4606,10 +6292,10 @@ impl NativeModel {
                     y: 0.0,
                     px,
                     py,
-                    surface: Surface::FxSlider { index },
+                    surface: Surface::EffectDetailSlider { index },
                     gate_on: false,
                 };
-                self.apply_fx_slider(index, py, outbox);
+                self.apply_effect_detail_slider(index, px, py, outbox);
             }
             Hit::PunchPad(index) => {
                 self.fingers[slot] = Finger {
@@ -4642,14 +6328,14 @@ impl NativeModel {
                 if releasing {
                     self.punch_locked = false;
                     self.punch_grabbing = false;
-                    outbox.punch_lock(source, false);
+                    self.each_keys_punch_source(outbox, |o, src| o.punch_lock(src, false));
                     self.status_line = format!(
                         "{} GRAB off — live",
                         jambox_core::PunchSource::from_u8(source).label()
                     );
                 } else {
                     self.punch_grabbing = true;
-                    outbox.punch_grab(source, true);
+                    self.each_keys_punch_source(outbox, |o, src| o.punch_grab(src, true));
                     self.status_line = format!(
                         "{} GRAB — hold to capture",
                         jambox_core::PunchSource::from_u8(source).label()
@@ -4670,7 +6356,7 @@ impl NativeModel {
             }
             Hit::PunchPrio => {
                 self.tap_ui(slot, id, gesture, px, py);
-                self.cycle_punch_buffer_prio(outbox);
+                self.open_settings_picker(SettingsPicker::PunchPrio);
             }
             Hit::PunchRptMode => {
                 self.tap_ui(slot, id, gesture, px, py);
@@ -4680,16 +6366,30 @@ impl NativeModel {
                 self.tap_ui(slot, id, gesture, px, py);
                 self.cycle_punch_grid(outbox);
             }
-            Hit::PunchPads => {
+            Hit::PunchAftertouch => {
                 self.tap_ui(slot, id, gesture, px, py);
-                self.punch_pads_fx = !self.punch_pads_fx;
-                outbox.punch_pads(self.punch_pads_fx);
-                self.status_line = if self.punch_pads_fx {
-                    "pads → FX".into()
+                self.punch_aftertouch = !self.punch_aftertouch;
+                self.status_line = if self.punch_aftertouch {
+                    "aftertouch → that FX pad".into()
                 } else {
-                    "pads → drums".into()
+                    "aftertouch off (FX pads)".into()
                 };
                 self.mark_dirty();
+            }
+            Hit::PunchDry => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.punch_dry = !self.punch_dry;
+                outbox.punch_dry(self.punch_dry);
+                self.status_line = if self.punch_dry {
+                    "DRY — hear pre-FX with the wet chain".into()
+                } else {
+                    "DRY OFF — wet replaces".into()
+                };
+                self.mark_dirty();
+            }
+            Hit::PunchPads => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.set_punch_pads_fx(!self.punch_pads_fx, outbox);
             }
             Hit::PunchSet => {
                 self.tap_ui(slot, id, gesture, px, py);
@@ -4709,6 +6409,32 @@ impl NativeModel {
                     gate_on: false,
                 };
                 self.apply_mix_bus(index, py, outbox);
+            }
+            Hit::EnvSlider(index) => {
+                let now = Instant::now();
+                let double = matches!(
+                    self.env_slider_tap,
+                    Some((prev, at)) if prev == index && now.duration_since(at) <= Self::SLIDER_DOUBLE_TAP
+                );
+                if double {
+                    self.env_slider_tap = None;
+                    self.tap_ui(slot, id, gesture, px, py);
+                    self.set_env_slider_unit(index, Self::env_slider_neutral(index), outbox);
+                } else {
+                    self.env_slider_tap = Some((index, now));
+                    self.fingers[slot] = Finger {
+                        active: true,
+                        id,
+                        gesture,
+                        x: 0.0,
+                        y: 0.0,
+                        px,
+                        py,
+                        surface: Surface::EnvSlider { index },
+                        gate_on: false,
+                    };
+                    self.apply_env_slider(index, py, outbox);
+                }
             }
             Hit::MixPad(index) => {
                 self.fingers[slot] = Finger {
@@ -4849,11 +6575,11 @@ impl NativeModel {
             }
             Hit::MapIn => {
                 self.tap_ui(slot, id, gesture, px, py);
-                self.cycle_midi_in(outbox);
+                self.open_settings_picker(SettingsPicker::MapIn);
             }
             Hit::MapOut => {
                 self.tap_ui(slot, id, gesture, px, py);
-                self.cycle_midi_out(outbox);
+                self.open_settings_picker(SettingsPicker::MapOut);
             }
             Hit::MapTest => {
                 self.tap_ui(slot, id, gesture, px, py);
@@ -4965,29 +6691,42 @@ impl NativeModel {
                     "HOLD — lift keys to stop".into()
                 };
             }
+            Hit::ArpFeedOutside => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.arp.feed_outside = !self.arp.feed_outside;
+                self.session_dirty = true;
+                self.status_line = if self.arp.feed_outside {
+                    "FEED — leave ARP and keys/chords still feed the latch".into()
+                } else {
+                    "OVER — leave ARP and strum/play without rewriting latch".into()
+                };
+                self.mark_dirty();
+            }
             Hit::ArpDivision => {
                 self.tap_ui(slot, id, gesture, px, py);
-                self.arp.cycle_division();
-                self.push_arp_config(outbox);
-                self.status_line = format!("ARP {}", self.arp.division.label());
+                self.open_settings_picker(SettingsPicker::ArpDivision);
             }
             Hit::ArpOctDown => {
                 self.tap_ui(slot, id, gesture, px, py);
                 self.arp.bump_octaves(-1);
                 self.push_arp_config(outbox);
-                self.status_line = format!("ARP octaves {}", self.arp.octaves);
+                self.status_line = format!(
+                    "ARP octaves {}",
+                    crate::arp::ArpUi::octaves_display(self.arp.octaves)
+                );
             }
             Hit::ArpOctUp => {
                 self.tap_ui(slot, id, gesture, px, py);
                 self.arp.bump_octaves(1);
                 self.push_arp_config(outbox);
-                self.status_line = format!("ARP octaves {}", self.arp.octaves);
+                self.status_line = format!(
+                    "ARP octaves {}",
+                    crate::arp::ArpUi::octaves_display(self.arp.octaves)
+                );
             }
             Hit::ArpGate => {
                 self.tap_ui(slot, id, gesture, px, py);
-                self.arp.cycle_gate();
-                self.push_arp_config(outbox);
-                self.status_line = format!("ARP gate {}", self.arp.gate_label());
+                self.open_settings_picker(SettingsPicker::ArpGate);
             }
             Hit::ArpOut => {
                 self.tap_ui(slot, id, gesture, px, py);
@@ -5128,21 +6867,37 @@ impl NativeModel {
                 }
             }
             Hit::WaveVizSlider { signal, param } => {
-                self.fingers[slot] = Finger {
-                    active: true,
-                    id,
-                    gesture,
-                    x: 0.0,
-                    y: 0.0,
-                    px,
-                    py,
-                    surface: Surface::WaveSlider { signal, param },
-                    gate_on: false,
-                };
-                self.apply_wave_slider(signal, param, px);
+                const DOUBLE_TAP: Duration = Duration::from_millis(300);
+                let now = Instant::now();
+                let double = matches!(
+                    self.wave_slider_tap,
+                    Some((prev_s, prev_p, at))
+                        if prev_s == signal && prev_p == param
+                            && now.duration_since(at) <= DOUBLE_TAP
+                );
+                if double {
+                    self.wave_slider_tap = None;
+                    self.tap_ui(slot, id, gesture, px, py);
+                    self.reset_wave_slider(signal, param);
+                } else {
+                    self.wave_slider_tap = Some((signal, param, now));
+                    self.fingers[slot] = Finger {
+                        active: true,
+                        id,
+                        gesture,
+                        x: 0.0,
+                        y: 0.0,
+                        px,
+                        py,
+                        surface: Surface::WaveSlider { signal, param },
+                        gate_on: false,
+                    };
+                    self.apply_wave_slider(signal, param, px);
+                }
             }
             Hit::LogAllOff => {
                 self.tap_ui(slot, id, gesture, px, py);
+                self.disable_arp(outbox);
                 outbox.all_notes_off();
                 outbox.stop_all_clips();
                 self.phrase_playing = [false; 16];
@@ -5172,18 +6927,41 @@ impl NativeModel {
                 self.watch_kaoss_full_exit(py, true);
                 self.move_kaoss_touch(self.fingers[slot].gesture, x, y, outbox);
             }
+            Surface::KaossPunchStrip { index } => {
+                self.move_kaoss_punch_strip(index, py, outbox);
+            }
             Surface::SynthSlider { index } => {
                 self.apply_synth_slider(index, px, py, true, outbox);
             }
             Surface::FmSlider { index } => {
                 self.apply_fm_slider(index, py, outbox);
             }
+            Surface::BrSlider { index } => {
+                let px = self.fingers[slot].px;
+                self.apply_br_slider(index, px, py, outbox);
+            }
+            Surface::SpaceSlider { index } => {
+                let px = self.fingers[slot].px;
+                self.apply_space_slider(index, px, py, outbox);
+            }
+            Surface::SpacePad => {
+                let px = self.fingers[slot].px;
+                self.apply_space_pad(px, py, outbox);
+            }
             Surface::FmGraph { .. } => {}
-            Surface::KitSlider { index } => {
-                self.apply_kit_slider(index, py, true, outbox);
+            Surface::KitSlider { index, drum } => {
+                self.apply_kit_slider(index, py, true, drum, outbox);
             }
             Surface::FxSlider { index } => {
-                self.apply_fx_slider(index, py, outbox);
+                let px = self.fingers[slot].px;
+                self.apply_fx_slider(index, px, py, true, outbox);
+            }
+            Surface::EffectDetailSlider { index } => {
+                let px = self.fingers[slot].px;
+                self.apply_effect_detail_slider(index, px, py, outbox);
+            }
+            Surface::EnvSlider { index } => {
+                self.apply_env_slider(index, py, outbox);
             }
             Surface::PunchPad {
                 index,
@@ -5244,23 +7022,41 @@ impl NativeModel {
                     }
                 }
             }
-            Surface::ScrollDrag {
-                kind,
+            Surface::ScrollDrag(mut gesture) => {
+                let phase = gesture.on_move(py);
+                self.fingers[slot].surface = Surface::ScrollDrag(gesture);
+                if phase == ScrollPhase::Dragging {
+                    self.apply_scroll_drag(
+                        gesture.kind,
+                        gesture.start_py,
+                        py,
+                        gesture.scroll_at_start,
+                    );
+                }
+            }
+            Surface::HomeTileDrag {
+                index,
+                start_px,
                 start_py,
-                scroll_at_start,
                 dragging,
             } => {
-                let dy = (start_py - py).abs();
-                if !dragging && dy >= TOUCH_SCROLL_THRESH_PX {
-                    self.fingers[slot].surface = Surface::ScrollDrag {
-                        kind,
+                let dist = (px - start_px).abs().max((py - start_py).abs());
+                let now_dragging = dragging || dist >= TOUCH_SCROLL_THRESH_PX;
+                if now_dragging {
+                    let mut from = index;
+                    if let Some(to) = self.home_grid().index_at(px, py, self.home_scroll) {
+                        if to != from {
+                            self.reorder_home_tile(from, to);
+                            from = to;
+                            self.mark_dirty();
+                        }
+                    }
+                    self.fingers[slot].surface = Surface::HomeTileDrag {
+                        index: from,
+                        start_px,
                         start_py,
-                        scroll_at_start,
                         dragging: true,
                     };
-                }
-                if dragging || dy >= TOUCH_SCROLL_THRESH_PX {
-                    self.apply_scroll_drag(kind, start_py, py, scroll_at_start);
                 }
             }
             _ => {}
@@ -5284,6 +7080,9 @@ impl NativeModel {
         self.kaoss_bend_note_x[slot] = None;
         self.fingers[slot] = Finger::silent();
         match finger.surface {
+            Surface::KaossPunchStrip { index } => {
+                self.end_kaoss_punch_strip(index, outbox);
+            }
             Surface::Kaoss => {
                 self.watch_kaoss_full_exit(0, false);
                 self.end_kaoss_touch(
@@ -5323,20 +7122,23 @@ impl NativeModel {
             Surface::ChordsStrum => {
                 self.chords_strum_off(outbox);
             }
-            Surface::ScrollDrag {
-                kind,
-                start_py,
-                scroll_at_start,
-                dragging,
-                ..
-            } => {
-                let scrolled = dragging || (finger.py - start_py).abs() >= TOUCH_SCROLL_THRESH_PX;
-                if scrolled {
-                    self.apply_scroll_drag(kind, start_py, finger.py, scroll_at_start);
-                } else {
-                    self.resolve_scroll_tap(kind, finger.px, finger.py, outbox);
+            Surface::ScrollDrag(gesture) => match gesture.on_up(finger.py) {
+                ScrollEnd::Scrolled => {
+                    self.apply_scroll_drag(
+                        gesture.kind,
+                        gesture.start_py,
+                        finger.py,
+                        gesture.scroll_at_start,
+                    );
+                    self.scroll_coast = gesture
+                        .fling_velocity()
+                        .and_then(|v| ScrollCoast::from_fling(gesture.kind, v));
                 }
-            }
+                ScrollEnd::Tap => {
+                    self.scroll_coast = None;
+                    self.resolve_scroll_tap(gesture.kind, finger.px, finger.py, outbox);
+                }
+            },
             Surface::PunchPad {
                 index,
                 start_py,
@@ -5352,7 +7154,7 @@ impl NativeModel {
             Surface::PunchLock { releasing } => {
                 if !releasing && self.punch_grabbing {
                     self.punch_grabbing = false;
-                    outbox.punch_grab(self.punch_source, false);
+                    self.each_keys_punch_source(outbox, |o, src| o.punch_grab(src, false));
                     self.punch_locked = true;
                     self.sync_punch_bank();
                     self.status_line = format!(
@@ -5364,9 +7166,15 @@ impl NativeModel {
             Surface::Phrase { .. }
             | Surface::SynthSlider { .. }
             | Surface::FmSlider { .. }
+            | Surface::BrSlider { .. }
+            | Surface::SpaceSlider { .. }
+            | Surface::SpacePad
             | Surface::KitSlider { .. }
             | Surface::FxSlider { .. }
+            | Surface::EffectDetailSlider { .. }
             | Surface::MixBus { .. }
+            | Surface::EnvSlider { .. }
+            | Surface::HomeTileDrag { .. }
             | Surface::MixPad { .. }
             | Surface::WaveSlider { .. }
             | Surface::UiTap => {}
@@ -5459,58 +7267,65 @@ impl NativeModel {
         let y = crate::layout::HUD_H
             + (crate::layout::SCREEN_H - crate::layout::HUD_H - crate::layout::NAV_H)
             - 56;
+        // Compact row so NAME fits beside REC / V±.
         self.layout.pads_clear = Rect {
             x: 8,
-            y,
-            w: 64,
-            h: 48,
-        };
-        self.layout.pads_trig = Rect {
-            x: 76,
-            y,
-            w: 80,
-            h: 48,
-        };
-        self.layout.pads_mode = Rect {
-            x: 160,
-            y,
-            w: 64,
-            h: 48,
-        };
-        self.layout.pads_voice = Rect {
-            x: 228,
-            y,
-            w: 72,
-            h: 48,
-        };
-        self.layout.pads_synth = Rect {
-            x: 304,
-            y,
-            w: 72,
-            h: 48,
-        };
-        self.layout.pads_channel = Rect {
-            x: 380,
-            y,
-            w: 64,
-            h: 48,
-        };
-        self.layout.pads_rec = Rect {
-            x: 448,
             y,
             w: 56,
             h: 48,
         };
-        self.layout.pads_vol_down = Rect {
-            x: 508,
+        self.layout.pads_trig = Rect {
+            x: 68,
             y,
-            w: 48,
+            w: 68,
+            h: 48,
+        };
+        self.layout.pads_mode = Rect {
+            x: 140,
+            y,
+            w: 56,
+            h: 48,
+        };
+        self.layout.pads_voice = Rect {
+            x: 200,
+            y,
+            w: 60,
+            h: 48,
+        };
+        self.layout.pads_synth = Rect {
+            x: 264,
+            y,
+            w: 56,
+            h: 48,
+        };
+        self.layout.pads_channel = Rect {
+            x: 324,
+            y,
+            w: 52,
+            h: 48,
+        };
+        self.layout.pads_name = Rect {
+            x: 380,
+            y,
+            w: 56,
+            h: 48,
+        };
+        self.layout.pads_rec = Rect {
+            x: 440,
+            y,
+            w: 52,
+            h: 48,
+        };
+        self.layout.pads_vol_down = Rect {
+            x: 496,
+            y,
+            w: 44,
             h: 48,
         };
         self.layout.pads_vol_up = Rect {
-            x: 560,
+            x: 544,
             y,
-            w: 48,
+            w: 44,
             h: 48,
         };
         // OUT lives on the play footer; hide while edit chrome uses that strip.
@@ -5524,6 +7339,7 @@ impl NativeModel {
         self.layout.pads_voice.w = 0;
         self.layout.pads_synth.w = 0;
         self.layout.pads_channel.w = 0;
+        self.layout.pads_name.w = 0;
         self.layout.pads_rec.w = 0;
         self.layout.pads_vol_down.w = 0;
         self.layout.pads_vol_up.w = 0;
@@ -5558,12 +7374,16 @@ impl NativeModel {
             self.status_line = "SEQ empty".into();
             return;
         };
+        let kept_name = self.phrases[index].name.clone();
         let mut pad = phrases::from_wire(events, length_ticks, self.seq.bpm, true);
         pad.tone = self
             .seq
             .baked_tone
             .unwrap_or(self.synth_params[1].clamp(0.0, 1.0));
         self.apply_live_voice_snapshot(&mut pad);
+        // Prefer the SEQ take's baked engine when present (FM basslines, etc.).
+        pad.fm = self.seq.baked_fm.unwrap_or(self.melody_fm);
+        pad.name = kept_name;
         self.phrases[index] = pad;
         let dir = phrases::phrases_dir_from_env();
         let _ = phrases::save_pad(&dir, index, &self.phrases[index], self.bpm);
@@ -5571,7 +7391,7 @@ impl NativeModel {
         self.pads_selected = index;
         self.pads_edit = false;
         self.hide_pads_edit_chrome();
-        self.status_line = format!("{} ← SEQ", phrases::pad_label(index));
+        self.status_line = format!("{} ← SEQ", phrases::pad_title(index, &self.phrases[index]));
         self.push_log(format!("seq→pad {}", phrases::pad_label(index)));
     }
 
@@ -5636,15 +7456,17 @@ impl NativeModel {
                 )
             })
             .collect();
+        let kept_name = self.phrases[index].name.clone();
         let mut pad = phrases::from_wire(wire, length_ticks.max(1), self.bpm, false);
         pad.tone = self.synth_params[1].clamp(0.0, 1.0);
         self.apply_live_voice_snapshot(&mut pad);
+        pad.name = kept_name;
         self.phrases[index] = pad;
         let dir = phrases::phrases_dir_from_env();
         let _ = phrases::save_pad(&dir, index, &self.phrases[index], self.bpm);
         self.send_phrase_clip(index, outbox);
         self.pads_selected = index;
-        self.status_line = format!("{} recorded", phrases::pad_label(index));
+        self.status_line = format!("{} recorded", phrases::pad_title(index, &self.phrases[index]));
         self.push_log(format!("pad rec {}", phrases::pad_label(index)));
     }
 
@@ -5716,6 +7538,7 @@ impl NativeModel {
 
     fn apply_live_voice_snapshot(&self, pad: &mut PhrasePad) {
         pad.voice_locked = true;
+        pad.fm = self.melody_fm;
         pad.morph_a = self.morph_a;
         pad.morph_b = self.morph_b;
         pad.morph = self.synth_params[0].clamp(0.0, 1.0);
@@ -5723,6 +7546,8 @@ impl NativeModel {
         pad.fx_delay_mix = self.fx_voice[1].clamp(0.0, 1.0);
         pad.fx_reverb_mix = self.fx_voice[2].clamp(0.0, 1.0);
         pad.fx_flanger_mix = self.fx_voice[3].clamp(0.0, 1.0);
+        pad.fx_chorus_mix = self.fx_voice[4].clamp(0.0, 1.0);
+        pad.fx_phaser_mix = self.fx_voice[5].clamp(0.0, 1.0);
         pad.release_drift = Some(self.release_drift.clamp(0.0, 1.0));
     }
 
@@ -5730,14 +7555,18 @@ impl NativeModel {
         let morph_a = self.morph_a;
         let morph_b = self.morph_b;
         let morph = self.synth_params[0].clamp(0.0, 1.0);
+        let fm = self.melody_fm;
         let fx = [
             self.fx_voice[0].clamp(0.0, 1.0),
             self.fx_voice[1].clamp(0.0, 1.0),
             self.fx_voice[2].clamp(0.0, 1.0),
             self.fx_voice[3].clamp(0.0, 1.0),
+            self.fx_voice[4].clamp(0.0, 1.0),
+            self.fx_voice[5].clamp(0.0, 1.0),
         ];
         let pad = &mut self.phrases[index];
         pad.voice_locked = true;
+        pad.fm = fm;
         pad.morph_a = morph_a;
         pad.morph_b = morph_b;
         pad.morph = morph;
@@ -5745,11 +7574,14 @@ impl NativeModel {
         pad.fx_delay_mix = fx[1];
         pad.fx_reverb_mix = fx[2];
         pad.fx_flanger_mix = fx[3];
+        pad.fx_chorus_mix = fx[4];
+        pad.fx_phaser_mix = fx[5];
         pad.release_drift = Some(self.release_drift.clamp(0.0, 1.0));
     }
 
     fn phrase_clip_voice(pad: &PhrasePad) -> WireClipVoice {
         WireClipVoice {
+            fm: pad.fm,
             locked: pad.voice_locked,
             morph_a: pad.morph_a,
             morph_b: pad.morph_b,
@@ -5758,6 +7590,8 @@ impl NativeModel {
             delay_mix: pad.fx_delay_mix,
             reverb_mix: pad.fx_reverb_mix,
             flanger_mix: pad.fx_flanger_mix,
+            chorus_mix: pad.fx_chorus_mix,
+            phaser_mix: pad.fx_phaser_mix,
             release_drift: pad.release_drift,
         }
     }
@@ -5779,28 +7613,129 @@ impl NativeModel {
         !moving || (next - prev).abs() <= Self::SLIDER_JUMP
     }
 
-    /// MPK mini K1–K8 (CC 70–77) while the synth page is up.
-    fn apply_synth_knob(&mut self, cc: u8, value: u8, outbox: &mut Outbox) {
-        let index = match cc {
-            70 => 0,
-            71 => 1,
-            72 => 2,
-            73 => 3,
-            74 => 4,
-            75 => 5,
-            76 => 6,
-            77 => 7,
-            _ => return,
+    const SLIDER_DOUBLE_TAP: Duration = Duration::from_millis(300);
+
+    pub fn synth_slider_value(&self, index: usize) -> f32 {
+        match index {
+            0 => self.synth_params[0],
+            1 => self.synth_params[1],
+            2 => self.synth_params[2],
+            3 => self.release_drift,
+            4 => self.fx_flanger_rate,
+            5 => self.synth_width,
+            _ => 0.0,
+        }
+    }
+
+    fn synth_slider_neutral(index: usize) -> f32 {
+        if index == 3 { 0.5 } else { 0.0 }
+    }
+
+    fn fm_slider_value(&self, index: usize) -> f32 {
+        match index {
+            4 => self.fm_width,
+            5 => self.fm_glide,
+            i if i < Layout::FM_SLIDER_COUNT => self.fm_params[i],
+            _ => 0.0,
+        }
+    }
+
+    fn env_slider_value(&self, index: usize) -> f32 {
+        match index % Layout::ENV_SLIDER_COUNT {
+            0 => self.synth_params[3],
+            1 => self.env_decay,
+            2 => self.env_sustain,
+            _ => self.synth_params[4],
+        }
+    }
+
+    fn env_slider_neutral(index: usize) -> f32 {
+        match index % Layout::ENV_SLIDER_COUNT {
+            0 => 0.05,
+            1 => 0.0,
+            2 => 1.0,
+            _ => 0.3,
+        }
+    }
+
+    fn apply_page_slider_knobs(&mut self, notice: &MidiNotice, outbox: &mut Outbox) -> bool {
+        if self.mode == UiMode::Fx && !self.fx_settings_open {
+            return false;
+        }
+        let profile = self.profile_for_notice(notice);
+        if !profile.knobs_on_channel(notice.channel) {
+            return false;
+        }
+        let cc = notice.control.unwrap_or(255);
+        let Some(knob) = profile.knob_index(cc) else {
+            return false;
         };
-        let unit = (value as f32 / 127.0).clamp(0.0, 1.0);
-        self.set_synth_slider_unit(index, unit, false, outbox);
+        let raw = notice.value.unwrap_or(0).min(127) as u8;
+        match self.mode {
+            UiMode::Synth => {
+                if knob >= Layout::SYNTH_SLIDER_COUNT {
+                    return false;
+                }
+                let cur = self.synth_slider_value(knob);
+                let unit = midi_core::apply_knob_cc(profile.knob_encoding, cur, raw);
+                self.set_synth_slider_unit(knob, unit, false, outbox);
+                true
+            }
+            UiMode::Fm if !self.fm_patches_open && !self.fm_name_open => {
+                if knob >= Layout::FM_SLIDER_COUNT {
+                    return false;
+                }
+                let cur = self.fm_slider_value(knob);
+                let unit = midi_core::apply_knob_cc(profile.knob_encoding, cur, raw);
+                self.set_fm_slider_unit(knob, unit, outbox);
+                true
+            }
+            UiMode::Br => {
+                if knob >= Layout::BR_SLIDER_COUNT {
+                    return false;
+                }
+                if self.br_slider_param_index(knob).is_none() {
+                    return false;
+                }
+                let cur = self.br_slider_value(knob);
+                let unit = midi_core::apply_knob_cc(profile.knob_encoding, cur, raw);
+                self.set_br_slider_unit(knob, unit, outbox);
+                true
+            }
+            UiMode::Space => {
+                if knob >= Layout::SPACE_SLIDER_COUNT {
+                    return false;
+                }
+                let cur = self.space_slider_value(knob);
+                let unit = midi_core::apply_knob_cc(profile.knob_encoding, cur, raw);
+                self.set_space_slider_unit(knob, unit, outbox);
+                true
+            }
+            UiMode::Env => {
+                if knob >= Layout::ENV_SLIDER_COUNT {
+                    return false;
+                }
+                let cur = self.env_slider_value(knob);
+                let unit = midi_core::apply_knob_cc(profile.knob_encoding, cur, raw);
+                self.set_env_slider_unit(knob, unit, outbox);
+                true
+            }
+            UiMode::Drums if self.kit_edit_open => {
+                if knob >= Self::DRUM_MACRO_NAMES.len() {
+                    return false;
+                }
+                let cur = self.edit_drum_macros()[knob];
+                let unit = midi_core::apply_knob_cc(profile.knob_encoding, cur, raw);
+                self.apply_kit_slider_value(knob, unit, None, outbox);
+                true
+            }
+            UiMode::Fx if self.fx_settings_open => false,
+            _ => false,
+        }
     }
 
     fn horizontal_slider_t(track: Rect, px: i32, py: i32) -> Option<f32> {
-        if py < track.y - 20 || py >= track.y + track.h + 12 {
-            return None;
-        }
-        if px < track.x || px >= track.x + track.w {
+        if !track.contains(px, py) {
             return None;
         }
         let x = (px - track.x) as f32 / track.w.max(1) as f32;
@@ -5829,59 +7764,49 @@ impl NativeModel {
         moving: bool,
         outbox: &mut Outbox,
     ) {
-        if index == 5 {
-            if !Self::accept_slider_value(self.release_drift, value, moving) {
-                return;
+        if index >= Layout::SYNTH_SLIDER_COUNT {
+            return;
+        }
+        match index {
+            0..=2 => {
+                if !Self::accept_slider_value(self.synth_params[index], value, moving) {
+                    return;
+                }
+                self.synth_params[index] = value;
+                outbox.synth(Self::SYNTH_PARAM_NAMES[index], value);
+                if index == 0 {
+                    self.sync_wave_bank();
+                }
+                self.status_line = format!("{} {:.2}", Self::SYNTH_PARAM_NAMES[index], value);
             }
-            self.release_drift = value;
-            outbox.synth("release_drift", value);
-            let semis = jambox_core::release_drift_semis(value);
-            self.status_line = format!("release drift {semis:+.1} st");
-            self.mark_dirty();
-            return;
-        }
-        if index == 6 {
-            if !Self::accept_slider_value(self.fx_voice[3], value, moving) {
-                return;
+            3 => {
+                if !Self::accept_slider_value(self.release_drift, value, moving) {
+                    return;
+                }
+                self.release_drift = value;
+                outbox.synth("release_drift", value);
+                let semis = jambox_core::release_drift_semis(value);
+                self.status_line = format!("release drift {semis:+.1} st");
             }
-            self.fx_voice[3] = value;
-            self.push_voice_fx("flanger_mix", value, outbox);
-            self.status_line = format!("voice flange {:.2}", value);
-            self.mark_dirty();
-            return;
-        }
-        if index == 7 {
-            if !Self::accept_slider_value(self.fx_flanger_rate, value, moving) {
-                return;
+            4 => {
+                if !Self::accept_slider_value(self.fx_flanger_rate, value, moving) {
+                    return;
+                }
+                self.fx_flanger_rate = value;
+                self.fx_detail[FxEditTarget::Voice.index()].flanger_rate = value;
+                self.push_voice_fx("flanger_rate", value, outbox);
+                self.status_line = format!("flange rate {:.2}", value);
             }
-            self.fx_flanger_rate = value;
-            self.push_voice_fx("flanger_rate", value, outbox);
-            self.status_line = format!("flange rate {:.2}", value);
-            self.mark_dirty();
-            return;
-        }
-        if index == 8 {
-            if !Self::accept_slider_value(self.synth_width, value, moving) {
-                return;
+            5 => {
+                if !Self::accept_slider_value(self.synth_width, value, moving) {
+                    return;
+                }
+                self.synth_width = value;
+                outbox.synth("width", value);
+                self.status_line = format!("width {:.2}", value);
             }
-            self.synth_width = value;
-            outbox.synth("width", value);
-            self.status_line = format!("width {:.2}", value);
-            self.mark_dirty();
-            return;
+            _ => return,
         }
-        if index >= 5 {
-            return;
-        }
-        if !Self::accept_slider_value(self.synth_params[index], value, moving) {
-            return;
-        }
-        self.synth_params[index] = value;
-        outbox.synth(Self::SYNTH_PARAM_NAMES[index], value);
-        if index == 0 {
-            self.sync_wave_bank();
-        }
-        self.status_line = format!("{} {:.2}", Self::SYNTH_PARAM_NAMES[index], value);
         self.mark_dirty();
     }
 
@@ -5958,8 +7883,200 @@ impl NativeModel {
         }
     }
 
+    fn br_params_from_preset(index: usize) -> [f32; jambox_core::BR_PARAM_COUNT] {
+        let patch = jambox_core::BrPatch::from_preset(index);
+        let mut out = [0.0f32; jambox_core::BR_PARAM_COUNT];
+        for (i, slot) in out.iter_mut().enumerate() {
+            *slot = patch.param(i);
+        }
+        out
+    }
+
+    fn push_br_params(&self, outbox: &mut Outbox) {
+        outbox.synth("br_preset", self.br_preset as f32);
+        for (i, &unit) in self.br_params.iter().enumerate() {
+            outbox.synth(
+                "br_param",
+                jambox_core::pack_br_param(i, unit),
+            );
+        }
+    }
+
+    fn push_space_params(&self, outbox: &mut Outbox) {
+        outbox.synth("morph", self.synth_params[0]);
+        outbox.synth("tone", self.synth_params[1]);
+        outbox.synth("level", self.synth_params[2]);
+        outbox.synth("attack", self.synth_params[3]);
+        outbox.synth("space_pad_x", self.space_pad_x);
+        outbox.synth("space_pad_y", self.space_pad_y);
+        outbox.synth(
+            "space_param",
+            jambox_core::pack_space_param(jambox_core::SPACE_UI_ELEV, self.space_elev),
+        );
+        outbox.synth(
+            "space_param",
+            jambox_core::pack_space_param(jambox_core::SPACE_UI_DIST, self.space_dist),
+        );
+    }
+
+    pub fn space_slider_value(&self, index: usize) -> f32 {
+        match index {
+            0 => self.synth_params[2],
+            1 => self.synth_params[0],
+            2 => self.synth_params[1],
+            3 => self.space_elev,
+            4 => self.space_dist,
+            5 => self.synth_params[3],
+            _ => 0.0,
+        }
+    }
+
+    fn space_slider_default(index: usize) -> f32 {
+        match index {
+            0 => 0.82,
+            1 | 2 => 0.5,
+            3 => jambox_core::SpacePosition::default().elev,
+            4 => jambox_core::SpacePosition::default().distance,
+            5 => 0.02,
+            _ => 0.0,
+        }
+    }
+
+    fn apply_space_pad(&mut self, px: i32, py: i32, outbox: &mut Outbox) {
+        let pad = self.layout.space_pad_rect();
+        let x = ((px - pad.x) as f32 / pad.w.max(1) as f32).clamp(0.0, 1.0);
+        let y =
+            (1.0 - (py - pad.y) as f32 / pad.h.max(1) as f32).clamp(0.0, 1.0);
+        self.space_pad_x = x;
+        self.space_pad_y = y;
+        outbox.synth("space_pad_x", x);
+        outbox.synth("space_pad_y", y);
+        let pos = jambox_core::SpacePosition {
+            pad_x: x,
+            pad_y: y,
+            elev: self.space_elev,
+            distance: self.space_dist,
+        };
+        self.status_line = format!(
+            "SOURCE az {:.0}°  elev {:.0}°",
+            pos.azimuth_deg(),
+            pos.elevation_deg()
+        );
+        self.mark_dirty();
+    }
+
+    fn apply_space_slider(&mut self, index: usize, px: i32, py: i32, outbox: &mut Outbox) {
+        let track = self.layout.space_slider(index);
+        let Some(value) = Self::horizontal_slider_t(track, px, py) else {
+            return;
+        };
+        self.set_space_slider_unit(index, value, outbox);
+    }
+
+    fn set_space_slider_unit(&mut self, index: usize, value: f32, outbox: &mut Outbox) {
+        if index >= Layout::SPACE_SLIDER_COUNT {
+            return;
+        }
+        let value = value.clamp(0.0, 1.0);
+        let label = jambox_core::SPACE_SLIDER_LABELS[index];
+        match index {
+            0 => {
+                self.synth_params[2] = value;
+                outbox.synth("level", value);
+            }
+            1 => {
+                self.synth_params[0] = value;
+                outbox.synth("morph", value);
+                self.sync_wave_bank();
+            }
+            2 => {
+                self.synth_params[1] = value;
+                outbox.synth("tone", value);
+            }
+            3 => {
+                self.space_elev = value;
+                outbox.synth(
+                    "space_param",
+                    jambox_core::pack_space_param(jambox_core::SPACE_UI_ELEV, value),
+                );
+            }
+            4 => {
+                self.space_dist = value;
+                outbox.synth(
+                    "space_param",
+                    jambox_core::pack_space_param(jambox_core::SPACE_UI_DIST, value),
+                );
+            }
+            5 => {
+                self.synth_params[3] = value;
+                outbox.synth("attack", value);
+            }
+            _ => return,
+        }
+        self.status_line = format!("{label} {:.2}", value);
+        self.mark_dirty();
+    }
+
+    fn select_br_preset(&mut self, index: usize, outbox: &mut Outbox) {
+        self.br_preset = index % jambox_core::BR_PRESET_COUNT;
+        self.br_params = Self::br_params_from_preset(self.br_preset);
+        self.push_br_params(outbox);
+        let preset = jambox_core::BR_PRESETS[self.br_preset];
+        self.status_line = format!("{} — {}", preset.label, preset.hint);
+        self.mark_dirty();
+    }
+
+    fn br_slider_param_index(&self, slider: usize) -> Option<usize> {
+        let page = self.br_page % jambox_core::BR_PAGE_LABELS.len();
+        jambox_core::br_ui_param_index(page, slider)
+    }
+
+    pub fn br_slider_value(&self, slider: usize) -> f32 {
+        let Some(param) = self.br_slider_param_index(slider) else {
+            return 0.0;
+        };
+        self.br_params[param]
+    }
+
+    fn br_slider_default(&self, slider: usize) -> f32 {
+        let Some(param) = self.br_slider_param_index(slider) else {
+            return 0.0;
+        };
+        jambox_core::BrPatch::from_preset(self.br_preset).param(param)
+    }
+
+    fn apply_br_slider(&mut self, slider: usize, px: i32, py: i32, outbox: &mut Outbox) {
+        let Some(param) = self.br_slider_param_index(slider) else {
+            return;
+        };
+        let track = self.layout.br_slider(slider);
+        let Some(value) = Self::horizontal_slider_t(track, px, py) else {
+            return;
+        };
+        self.set_br_slider_unit(slider, value, outbox);
+        let _ = param;
+    }
+
+    fn set_br_slider_unit(&mut self, slider: usize, value: f32, outbox: &mut Outbox) {
+        let Some(param) = self.br_slider_param_index(slider) else {
+            return;
+        };
+        let value = value.clamp(0.0, 1.0);
+        self.br_params[param] = value;
+        outbox.synth("br_param", jambox_core::pack_br_param(param, value));
+        let page = self.br_page % jambox_core::BR_PAGE_LABELS.len();
+        let label = jambox_core::BR_SLIDER_LABELS[page][slider];
+        self.status_line = format!("{label} {:.2}", value);
+        self.mark_dirty();
+    }
+
     fn push_fm_params(&self, outbox: &mut Outbox) {
-        outbox.synth("fm_recipe", self.fm_recipe as f32);
+        // Named user patches must not re-apply `fm_recipe`: that resets the
+        // engine to the *previous* recipe (including per-op sustain) before the
+        // overlay runs. Recipes still start from their baked graph.
+        if !self.fm_user_live {
+            outbox.synth("fm_recipe", self.fm_recipe as f32);
+        }
         outbox.synth("fm_clear", 1.0);
         for src in 0..jambox_core::FM_OP_COUNT {
             for dst in 0..jambox_core::FM_OP_COUNT {
@@ -5976,9 +8093,14 @@ impl NativeModel {
             outbox.synth("fm_tail", op.audio);
             outbox.synth("fm_bright", op.fold);
             outbox.synth("fm_hit", op.env);
+            // Sustain used to be recipe-only on the wire; without this, the first
+            // select of a user patch kept the prior recipe's held levels.
+            outbox.synth("fm_sustain", op.sustain);
         }
         outbox.synth("fm_op", self.fm_selected as f32);
         outbox.synth("fm_width", self.fm_width);
+        outbox.synth("fm_mono", if self.fm_mono { 1.0 } else { 0.0 });
+        outbox.synth("fm_glide", self.fm_glide);
     }
 
     fn select_fm_recipe(&mut self, index: usize, outbox: &mut Outbox) {
@@ -6001,34 +8123,45 @@ impl NativeModel {
     fn connect_fm(&mut self, from: usize, to: usize, amount: f32, outbox: &mut Outbox) {
         let from = from % jambox_core::FM_OP_COUNT;
         let to = to % jambox_core::FM_OP_COUNT;
-        self.remember_fm();
         if self.fm_matrix[from][to] > 0.02 {
-            self.fm_matrix[from][to] = 0.0;
-            self.fm_user_live = false;
-            self.fm_user_index = None;
-            self.push_fm_params(outbox);
-            self.status_line = if from == to {
-                format!("erased {} feedback", jambox_core::OP_NAMES[from])
-            } else {
-                format!(
-                    "erased {} → {}",
-                    jambox_core::OP_NAMES[from],
-                    jambox_core::OP_NAMES[to]
-                )
-            };
-            self.mark_dirty();
+            self.erase_fm_link(from, to, outbox);
             return;
         }
+        self.remember_fm();
         let amount = amount.clamp(0.25, 0.95);
         self.fm_matrix[from][to] = amount;
         self.fm_user_live = false;
         self.fm_user_index = None;
         outbox.synth("fm_connect", jambox_core::pack_fm_link(from, to, amount));
         self.status_line = if from == to {
-            format!("{} feedback", jambox_core::OP_NAMES[from])
+            format!("{} feedback · tap ring to erase", jambox_core::OP_NAMES[from])
         } else {
             format!(
-                "{} → {}",
+                "{} → {} · tap wire to erase",
+                jambox_core::OP_NAMES[from],
+                jambox_core::OP_NAMES[to]
+            )
+        };
+        self.mark_dirty();
+    }
+
+    /// Erase one FM operator connection (modulation wire / feedback ring).
+    fn erase_fm_link(&mut self, from: usize, to: usize, outbox: &mut Outbox) {
+        let from = from % jambox_core::FM_OP_COUNT;
+        let to = to % jambox_core::FM_OP_COUNT;
+        if self.fm_matrix[from][to] <= 0.02 {
+            return;
+        }
+        self.remember_fm();
+        self.fm_matrix[from][to] = 0.0;
+        self.fm_user_live = false;
+        self.fm_user_index = None;
+        self.push_fm_params(outbox);
+        self.status_line = if from == to {
+            format!("erased {} feedback", jambox_core::OP_NAMES[from])
+        } else {
+            format!(
+                "erased {} → {}",
                 jambox_core::OP_NAMES[from],
                 jambox_core::OP_NAMES[to]
             )
@@ -6043,6 +8176,38 @@ impl NativeModel {
         self.fm_matrix = [[0.0; jambox_core::FM_OP_COUNT]; jambox_core::FM_OP_COUNT];
         outbox.synth("fm_clear", 1.0);
         self.status_line = "links cleared".into();
+        self.mark_dirty();
+    }
+
+    /// Delete the currently selected saved FM patch (user slots only; recipes stay).
+    ///
+    /// Matches song/preset destructive DEL: select first, then red DEL — no confirm.
+    fn delete_selected_fm_patch(&mut self, outbox: &mut Outbox) {
+        let Some(index) = self.fm_user_index.filter(|&i| i < self.fm_patches.len()) else {
+            self.status_line = "select a saved patch to delete".into();
+            self.mark_dirty();
+            return;
+        };
+        if !self.fm_user_live {
+            self.status_line = "select a saved patch to delete".into();
+            self.mark_dirty();
+            return;
+        }
+        let name = self.fm_patches[index].name.clone();
+        self.fm_patches.remove(index);
+        self.fm_user = self.fm_patches.last().map(|p| p.patch);
+        if let Some(cur) = self.fm_user_index {
+            if cur == index {
+                self.fm_user_live = false;
+                self.fm_user_index = None;
+                // Fall back to the active recipe so the board isn't orphaned.
+                self.apply_fm_patch(self.fm_recipe);
+                self.push_fm_params(outbox);
+            } else if cur > index {
+                self.fm_user_index = Some(cur - 1);
+            }
+        }
+        self.status_line = format!("deleted {name}");
         self.mark_dirty();
     }
 
@@ -6066,7 +8231,7 @@ impl NativeModel {
         self.fm_name_open = false;
         self.fm_patches_open = true;
         self.fm_patch_scroll = 0;
-        self.status_line = "patches · tap to load".into();
+        self.status_line = "patches · tap to load · DEL removes saved".into();
         self.mark_dirty();
     }
 
@@ -6163,17 +8328,40 @@ impl NativeModel {
         self.select_fm_op(from, outbox);
     }
 
+    fn toggle_fm_mono(&mut self, outbox: &mut Outbox) {
+        self.fm_mono = !self.fm_mono;
+        outbox.synth("fm_mono", if self.fm_mono { 1.0 } else { 0.0 });
+        self.status_line = if self.fm_mono { "FM MONO on" } else { "FM MONO off" }.into();
+        self.mark_dirty();
+    }
+
     fn apply_fm_slider(&mut self, index: usize, py: i32, outbox: &mut Outbox) {
         if index >= Layout::FM_SLIDER_COUNT {
             return;
         }
         let track = self.layout.fm_slider(index);
-        let y = 1.0 - ((py - track.y) as f32 / track.h.max(1) as f32);
-        let value = y.clamp(0.0, 1.0);
+        let Some(value) = Self::vertical_slider_t(track, py) else {
+            return;
+        };
+        self.set_fm_slider_unit(index, value, outbox);
+    }
+
+    fn set_fm_slider_unit(&mut self, index: usize, value: f32, outbox: &mut Outbox) {
+        if index >= Layout::FM_SLIDER_COUNT {
+            return;
+        }
+        let value = value.clamp(0.0, 1.0);
         if index == 4 {
             self.fm_width = value;
             outbox.synth("fm_width", value);
             self.status_line = format!("FM WIDTH {:.2}", value);
+            self.mark_dirty();
+            return;
+        }
+        if index == 5 {
+            self.fm_glide = value;
+            outbox.synth("fm_glide", value);
+            self.status_line = format!("FM GLIDE {:.2}", value);
             self.mark_dirty();
             return;
         }
@@ -6185,6 +8373,9 @@ impl NativeModel {
             2 => op.fold = value,
             _ => op.env = value,
         }
+        // Always re-select before the knob so ops E/F (4/5) cannot land on a
+        // stale engine selection if an earlier batch ended on another op.
+        outbox.synth("fm_op", self.fm_selected as f32);
         outbox.synth(Self::FM_PARAM_NAMES[index], value);
         self.status_line = if index == 0 {
             format!("RATIO {}", jambox_core::clang_label(value))
@@ -6194,7 +8385,128 @@ impl NativeModel {
         self.mark_dirty();
     }
 
-    const FX_PARAM_NAMES: [&'static str; 4] = ["drive", "delay_mix", "reverb_mix", "flanger_mix"];
+    const FX_PARAM_NAMES: [&'static str; 6] = [
+        "drive",
+        "delay_mix",
+        "reverb_mix",
+        "flanger_mix",
+        "chorus_mix",
+        "phaser_mix",
+    ];
+    pub const FX_INSERT_LABELS: [&'static str; 6] =
+        ["DRIVE", "DELAY", "REVERB", "FLANGE", "CHORUS", "PHASER"];
+
+    /// Secondary params for EFFECTS edit sheets: `(json_key, UI label)`.
+    /// Drive has no secondary knobs — edit sheet exposes the same amount for fine control.
+    pub fn effect_detail_params(effect: usize) -> &'static [(&'static str, &'static str)] {
+        match effect {
+            0 => &[("drive", "AMOUNT")],
+            1 => &[("delay_time", "TIME"), ("delay_fb", "FEEDBACK")],
+            2 => &[("reverb_size", "SIZE")],
+            3 => &[
+                ("flanger_rate", "RATE"),
+                ("flanger_depth", "DEPTH"),
+                ("flanger_fb", "FEEDBACK"),
+            ],
+            4 => &[("chorus_rate", "RATE"), ("chorus_depth", "DEPTH")],
+            5 => &[
+                ("phaser_rate", "RATE"),
+                ("phaser_depth", "DEPTH"),
+                ("phaser_fb", "FEEDBACK"),
+            ],
+            _ => &[],
+        }
+    }
+
+    fn push_fx_param(&mut self, name: &str, value: f32, outbox: &mut Outbox) {
+        match self.fx_target {
+            FxEditTarget::Bus => outbox.fx_bus(name, value),
+            FxEditTarget::Voice => self.push_voice_fx(name, value, outbox),
+            FxEditTarget::DrumGroup => outbox.fx_drum_group(name, value),
+        }
+    }
+
+    fn push_fx_detail_target(&mut self, target: FxEditTarget, outbox: &mut Outbox) {
+        let detail = self.fx_detail[target.index()];
+        let prev = self.fx_target;
+        self.fx_target = target;
+        for (name, value) in [
+            ("delay_time", detail.delay_time),
+            ("delay_fb", detail.delay_fb),
+            ("reverb_size", detail.reverb_size),
+            ("flanger_rate", detail.flanger_rate),
+            ("flanger_depth", detail.flanger_depth),
+            ("flanger_fb", detail.flanger_fb),
+            ("chorus_rate", detail.chorus_rate),
+            ("chorus_depth", detail.chorus_depth),
+            ("phaser_rate", detail.phaser_rate),
+            ("phaser_depth", detail.phaser_depth),
+            ("phaser_fb", detail.phaser_fb),
+        ] {
+            self.push_fx_param(name, value, outbox);
+        }
+        self.fx_target = prev;
+    }
+
+    fn apply_effect_detail_slider(
+        &mut self,
+        param_index: usize,
+        px: i32,
+        py: i32,
+        outbox: &mut Outbox,
+    ) {
+        let Some(effect) = self.effects_edit else {
+            return;
+        };
+        let params = Self::effect_detail_params(effect);
+        let Some(&(name, label)) = params.get(param_index) else {
+            return;
+        };
+        let track = self.layout.effects_detail_slider(param_index);
+        let Some(value) = Self::horizontal_slider_t(track, px, py) else {
+            return;
+        };
+        if name == "drive" {
+            // Drive's only knob is the wet/amount — keep the main row in sync.
+            match self.fx_target {
+                FxEditTarget::Bus => self.fx_bus[0] = value,
+                FxEditTarget::Voice => self.fx_voice[0] = value,
+                FxEditTarget::DrumGroup => self.fx_drum[0] = value,
+            }
+            self.push_fx_param("drive", value, outbox);
+            self.status_line = format!("{} drive {:.2}", self.fx_target.label(), value);
+            self.mark_dirty();
+            return;
+        }
+        let ti = self.fx_target.index();
+        if !self.fx_detail[ti].set(name, value) {
+            return;
+        }
+        if name == "flanger_rate" && self.fx_target == FxEditTarget::Voice {
+            self.fx_flanger_rate = value;
+        }
+        self.push_fx_param(name, value, outbox);
+        self.status_line = format!(
+            "{} {} {:.2}",
+            self.fx_target.label(),
+            label.to_ascii_lowercase(),
+            value
+        );
+        self.mark_dirty();
+    }
+
+    pub fn effect_detail_value(&self, name: &str) -> f32 {
+        if name == "drive" {
+            return match self.fx_target {
+                FxEditTarget::Bus => self.fx_bus[0],
+                FxEditTarget::Voice => self.fx_voice[0],
+                FxEditTarget::DrumGroup => self.fx_drum[0],
+            };
+        }
+        self.fx_detail[self.fx_target.index()]
+            .get(name)
+            .unwrap_or(0.0)
+    }
     const DRUM_MACRO_NAMES: [&'static str; 5] = [
         "drum_tone",
         "drum_noise",
@@ -6211,6 +8523,28 @@ impl NativeModel {
 
     pub fn selected_drum_model(&self) -> DrumModel {
         drum_model_for_note(self.selected_kit_note())
+    }
+
+    /// Move KIT focus to the pad that owns `note`. Leaves every voice's macros
+    /// untouched — playing snare loud must not rewrite kick's LEVEL.
+    fn focus_kit_pad_for_note(&mut self, channel: u8, note: u8) {
+        if channel != DRUM_CHANNEL || self.mode != UiMode::Drums {
+            return;
+        }
+        let Some(index) = (0..16).find(|&i| {
+            let cell = phrases::PHRASE_GRID_CELLS[i];
+            self.controller_profile.note_for_phrase_cell(cell) == note
+        }) else {
+            return;
+        };
+        if self.kit_selected != index || self.kit_all_drums {
+            self.kit_selected = index;
+            self.kit_all_drums = false;
+            if self.kit_edit_open {
+                self.kit_wave_dirty = true;
+            }
+            self.mark_dirty();
+        }
     }
 
     fn edit_source_macros(&self) -> [f32; 5] {
@@ -6248,7 +8582,7 @@ impl NativeModel {
     }
 
     fn lock_repeat_owner(note: u8) -> u32 {
-        LOCK_REPEAT_OWNER | u32::from(note)
+        hw_repeat_owner(note)
     }
 
     fn drum_repeat_slots(&self) -> [u8; 16] {
@@ -6299,6 +8633,37 @@ impl NativeModel {
         let t = now.saturating_duration_since(origin).as_secs_f64();
         let next = (t / interval).floor() * interval + interval;
         self.repeat_capture_due[index] = Some(origin + Duration::from_secs_f64(next.max(0.0)));
+    }
+
+    /// Stamp a note-repeat pad-down onto the same capture grid later hits use.
+    ///
+    /// Free-timing `push_note` for the first hit + grid-locked follow-ups made
+    /// `trim_loop_take` shift an off-grid onset to t=0 and warp 1/4·1/2 spacing
+    /// (SEQ playback then sounded like the wrong BPM).
+    fn record_repeat_note_on_at(&mut self, note: u8, velocity: u8, at: Instant) {
+        let Some(interval) = self
+            .drum_repeat_for_note(note)
+            .interval_secs(self.record_bpm())
+            .filter(|i| *i > 0.0)
+        else {
+            self.seq.push_note(true, DRUM_CHANNEL, note, velocity);
+            self.push_pad_rec(true, DRUM_CHANNEL, note, velocity);
+            return;
+        };
+        if let Some(origin) = self.recording_origin() {
+            let t = at.saturating_duration_since(origin).as_secs_f64();
+            let snapped = (t / interval).floor() * interval;
+            if self.seq.is_recording() {
+                self.seq
+                    .push_note_at(true, DRUM_CHANNEL, note, velocity, snapped.max(0.0));
+            }
+            if self.pads_recording.is_some() {
+                self.push_pad_rec_at(true, DRUM_CHANNEL, note, velocity, snapped.max(0.0));
+            }
+        } else {
+            self.seq.push_note(true, DRUM_CHANNEL, note, velocity);
+            self.push_pad_rec(true, DRUM_CHANNEL, note, velocity);
+        }
     }
 
     fn hold_repeat_voice(&mut self, note: u8, now: Instant) {
@@ -6393,9 +8758,9 @@ impl NativeModel {
             110,
             repeat.as_wire(),
         );
-        self.seq.push_note(true, DRUM_CHANNEL, note, 110);
-        self.push_pad_rec(true, DRUM_CHANNEL, note, 110);
-        self.hold_repeat_voice(note, Instant::now());
+        let now = Instant::now();
+        self.record_repeat_note_on_at(note, 110, now);
+        self.hold_repeat_voice(note, now);
         if self.drum_repeat_lock {
             self.repeat_latched[index] = true;
         }
@@ -6429,28 +8794,26 @@ impl NativeModel {
         self.push_pad_rec(false, DRUM_CHANNEL, note, 0);
     }
 
-    fn handle_hardware_drum_repeat(&mut self, note: u8, on: bool, _outbox: &mut Outbox) -> bool {
+    fn handle_hardware_drum_repeat(&mut self, note: u8, on: bool, outbox: &mut Outbox) -> bool {
         if !self.drum_repeat_for_note(note).is_on() {
             return false;
         }
         let index = drum_model_for_note(note).index();
         if on {
             if self.drum_repeat_lock && self.repeat_latched[index] {
-                self.repeat_latched[index] = false;
-                self.repeat_held[index] = 0;
-                self.repeat_capture_due[index] = None;
+                self.stop_repeat_voice(index, outbox);
                 self.push_log(format!("midi lock off n{note}"));
                 return true;
             }
+            let now = Instant::now();
             if self.drum_repeat_lock {
                 self.repeat_latched[index] = true;
-                self.arm_repeat_voice(note, Instant::now());
+                self.arm_repeat_voice(note, now);
             } else {
-                self.hold_repeat_voice(note, Instant::now());
+                self.hold_repeat_voice(note, now);
             }
             if self.mode != UiMode::Arp {
-                self.seq.push_note(true, DRUM_CHANNEL, note, 110);
-                self.push_pad_rec(true, DRUM_CHANNEL, note, 110);
+                self.record_repeat_note_on_at(note, 110, now);
             }
             self.push_log(format!("midi repeat on n{note}"));
             true
@@ -6614,7 +8977,14 @@ impl NativeModel {
         self.mark_dirty();
     }
 
-    fn apply_kit_slider(&mut self, index: usize, py: i32, moving: bool, outbox: &mut Outbox) {
+    fn apply_kit_slider(
+        &mut self,
+        index: usize,
+        py: i32,
+        moving: bool,
+        locked_drum: Option<u8>,
+        outbox: &mut Outbox,
+    ) {
         if index >= Self::DRUM_MACRO_NAMES.len() {
             return;
         }
@@ -6622,16 +8992,34 @@ impl NativeModel {
         let Some(value) = Self::vertical_slider_t(track, py) else {
             return;
         };
-        let prev = if self.kit_all_drums {
+        let all_drums = locked_drum.is_none();
+        let prev = if all_drums {
             self.drum_group_macros[index]
         } else {
-            self.drum_macros[self.selected_drum_model().index()][index]
+            let model = locked_drum.unwrap_or(0) as usize % DRUM_MODEL_COUNT;
+            self.drum_macros[model][index]
         };
         if !Self::accept_slider_value(prev, value, moving) {
             return;
         }
+        self.apply_kit_slider_value(index, value, locked_drum, outbox);
+    }
+
+    fn apply_kit_slider_value(
+        &mut self,
+        index: usize,
+        value: f32,
+        locked_drum: Option<u8>,
+        outbox: &mut Outbox,
+    ) {
+        if index >= Self::DRUM_MACRO_NAMES.len() {
+            return;
+        }
+        let value = value.clamp(0.0, 1.0);
+        let all_drums = locked_drum.is_none();
         let name = Self::DRUM_MACRO_NAMES[index];
-        if self.kit_all_drums {
+        if all_drums {
+            self.kit_all_drums = true;
             self.drum_group_macros[index] = value;
             for pad in self.drum_macros.iter_mut() {
                 pad[index] = value;
@@ -6639,12 +9027,12 @@ impl NativeModel {
             outbox.synth(name, value);
             self.status_line = format!("ALL DRUMS {} {:.2}", Self::DRUM_MACRO_LABELS[index], value);
         } else {
-            let model = self.selected_drum_model().index();
+            let model = locked_drum.unwrap_or(0) as usize % DRUM_MODEL_COUNT;
             self.drum_macros[model][index] = value;
             outbox.synth_drum(name, value, Some(model as u8));
             self.status_line = format!(
                 "{} {} {:.2}",
-                self.selected_drum_model().name().replace('_', " "),
+                DrumModel::from_index(model).name().replace('_', " "),
                 Self::DRUM_MACRO_LABELS[index],
                 value
             );
@@ -6675,34 +9063,37 @@ impl NativeModel {
         self.mark_dirty();
     }
 
-    fn apply_fx_slider(&mut self, index: usize, py: i32, outbox: &mut Outbox) {
+    fn apply_fx_slider(
+        &mut self,
+        index: usize,
+        px: i32,
+        py: i32,
+        moving: bool,
+        outbox: &mut Outbox,
+    ) {
         if index >= Layout::FX_SLIDER_COUNT {
             return;
         }
         let track = self.layout.settings_fx_slider(index);
-        let y = 1.0 - ((py - track.y) as f32 / track.h.max(1) as f32);
-        let value = y.clamp(0.0, 1.0);
-        if index == Layout::FX_KEYS_LEVEL {
-            self.synth_params[2] = value;
-            outbox.synth("level", value);
-            self.status_line = format!("keys {:.2}", value);
-            self.mark_dirty();
+        let Some(value) = Self::horizontal_slider_t(track, px, py) else {
+            return;
+        };
+        let prev = match self.fx_target {
+            FxEditTarget::Bus => self.fx_bus[index],
+            FxEditTarget::Voice => self.fx_voice[index],
+            FxEditTarget::DrumGroup => self.fx_drum[index],
+        };
+        if !Self::accept_slider_value(prev, value, moving) {
             return;
         }
-        if index == Layout::FX_DRUMS_LEVEL {
-            self.drum_level = value;
-            outbox.synth("drum_level", value);
-            self.status_line = format!("drums {:.2}", value);
-            self.mark_dirty();
+        self.set_fx_slider_unit(index, value, outbox);
+    }
+
+    fn set_fx_slider_unit(&mut self, index: usize, value: f32, outbox: &mut Outbox) {
+        if index >= Layout::FX_INSERT_COUNT {
             return;
         }
-        if index == Layout::FX_MIC_LEVEL {
-            self.input_level = value;
-            outbox.synth("input_level", value);
-            self.status_line = format!("mic {:.2}", value);
-            self.mark_dirty();
-            return;
-        }
+        let value = value.clamp(0.0, 1.0);
         let name = Self::FX_PARAM_NAMES[index];
         match self.fx_target {
             FxEditTarget::Bus => {
@@ -6711,9 +9102,13 @@ impl NativeModel {
                 self.status_line = format!("bus {name} {:.2}", value);
             }
             FxEditTarget::Voice => {
-                self.fx_voice[index] = value;
-                self.push_voice_fx(name, value, outbox);
-                self.status_line = format!("voice {name} {:.2}", value);
+                self.apply_voice_insert_fx(index, name, value, outbox);
+                self.status_line = format!(
+                    "voice {} {} {:.2}",
+                    self.fx_voice_scope.label(),
+                    name,
+                    value
+                );
             }
             FxEditTarget::DrumGroup => {
                 self.fx_drum[index] = value;
@@ -6728,58 +9123,18 @@ impl NativeModel {
         self.punch_locked || self.punch_grabbing || self.punch_armed.iter().any(|on| *on)
     }
 
-    fn cycle_punch_buffer_prio(&mut self, outbox: &mut Outbox) {
-        self.punch_buffer_prio = self.punch_buffer_prio.next();
-        outbox.punch_buffer_prio(self.punch_buffer_prio.as_u8());
-        self.status_line = format!(
-            "buffer prio {} — {}",
-            self.punch_buffer_prio.label(),
-            match self.punch_buffer_prio {
-                jambox_core::PunchBufferPrio::TapeRptDrop => "TAPE wins (bounce)",
-                jambox_core::PunchBufferPrio::RptTapeDrop => "RPT wins, keeps the drop pitch",
-                jambox_core::PunchBufferPrio::DropTapeRpt => "DROP wins",
-                jambox_core::PunchBufferPrio::RptOnTape => "repeat on tape",
-                jambox_core::PunchBufferPrio::Engage => "first effect keeps its pitch",
-            }
-        );
-        self.mark_dirty();
-    }
-
-    fn cycle_punch_rpt_mode(&mut self, outbox: &mut Outbox) {
-        self.punch_rpt_mode = self.punch_rpt_mode.next();
-        outbox.punch_rpt_mode(self.punch_rpt_mode.as_u8());
-        self.status_line = match self.punch_rpt_mode {
-            jambox_core::PunchRptMode::Refresh => {
-                "RPT↻ — each hit loops what you just heard".into()
-            }
-            jambox_core::PunchRptMode::Hold => "RPTH — keeps that loop until CLEAR".into(),
-        };
-        self.mark_dirty();
-    }
-
-    fn cycle_punch_grid(&mut self, outbox: &mut Outbox) {
-        self.punch_grid_mode = self.punch_grid_mode.next();
-        outbox.punch_grid(self.punch_grid_mode.as_u8());
-        self.status_line = match self.punch_grid_mode {
-            jambox_core::PunchGridMode::Beat => "BEAT — 1/4 1/8 1/16 1/32".into(),
-            jambox_core::PunchGridMode::Smooth => {
-                "SMOOTH — full capture at the bottom, shorter toward the top".into()
-            }
-        };
-        self.mark_dirty();
-    }
 
     fn clear_punch(&mut self, outbox: &mut Outbox) {
         for i in 0..Layout::PUNCH_PAD_COUNT {
             if self.punch_armed[i] {
-                outbox.punch_fx(self.punch_source, i as u8, 0.0);
+                self.push_punch_fx_amount(i as u8, 0.0, outbox);
             }
             self.punch_armed[i] = false;
         }
         if self.punch_locked || self.punch_grabbing {
             self.punch_locked = false;
             self.punch_grabbing = false;
-            outbox.punch_lock(self.punch_source, false);
+            self.each_keys_punch_source(outbox, |o, src| o.punch_lock(src, false));
         }
         self.sync_punch_bank();
         self.status_line = format!(
@@ -6788,13 +9143,89 @@ impl NativeModel {
         );
     }
 
+    /// Keep the PAD FX / DRUMS label and the engine steal flag in lockstep.
+    ///
+    /// Engine pad-steal only runs in `MODE_PUNCH`, so re-enabling PAD FX must
+    /// also re-assert `knob_map("punch")` — otherwise the button can read
+    /// "PAD FX" while ch10 pads still hit the kit (stale keys/fx map).
+    fn set_punch_pads_fx(&mut self, enabled: bool, outbox: &mut Outbox) {
+        self.punch_pads_fx = enabled;
+        if !enabled {
+            self.punch_aftertouch_pad = None;
+        } else if self.mode == UiMode::Fx {
+            // Order: map first, then pads flag — steal needs both.
+            outbox.knob_map("punch");
+        }
+        outbox.punch_pads(enabled);
+        self.status_line = if enabled {
+            "pads → FX".into()
+        } else {
+            "pads → kit (ch10)".into()
+        };
+        self.mark_dirty();
+    }
+
+    /// PADS play view: hardware 4×4 phrase grid (wire ch10 only).
+    fn apply_phrase_pad_midi(&mut self, notice: &MidiNotice, outbox: &mut Outbox) -> bool {
+        if self.mode != UiMode::Pads || self.pads_edit {
+            return false;
+        }
+        let kind = notice.kind.to_ascii_lowercase();
+        if kind != "note_on" && kind != "noteon" {
+            return false;
+        }
+        if notice.velocity.unwrap_or(0) == 0 {
+            return true;
+        }
+        let note = notice.note.unwrap_or(255);
+        let profile = self.profile_for_notice(notice);
+        let Some(cell) = profile.is_phrase_pad_hit(notice.channel, note) else {
+            return false;
+        };
+        self.toggle_phrase(cell, outbox);
+        true
+    }
+
+    /// MPK K1–K6 (and profile equivalents) drive the FM slider row on the FM page.
+    fn apply_fm_midi(&mut self, notice: &MidiNotice, outbox: &mut Outbox) -> bool {
+        if self.mode != UiMode::Fm || self.fm_patches_open || self.fm_name_open {
+            return false;
+        }
+        let kind = notice.kind.to_ascii_lowercase();
+        if kind != "control_change" && kind != "cc" {
+            return false;
+        }
+        let cc = notice.control.unwrap_or(255);
+        if cc == 1 {
+            return false;
+        }
+        let profile = self.profile_for_notice(notice);
+        if !profile.knobs_on_channel(notice.channel) {
+            return false;
+        }
+        let Some(index) = profile.knob_index(cc) else {
+            return false;
+        };
+        if index >= Layout::FM_SLIDER_COUNT {
+            return false;
+        }
+        let raw = notice.value.unwrap_or(0).min(127) as u8;
+        let prev = match index {
+            4 => self.fm_width,
+            5 => self.fm_glide,
+            i => self.fm_params[i],
+        };
+        let unit = midi_core::apply_knob_cc(profile.knob_encoding, prev, raw);
+        self.set_fm_slider_unit(index, unit, outbox);
+        true
+    }
+
     fn apply_punch_midi(&mut self, notice: &MidiNotice, outbox: &mut Outbox) -> bool {
         if self.mode != UiMode::Fx {
             return false;
         }
         let kind = notice.kind.to_ascii_lowercase();
-        // Knobs often share the keys channel; pads are channel 10. Only notes
-        // are gated so keyboard pitches cannot arm punch.
+        // Knobs often share the keys channel. Pad toggles: wire ch10 only.
         let profile = self.profile_for_notice(notice);
         if kind == "control_change" || kind == "cc" {
             let Some(index) = profile.punch_index_for_knob(notice.control.unwrap_or(255)) else {
@@ -6807,39 +9238,50 @@ impl NativeModel {
             return true;
         }
         if kind == "channel_pressure" || kind == "aftertouch" {
-            let unit = (notice.value.unwrap_or(0) as f32 / 127.0).clamp(0.0, 1.0);
-            let mut any = false;
-            for index in 0..Layout::PUNCH_PAD_COUNT {
-                if self.punch_armed[index] {
-                    self.set_punch_amount_unit(index, unit, outbox);
-                    any = true;
-                }
+            // Channel AT has no note — only the last touched punch pad, never a
+            // broadcast. DRUMS mode (pads play kit) never moves FX pad levels.
+            if !self.punch_aftertouch || !self.punch_pads_fx {
+                return false;
             }
-            return any;
+            let Some(index) = self.punch_aftertouch_pad else {
+                return false;
+            };
+            let unit = (notice.value.unwrap_or(0) as f32 / 127.0).clamp(0.0, 1.0);
+            self.set_punch_amount_unit(index, unit, outbox);
+            return true;
         }
-        if notice.channel != DRUM_CHANNEL || !self.punch_pads_fx {
+        if !self.punch_pads_fx {
+            return false;
+        }
+        let note = notice.note.unwrap_or(255);
+        if !profile.is_fx_pad_hit(notice.channel, note) {
             return false;
         }
         if kind == "note_on" || kind == "noteon" {
             if notice.velocity.unwrap_or(0) == 0 {
-                return profile
-                    .punch_index_for_pad(notice.note.unwrap_or(255))
-                    .is_some();
+                return true;
             }
-            if let Some(index) = profile.punch_index_for_pad(notice.note.unwrap_or(255)) {
+            if let Some(index) = profile.punch_index_for_pad(note) {
+                self.punch_aftertouch_pad = Some(index);
                 self.toggle_punch_arm(index, outbox);
                 return true;
             }
         }
         if kind == "note_off" || kind == "noteoff" {
-            return profile
-                .punch_index_for_pad(notice.note.unwrap_or(255))
-                .is_some();
+            return true;
         }
         if kind == "poly_pressure" || kind == "polypressure" || kind == "polyaftertouch" {
-            let Some(index) = profile.punch_index_for_pad(notice.note.unwrap_or(255)) else {
+            if !profile.is_fx_pad_hit(notice.channel, note) {
+                return false;
+            }
+            let Some(index) = profile.punch_index_for_pad(note) else {
                 return false;
             };
+            self.punch_aftertouch_pad = Some(index);
+            if !self.punch_aftertouch {
+                // Still consume so the FX page does not leak pad pressure elsewhere.
+                return true;
+            }
             let unit = (notice.value.unwrap_or(0) as f32 / 127.0).clamp(0.0, 1.0);
             self.set_punch_amount_unit(index, unit, outbox);
             return true;
@@ -6863,7 +9305,7 @@ impl NativeModel {
         self.punch_amount[index] = amount;
         self.sync_punch_bank();
         if self.punch_armed[index] {
-            outbox.punch_fx(self.punch_source, index as u8, amount);
+            self.push_punch_fx_amount(index as u8, amount, outbox);
         }
         let division = if self.punch_grid_mode == jambox_core::PunchGridMode::Beat
             && jambox_core::punch_slot_has_grid(index)
@@ -6893,7 +9335,7 @@ impl NativeModel {
             0.0
         };
         self.sync_punch_bank();
-        outbox.punch_fx(self.punch_source, index as u8, amount);
+        self.push_punch_fx_amount(index as u8, amount, outbox);
         self.status_line = format!(
             "{} {} {} {:.0}%",
             jambox_core::PunchSource::from_u8(self.punch_source).label(),
@@ -6903,11 +9345,236 @@ impl NativeModel {
         );
     }
 
-    fn cycle_punch_source(&mut self) {
+    /// Cycle OFF → each Punch rack slot → OFF.
+    ///
+    /// Product rule: KAOSS pad = gesture instrument; Punch = FX rack.
+    /// Linking exposes a right-edge strip — never clone Punch into PROG.
+    fn cycle_kaoss_punch_link(&mut self) {
+        let next = match self.kaoss_punch_link {
+            None => Some(0),
+            Some(i) if i + 1 < Layout::PUNCH_PAD_COUNT => Some(i + 1),
+            Some(_) => None,
+        };
+        self.kaoss_punch_link = next;
+        self.kaoss_punch_strip_momentary = false;
+        self.status_line = match next {
+            None => "pad=notes · Punch=rack — link OFF".into(),
+            Some(i) => format!(
+                "pad=notes · Punch=rack — link {} (right strip)",
+                jambox_core::PUNCH_LABELS[i]
+            ),
+        };
+        self.mark_dirty();
+    }
+
+    fn begin_kaoss_punch_strip(&mut self, index: usize, py: i32, outbox: &mut Outbox) {
+        if index >= Layout::PUNCH_PAD_COUNT {
+            return;
+        }
+        // Momentary: arm while the strip is held, then release on lift.
+        // If already latched on the FX page, strip only sculpts amount.
+        self.kaoss_punch_strip_momentary = !self.punch_armed[index];
+        if self.kaoss_punch_strip_momentary {
+            self.punch_armed[index] = true;
+        }
+        let amount = self.layout.kaoss_punch_strip_amount(py);
+        self.set_punch_amount_unit(index, amount, outbox);
+        self.status_line = format!(
+            "pad strip → {} {:.0}%",
+            jambox_core::PUNCH_LABELS[index],
+            amount * 100.0
+        );
+    }
+
+    fn move_kaoss_punch_strip(&mut self, index: usize, py: i32, outbox: &mut Outbox) {
+        if index >= Layout::PUNCH_PAD_COUNT {
+            return;
+        }
+        let amount = self.layout.kaoss_punch_strip_amount(py);
+        self.set_punch_amount_unit(index, amount, outbox);
+    }
+
+    fn end_kaoss_punch_strip(&mut self, index: usize, outbox: &mut Outbox) {
+        if index >= Layout::PUNCH_PAD_COUNT {
+            return;
+        }
+        if self.kaoss_punch_strip_momentary {
+            self.kaoss_punch_strip_momentary = false;
+            self.punch_armed[index] = false;
+            self.push_kaoss_voice_punch_fx(index as u8, 0.0, outbox);
+            self.sync_punch_bank();
+            self.status_line = format!(
+                "pad strip · {} off (amount kept {:.0}%)",
+                jambox_core::PUNCH_LABELS[index],
+                self.punch_amount[index] * 100.0
+            );
+            self.mark_dirty();
+        }
+    }
+
+    fn is_punch_destroy_param(name: &str) -> bool {
+        matches!(
+            name,
+            "punch_slice" | "punch_crush" | "punch_rpt" | "punch_tape" | "punch_drop"
+        )
+    }
+
+    fn punch_destroy_slot(name: &str) -> Option<usize> {
+        match name {
+            "punch_slice" => Some(jambox_core::PUNCH_SLICE as usize),
+            "punch_crush" => Some(jambox_core::PUNCH_CRUSH as usize),
+            "punch_rpt" => Some(jambox_core::PUNCH_RPT as usize),
+            "punch_tape" => Some(jambox_core::PUNCH_TAPE as usize),
+            "punch_drop" => Some(jambox_core::PUNCH_DROP as usize),
+            _ => None,
+        }
+    }
+
+    /// Drive a Punch rack slot from a destroy PROG (momentary arm if needed).
+    fn apply_kaoss_punch_slot(&mut self, index: usize, amount: f32, outbox: &mut Outbox) {
+        if index >= Layout::PUNCH_PAD_COUNT {
+            return;
+        }
+        let amount = amount.clamp(0.0, 1.0);
+        let bit = 1u8 << (index as u8);
+        if !self.punch_armed[index] {
+            self.punch_armed[index] = true;
+            self.kaoss_destroy_punch_mask |= bit;
+        }
+        self.punch_amount[index] = amount;
         self.sync_punch_bank();
-        self.punch_source = jambox_core::PunchSource::from_u8(self.punch_source)
-            .next()
-            .as_u8();
+        self.push_kaoss_voice_punch_fx(index as u8, amount, outbox);
+    }
+
+    fn apply_kaoss_punch_destroy(&mut self, name: &str, value: f32, outbox: &mut Outbox) {
+        let Some(index) = Self::punch_destroy_slot(name) else {
+            return;
+        };
+        let amount = kaoss_ui::apply_zero_deadzone(value, kaoss_ui::ZERO_REST_DEADZONE);
+        self.apply_kaoss_punch_slot(index, amount, outbox);
+        let division = if self.punch_grid_mode == jambox_core::PunchGridMode::Beat
+            && jambox_core::punch_slot_has_grid(index)
+            && amount > 0.04
+        {
+            format!(" {}", jambox_core::punch_grid_label(amount))
+        } else {
+            String::new()
+        };
+        self.status_line = format!(
+            "{}{} {:.0}%",
+            jambox_core::PUNCH_LABELS[index],
+            division,
+            amount * 100.0
+        );
+    }
+
+    /// Isolator: pad X center = open; left = LPF, right = HPF (Punch filters).
+    fn apply_kaoss_isolator(&mut self, x: f32, outbox: &mut Outbox) {
+        let x = kaoss_ui::apply_center_deadzone(x, kaoss_ui::SWEEP_CENTER_DEADZONE);
+        let (lpf, hpf) = if x < 0.5 {
+            (((0.5 - x) * 2.0).clamp(0.0, 1.0), 0.0)
+        } else {
+            (0.0, ((x - 0.5) * 2.0).clamp(0.0, 1.0))
+        };
+        self.apply_kaoss_punch_slot(jambox_core::PUNCH_LPF as usize, lpf, outbox);
+        self.apply_kaoss_punch_slot(jambox_core::PUNCH_HPF as usize, hpf, outbox);
+        self.status_line = if lpf > 0.04 {
+            format!("ISOL LPF {:.0}%", lpf * 100.0)
+        } else if hpf > 0.04 {
+            format!("ISOL HPF {:.0}%", hpf * 100.0)
+        } else {
+            "ISOL open".into()
+        };
+    }
+
+    fn restore_kaoss_destroy_punch(&mut self, snap: KaossFxSpring, outbox: &mut Outbox) {
+        for i in 0..Layout::PUNCH_PAD_COUNT {
+            let amount_changed = (self.punch_amount[i] - snap.punch_amount[i]).abs() > 0.001;
+            let armed_changed = self.punch_armed[i] != snap.punch_armed[i];
+            if !amount_changed && !armed_changed {
+                continue;
+            }
+            self.punch_amount[i] = snap.punch_amount[i];
+            self.punch_armed[i] = snap.punch_armed[i];
+            let send = if snap.punch_armed[i] {
+                snap.punch_amount[i]
+            } else {
+                0.0
+            };
+            self.push_kaoss_voice_punch_fx(i as u8, send, outbox);
+        }
+        self.sync_punch_bank();
+        self.kaoss_destroy_punch_mask = 0;
+    }
+
+    /// Instant PROG fav: empty→assign, same→clear, other→recall.
+    fn tap_kaoss_fav(&mut self, slot: usize, outbox: &mut Outbox) {
+        let slot = slot % kaoss_ui::KAOSS_FAV_SLOTS;
+        let cur = self.kaoss_program as u16;
+        match self.kaoss_prog_favs[slot] {
+            kaoss_ui::KAOSS_FAV_EMPTY => {
+                self.kaoss_prog_favs[slot] = cur;
+                self.status_line = format!(
+                    "F{} ← {}",
+                    slot + 1,
+                    kaoss_ui::program(self.kaoss_program).label
+                );
+                self.session_dirty = true;
+                self.mark_dirty();
+            }
+            fav if fav == cur => {
+                self.kaoss_prog_favs[slot] = kaoss_ui::KAOSS_FAV_EMPTY;
+                self.status_line = format!("F{} cleared", slot + 1);
+                self.session_dirty = true;
+                self.mark_dirty();
+            }
+            fav => {
+                self.set_kaoss_program(fav as usize % KAOSS_PROGRAMS.len(), outbox);
+                self.status_line = format!(
+                    "F{} → {}",
+                    slot + 1,
+                    kaoss_ui::program(self.kaoss_program).label
+                );
+            }
+        }
+    }
+
+    fn set_kaoss_program(&mut self, index: usize, outbox: &mut Outbox) {
+        let prev = kaoss_ui::program(self.kaoss_program);
+        let next_idx = index % KAOSS_PROGRAMS.len();
+        let p = kaoss_ui::program(next_idx);
+        self.kaoss_program = next_idx;
+        if prev.y_param == "pitch_bend" && p.y_param != "pitch_bend" {
+            self.reset_kaoss_pitch_bend(outbox);
+        }
+        if prev.y_param == "tone_lfo" && p.y_param != "tone_lfo" {
+            self.reset_kaoss_tone_lfo(outbox);
+        }
+        if prev.uses_sweep() && !p.uses_sweep() {
+            self.reset_kaoss_sweep(outbox);
+        }
+        if prev.midi_gesture() != p.midi_gesture() {
+            self.release_kaoss_midi_gesture(prev, outbox);
+        }
+        if prev.uses_punch_destroy() && !p.uses_punch_destroy() {
+            if let Some(snap) = self.kaoss_fx_spring {
+                if !self.kaoss_fx_hold {
+                    self.restore_kaoss_destroy_punch(snap, outbox);
+                }
+            }
+        }
+        if self.kaoss_hold
+            && (self.kaoss_hold_gesture.is_some() || self.kaoss_gate_on || self.kaoss_touching)
+        {
+            let (x, y) = self.kaoss_latched_xy;
+            self.apply_kaoss_xy(p, x, y, outbox);
+        }
+        self.mark_dirty();
+    }
+
+    fn set_punch_source(&mut self, source: u8) {
+        self.sync_punch_bank();
+        self.punch_source = jambox_core::PunchSource::from_u8(source).as_u8();
         let s = self.punch_source as usize;
         self.punch_amount = self.punch_bank[s];
         self.punch_armed = self.punch_armed_bank[s];
@@ -6918,6 +9585,160 @@ impl NativeModel {
             jambox_core::PunchSource::from_u8(self.punch_source).label()
         );
         self.mark_dirty();
+    }
+
+    fn cycle_punch_source(&mut self) {
+        self.set_punch_source(
+            jambox_core::PunchSource::from_u8(self.punch_source)
+                .next()
+                .as_u8(),
+        );
+    }
+
+    fn cycle_punch_rpt_mode(&mut self, outbox: &mut Outbox) {
+        self.punch_rpt_mode = self.punch_rpt_mode.next();
+        outbox.punch_rpt_mode(self.punch_rpt_mode.as_u8());
+        self.status_line = match self.punch_rpt_mode {
+            jambox_core::PunchRptMode::Refresh => {
+                "RPT↻ — each hit loops what you just heard".into()
+            }
+            jambox_core::PunchRptMode::Hold => "RPTH — keeps that loop until CLEAR".into(),
+        };
+        self.mark_dirty();
+    }
+
+    fn cycle_punch_grid(&mut self, outbox: &mut Outbox) {
+        self.punch_grid_mode = self.punch_grid_mode.next();
+        outbox.punch_grid(self.punch_grid_mode.as_u8());
+        self.status_line = match self.punch_grid_mode {
+            jambox_core::PunchGridMode::Beat => "BEAT — 1/4 1/8 1/16 1/32".into(),
+            jambox_core::PunchGridMode::Smooth => {
+                "SMOOTH — full capture at the bottom, shorter toward the top".into()
+            }
+        };
+        self.mark_dirty();
+    }
+
+    fn cycle_fx_target(&mut self) {
+        self.fx_target = match self.fx_target {
+            FxEditTarget::Bus => FxEditTarget::Voice,
+            FxEditTarget::Voice => FxEditTarget::DrumGroup,
+            FxEditTarget::DrumGroup => FxEditTarget::Bus,
+        };
+        self.status_line = match self.fx_target {
+            FxEditTarget::Bus => "FX target: BUS".into(),
+            FxEditTarget::Voice => format!(
+                "FX target: VOICE — {}",
+                self.fx_voice_scope.label()
+            ),
+            FxEditTarget::DrumGroup => "FX target: DRUM GROUP".into(),
+        };
+        self.mark_dirty();
+    }
+
+    fn cycle_fx_voice_scope(&mut self) {
+        self.fx_target = FxEditTarget::Voice;
+        let i = session::VoiceFxScope::ALL
+            .iter()
+            .position(|s| *s == self.fx_voice_scope)
+            .unwrap_or(0);
+        self.fx_voice_scope =
+            session::VoiceFxScope::ALL[(i + 1) % session::VoiceFxScope::ALL.len()];
+        self.status_line = format!("VOICE FX → {}", self.fx_voice_scope.label());
+        self.mark_dirty();
+    }
+
+    pub fn voice_fx_sliders(&self) -> &[f32; 6] {
+        match self.fx_voice_scope {
+            session::VoiceFxScope::Seq => &self.fx_seq,
+            session::VoiceFxScope::Live | session::VoiceFxScope::Both => &self.fx_voice,
+        }
+    }
+
+    fn apply_voice_insert_fx(&mut self, index: usize, name: &str, value: f32, outbox: &mut Outbox) {
+        if self.fx_voice_scope.includes_live() {
+            self.fx_voice[index] = value;
+        }
+        if self.fx_voice_scope.includes_seq() {
+            self.fx_seq[index] = value;
+        }
+        self.push_scoped_voice_fx(name, value, outbox);
+    }
+
+    fn push_scoped_voice_fx(&mut self, name: &str, value: f32, outbox: &mut Outbox) {
+        if self.fx_voice_scope.includes_live() {
+            let a = self.morph_a;
+            let b = self.morph_b;
+            outbox.fx_voice(a, name, value);
+            if b != a {
+                outbox.fx_voice(b, name, value);
+            }
+        }
+        if self.fx_voice_scope.includes_seq() {
+            outbox.fx_clip(SEQ_CLIP_SLOT, name, value);
+        }
+    }
+
+    /// SLICE / destroy pads: live KEYS bus vs SEQ clip bus per VOICE scope.
+    fn push_scoped_voice_punch_fx(&self, slot: u8, amount: f32, outbox: &mut Outbox) {
+        if self.fx_voice_scope.includes_live() {
+            outbox.punch_fx(jambox_core::PunchSource::Keys.as_u8(), slot, amount);
+        }
+        if self.fx_voice_scope.includes_seq() {
+            outbox.punch_fx(jambox_core::PunchSource::Seq.as_u8(), slot, amount);
+        }
+    }
+
+    fn push_legacy_keys_punch_fx(&self, slot: u8, amount: f32, outbox: &mut Outbox) {
+        outbox.punch_fx(jambox_core::PunchSource::Keys.as_u8(), slot, amount);
+        outbox.punch_fx(jambox_core::PunchSource::Seq.as_u8(), slot, amount);
+    }
+
+    fn push_punch_fx_amount(&self, slot: u8, amount: f32, outbox: &mut Outbox) {
+        if self.punch_source == jambox_core::PunchSource::Keys.as_u8() {
+            if self.fx_target == FxEditTarget::Voice {
+                self.push_scoped_voice_punch_fx(slot, amount, outbox);
+            } else {
+                self.push_legacy_keys_punch_fx(slot, amount, outbox);
+            }
+        } else {
+            outbox.punch_fx(self.punch_source, slot, amount);
+        }
+    }
+
+    fn push_kaoss_voice_punch_fx(&self, slot: u8, amount: f32, outbox: &mut Outbox) {
+        if self.kaoss_fx_target.includes_voice() {
+            self.push_scoped_voice_punch_fx(slot, amount, outbox);
+        } else {
+            outbox.punch_fx(self.punch_source, slot, amount);
+        }
+    }
+
+    fn each_keys_punch_source<F: Fn(&mut Outbox, u8)>(&self, outbox: &mut Outbox, f: F) {
+        if self.punch_source == jambox_core::PunchSource::Keys.as_u8() {
+            if self.fx_target == FxEditTarget::Voice {
+                if self.fx_voice_scope.includes_live() {
+                    f(outbox, jambox_core::PunchSource::Keys.as_u8());
+                }
+                if self.fx_voice_scope.includes_seq() {
+                    f(outbox, jambox_core::PunchSource::Seq.as_u8());
+                }
+            } else {
+                f(outbox, jambox_core::PunchSource::Keys.as_u8());
+                f(outbox, jambox_core::PunchSource::Seq.as_u8());
+            }
+        } else {
+            f(outbox, self.punch_source);
+        }
+    }
+
+    fn sync_seq_clip_fx(&self, outbox: &mut Outbox) {
+        for (i, name) in Self::FX_PARAM_NAMES.iter().enumerate() {
+            outbox.fx_clip(SEQ_CLIP_SLOT, name, self.fx_seq[i]);
+        }
+        if self.fx_flanger_rate > 0.001 {
+            outbox.fx_clip(SEQ_CLIP_SLOT, "flanger_rate", self.fx_flanger_rate);
+        }
     }
 
     fn sync_punch_bank(&mut self) {
@@ -6937,6 +9758,44 @@ impl NativeModel {
         let track = self.layout.mix_bus_slider(index);
         let t = Self::mix_slider_value(track, py);
         self.apply_mix_bus_unit(index, t, outbox);
+    }
+
+    /// ENV page: A/D/S/R faders. Attack/release are the same globals as SYNTH /
+    /// KAOSS; decay + sustain_level are the new ADSR stages. All wavetable
+    /// voices share one envelope for now (future: bass vs melody targets).
+    fn apply_env_slider(&mut self, index: usize, py: i32, outbox: &mut Outbox) {
+        let track = self.layout.env_slider(index);
+        let Some(t) = Self::vertical_slider_t(track, py) else {
+            return;
+        };
+        self.set_env_slider_unit(index, t, outbox);
+    }
+
+    fn set_env_slider_unit(&mut self, index: usize, t: f32, outbox: &mut Outbox) {
+        let t = t.clamp(0.0, 1.0);
+        match index % Layout::ENV_SLIDER_COUNT {
+            0 => {
+                self.synth_params[3] = t;
+                outbox.synth("attack", t);
+                self.status_line = format!("ATTACK {:.2}", t);
+            }
+            1 => {
+                self.env_decay = t;
+                outbox.synth("decay", t);
+                self.status_line = format!("DECAY {:.2}", t);
+            }
+            2 => {
+                self.env_sustain = t;
+                outbox.synth("sustain_level", t);
+                self.status_line = format!("SUSTAIN {:.2}", t);
+            }
+            _ => {
+                self.synth_params[4] = t;
+                outbox.synth("release", t);
+                self.status_line = format!("RELEASE {:.2}", t);
+            }
+        }
+        self.mark_dirty();
     }
 
     fn apply_mix_cc(&mut self, notice: &MidiNotice) -> bool {
@@ -7011,29 +9870,11 @@ impl NativeModel {
         self.mark_dirty();
     }
 
-    /// Apply an insert FX param to both morph endpoints so flange survives the 50% nearer flip.
+    /// Apply an insert FX param to the selected VOICE scope (live / SEQ / both).
     fn push_voice_fx(&mut self, name: &str, value: f32, outbox: &mut Outbox) {
-        let a = self.morph_a;
-        let b = self.morph_b;
-        outbox.fx_voice(a, name, value);
-        if b != a {
-            outbox.fx_voice(b, name, value);
-        }
+        self.push_scoped_voice_fx(name, value, outbox);
     }
 
-    fn cycle_fx_target(&mut self) {
-        self.fx_target = match self.fx_target {
-            FxEditTarget::Bus => FxEditTarget::Voice,
-            FxEditTarget::Voice => FxEditTarget::DrumGroup,
-            FxEditTarget::DrumGroup => FxEditTarget::Bus,
-        };
-        self.status_line = match self.fx_target {
-            FxEditTarget::Bus => "FX target: BUS".into(),
-            FxEditTarget::Voice => "FX target: VOICE 0".into(),
-            FxEditTarget::DrumGroup => "FX target: DRUM GROUP".into(),
-        };
-        self.mark_dirty();
-    }
 
     fn nudge_vibrato_depth(&mut self, delta_semis: f32, outbox: &mut Outbox) {
         self.vibrato_depth = (self.vibrato_depth + delta_semis).clamp(0.0, 2.0);
@@ -7112,12 +9953,22 @@ impl NativeModel {
         };
     }
 
+    /// Fav strip + pad height track program-select UI (not Scale/Key/etc.).
+    fn sync_kaoss_prog_favs_layout(&mut self) {
+        if self.kaoss_full {
+            return;
+        }
+        let show = matches!(self.kaoss_picker, Some(KaossPicker::Program));
+        self.layout.apply_kaoss_prog_favs(show);
+    }
+
     fn toggle_kaoss_picker(&mut self, kind: KaossPicker) {
         self.kaoss_picker = match self.kaoss_picker {
             Some(open) if open == kind => None,
             _ => Some(kind),
         };
         self.kaoss_picker_scroll = 0;
+        self.sync_kaoss_prog_favs_layout();
         if self.kaoss_picker.is_some() {
             self.status_line = match kind {
                 KaossPicker::Program => "pick program".into(),
@@ -7135,36 +9986,13 @@ impl NativeModel {
         };
         match kind {
             KaossPicker::Program => {
-                let prev = kaoss_ui::program(self.kaoss_program);
-                let p = kaoss_ui::program_at(self.kaoss_show_all, index);
-                self.kaoss_program = KAOSS_PROGRAMS
+                let p = kaoss_ui::program_at(self.kaoss_show_all, self.kaoss_prog_filter, index);
+                let idx = KAOSS_PROGRAMS
                     .iter()
                     .position(|q| q.id == p.id)
                     .unwrap_or(0);
-                if prev.y_param == "pitch_bend" && p.y_param != "pitch_bend" {
-                    self.reset_kaoss_pitch_bend(outbox);
-                }
-                if prev.y_param == "tone_lfo" && p.y_param != "tone_lfo" {
-                    self.reset_kaoss_tone_lfo(outbox);
-                }
-                if prev.uses_sweep() && !p.uses_sweep() {
-                    self.reset_kaoss_sweep(outbox);
-                }
-                if prev.midi_gesture() != p.midi_gesture() {
-                    self.release_kaoss_midi_gesture(prev, outbox);
-                }
-                // HOLD drone survives program changes — reassert XY so FILTER/FLANGE
-                // immediately ride the latched lead without requiring a fresh press.
-                if self.kaoss_hold
-                    && (self.kaoss_hold_gesture.is_some()
-                        || self.kaoss_gate_on
-                        || self.kaoss_touching)
-                {
-                    let (x, y) = self.kaoss_latched_xy;
-                    self.apply_kaoss_xy(p, x, y, outbox);
-                }
+                self.set_kaoss_program(idx, outbox);
                 self.status_line = format!("program {}", p.label);
-                self.mark_dirty();
             }
             KaossPicker::Scale => {
                 let s = kaoss_ui::scale_at(self.kaoss_show_all, index);
@@ -7203,6 +10031,7 @@ impl NativeModel {
                 self.mark_dirty();
             }
         }
+        self.sync_kaoss_prog_favs_layout();
     }
 
     fn push_kaoss_scale(&mut self, outbox: &mut Outbox) {
@@ -7214,7 +10043,7 @@ impl NativeModel {
         );
     }
 
-    fn nudge_kaoss_bpm(&mut self, delta: f32, outbox: &mut Outbox) {
+    pub(crate) fn nudge_kaoss_bpm(&mut self, delta: f32, outbox: &mut Outbox) {
         // Whole-BPM steps so ±1 can land on 120 after coarse song tempos, etc.
         self.commit_kaoss_bpm(self.bpm.round() + delta, outbox);
     }
@@ -7352,7 +10181,11 @@ impl NativeModel {
         }
         if others == 0 {
             self.kaoss_usb_pad_down(x, y, outbox);
+            // Fresh contact wins over any soft-release still decaying.
+            self.kaoss_fx_release = None;
             self.kaoss_fx_spring = Some(self.capture_kaoss_fx_spring());
+            // SPIKE 1 — FX-class: engage wet mixes XY does not own (DUB/RESO…).
+            self.engage_kaoss_wet_fx(prog, outbox);
         } else {
             self.kaoss_usb_xy(x, y, outbox);
         }
@@ -7963,10 +10796,8 @@ impl NativeModel {
                 outbox.synth("vibrato_always", self.vibrato_always);
                 self.mark_dirty();
             } else if prog.y_param == "tone_lfo" {
-                // X plays the scale; Y is how fast the tone filter wobbles.
-                outbox.synth("tone_lfo_rate", y.clamp(0.0, 1.0));
-                outbox.synth("tone_lfo_amount", 1.0);
-                self.kaoss_tone_lfo_amount = 1.0;
+                // X plays the scale; Y is BPM-synced auto-wah rate (1/4..1/32).
+                self.apply_kaoss_tone_lfo(y, prog.label, outbox);
                 self.mark_dirty();
             } else if prog.y_param == "pitch_bend" {
                 self.apply_kaoss_pitch_bend(y, outbox);
@@ -7981,6 +10812,10 @@ impl NativeModel {
             if let Some(xp) = prog.x_param {
                 if xp == "sweep" {
                     self.apply_kaoss_sweep(x, outbox);
+                } else if xp == "isolator" {
+                    self.apply_kaoss_isolator(x, outbox);
+                } else if Self::is_punch_destroy_param(xp) {
+                    self.apply_kaoss_punch_destroy(xp, x, outbox);
                 } else {
                     self.apply_named_param(xp, x, outbox);
                 }
@@ -7998,11 +10833,13 @@ impl NativeModel {
                 outbox.synth("vibrato_depth", y.clamp(0.0, 1.0));
                 outbox.synth("vibrato_always", self.vibrato_always);
             } else if prog.y_param == "tone_lfo" {
-                outbox.synth("tone_lfo_rate", y.clamp(0.0, 1.0));
-                outbox.synth("tone_lfo_amount", 1.0);
-                self.kaoss_tone_lfo_amount = 1.0;
+                self.apply_kaoss_tone_lfo(y, prog.label, outbox);
             } else if prog.y_param == "pitch_bend" {
                 self.apply_kaoss_pitch_bend(y, outbox);
+            } else if prog.y_param == "isolator" {
+                self.apply_kaoss_isolator(y, outbox);
+            } else if Self::is_punch_destroy_param(prog.y_param) {
+                self.apply_kaoss_punch_destroy(prog.y_param, y, outbox);
             } else {
                 self.apply_named_param(prog.y_param, y, outbox);
             }
@@ -8106,8 +10943,33 @@ impl NativeModel {
         self.apply_kaoss_midi_gesture(prog, 0.0, 0.0, true, outbox);
     }
 
+    /// WAH / WAH FX: snap tone-LFO rate to the transport BPM grid.
+    fn apply_kaoss_tone_lfo(&mut self, y: f32, label: &str, outbox: &mut Outbox) {
+        let y = y.clamp(0.0, 1.0);
+        let rate = tempo_fx_tone_lfo_unit(y, self.bpm);
+        outbox.synth("tone_lfo_rate", rate);
+        outbox.synth("tone_lfo_amount", 1.0);
+        self.kaoss_tone_lfo_amount = 1.0;
+        self.status_line = format!(
+            "{} {} @ {:.0}",
+            label,
+            tempo_fx_grid_label(y),
+            self.bpm
+        );
+    }
+
     fn apply_named_param(&mut self, name: &str, value: f32, outbox: &mut Outbox) {
-        let v = value.clamp(0.0, 1.0);
+        let mut v = value.clamp(0.0, 1.0);
+        // Kaoss delay time / flanger rate snap to beat divisions from transport BPM.
+        if name == "delay_time" {
+            let label = tempo_fx_grid_label(v);
+            v = tempo_fx_delay_unit(v, self.bpm);
+            self.status_line = format!("DELAY {} @ {:.0}", label, self.bpm);
+        } else if name == "flanger_rate" {
+            let label = tempo_fx_grid_label(v);
+            v = tempo_fx_flanger_rate_unit(v, self.bpm);
+            self.status_line = format!("FL RATE {} @ {:.0}", label, self.bpm);
+        }
         if Self::is_pad_fx_param(name) {
             self.push_kaoss_fx(name, v, outbox);
             return;
@@ -8138,12 +11000,18 @@ impl NativeModel {
         }
         if self.kaoss_fx_target.includes_voice() {
             if let Some(i) = Self::voice_fx_slider_index(name) {
-                self.fx_voice[i] = value;
+                if self.fx_voice_scope.includes_live() {
+                    self.fx_voice[i] = value;
+                }
+                if self.fx_voice_scope.includes_seq() {
+                    self.fx_seq[i] = value;
+                }
             }
             if name == "flanger_rate" {
                 self.fx_flanger_rate = value;
+                self.fx_detail[FxEditTarget::Voice.index()].flanger_rate = value;
             }
-            self.push_voice_fx(name, value, outbox);
+            self.push_scoped_voice_fx(name, value, outbox);
         }
         if self.kaoss_fx_target.includes_drums() {
             if let Some(i) = Self::voice_fx_slider_index(name) {
@@ -8298,13 +11166,44 @@ impl NativeModel {
             tone_lfo_amount: self.kaoss_tone_lfo_amount,
             bend: self.kaoss_expr_bend,
             sweep: self.sweep,
+            punch_amount: self.punch_amount,
+            punch_armed: self.punch_armed,
+        }
+    }
+
+    /// SPIKE 1 — finger-down wet engage for FX-class programs.
+    ///
+    /// Bumps insert mixes listed by `KaossProgram::wet_engage_mixes` up to at
+    /// least `KAOSS_WET_ENGAGE` so DUB (time) / RESO (feedback) etc. are
+    /// audible without requiring the FX panel to already be wet. HOLD FX does
+    /// not change engage — latch only affects lift.
+    fn engage_kaoss_wet_fx(&mut self, prog: kaoss_ui::KaossProgram, outbox: &mut Outbox) {
+        for name in prog.wet_engage_mixes() {
+            let Some(i) = Self::voice_fx_slider_index(name) else {
+                continue;
+            };
+            let current = if self.kaoss_fx_target.includes_voice() {
+                self.fx_voice[i]
+            } else if self.kaoss_fx_target.includes_drums() {
+                self.fx_drum[i]
+            } else {
+                0.0
+            };
+            let engaged = current.max(kaoss_ui::KAOSS_WET_ENGAGE);
+            if (engaged - current).abs() > 0.001 {
+                self.push_kaoss_fx(name, engaged, outbox);
+            }
         }
     }
 
     /// Last finger up with HOLD FX off: put pad FX back where it was before the touch.
+    ///
+    /// SPIKE 1 — wet mixes soft-release (ramp) so delay/reverb tanks keep
+    /// speaking briefly; everything else snaps. HOLD FX skips this path.
     fn spring_kaoss_fx(&mut self, prog: kaoss_ui::KaossProgram, outbox: &mut Outbox) {
-        if let Some(snap) = self.kaoss_fx_spring {
-            self.restore_kaoss_fx_spring(snap, outbox);
+        if let Some(snap) = self.kaoss_fx_spring.take() {
+            self.restore_kaoss_fx_spring_hard(snap, outbox);
+            self.begin_kaoss_fx_release(snap, outbox);
         } else {
             if prog.y_param == "pitch_bend" {
                 self.reset_kaoss_pitch_bend(outbox);
@@ -8319,7 +11218,84 @@ impl NativeModel {
         self.release_kaoss_midi_gesture(prog, outbox);
     }
 
-    fn restore_kaoss_fx_spring(&mut self, snap: KaossFxSpring, outbox: &mut Outbox) {
+    /// SPIKE 1 — start (or replace) a soft FX Release ramp for insert wet mixes.
+    fn begin_kaoss_fx_release(&mut self, snap: KaossFxSpring, outbox: &mut Outbox) {
+        let voice_from = self.fx_voice;
+        let drum_from = self.fx_drum;
+        let voice_to = snap.fx_voice;
+        let drum_to = snap.fx_drum;
+        let needs_ramp = (0..6).any(|i| {
+            (voice_from[i] - voice_to[i]).abs() > 0.001
+                || (drum_from[i] - drum_to[i]).abs() > 0.001
+        });
+        if !needs_ramp {
+            self.kaoss_fx_release = None;
+            // Already at spring mixes — still push so the engine matches UI.
+            self.apply_fx_mix_sextet(voice_to, drum_to, outbox);
+            return;
+        }
+        self.kaoss_fx_release = Some(KaossFxReleaseTail {
+            voice_from,
+            voice_to,
+            drum_from,
+            drum_to,
+            elapsed: 0.0,
+        });
+        // First sample of the ramp is the live (from) value — no jump yet.
+    }
+
+    /// SPIKE 1 — ease wet mixes toward the spring target each frame.
+    fn tick_kaoss_fx_release(&mut self, dt: f32, outbox: &mut Outbox) {
+        let Some(mut tail) = self.kaoss_fx_release else {
+            return;
+        };
+        let dur = kaoss_ui::KAOSS_FX_RELEASE_SEC.max(0.001);
+        tail.elapsed = (tail.elapsed + dt.max(0.0)).min(dur);
+        let t = (tail.elapsed / dur).clamp(0.0, 1.0);
+        // Smoothstep — softer than a linear cut at the start of the release.
+        let u = t * t * (3.0 - 2.0 * t);
+        let mut voice = [0.0f32; 6];
+        let mut drum = [0.0f32; 6];
+        for i in 0..6 {
+            voice[i] = tail.voice_from[i] + (tail.voice_to[i] - tail.voice_from[i]) * u;
+            drum[i] = tail.drum_from[i] + (tail.drum_to[i] - tail.drum_from[i]) * u;
+        }
+        self.apply_fx_mix_sextet(voice, drum, outbox);
+        if t >= 1.0 - f32::EPSILON {
+            self.kaoss_fx_release = None;
+            // Final snap to exact spring targets (kill float drift).
+            self.apply_fx_mix_sextet(tail.voice_to, tail.drum_to, outbox);
+        } else {
+            self.kaoss_fx_release = Some(tail);
+        }
+        self.mark_dirty();
+    }
+
+    fn apply_fx_mix_sextet(&mut self, voice: [f32; 6], drum: [f32; 6], outbox: &mut Outbox) {
+        for i in 0..6 {
+            let live_changed =
+                self.fx_voice_scope.includes_live() && (self.fx_voice[i] - voice[i]).abs() > 0.0005;
+            let seq_changed =
+                self.fx_voice_scope.includes_seq() && (self.fx_seq[i] - voice[i]).abs() > 0.0005;
+            if live_changed {
+                self.fx_voice[i] = voice[i];
+            }
+            if seq_changed {
+                self.fx_seq[i] = voice[i];
+            }
+            if live_changed || seq_changed {
+                self.push_scoped_voice_fx(Self::FX_PARAM_NAMES[i], voice[i], outbox);
+            }
+            if (self.fx_drum[i] - drum[i]).abs() > 0.0005 {
+                self.fx_drum[i] = drum[i];
+                outbox.fx_drum_group(Self::FX_PARAM_NAMES[i], drum[i]);
+            }
+        }
+    }
+
+    /// Restore non-mix spring fields immediately. Wet mixes are owned by the
+    /// soft-release ramp (`begin_kaoss_fx_release`) so they are skipped here.
+    fn restore_kaoss_fx_spring_hard(&mut self, snap: KaossFxSpring, outbox: &mut Outbox) {
         const SYNTH: [&str; 5] = ["morph", "tone", "level", "attack", "release"];
         for i in 0..5 {
             if (self.synth_params[i] - snap.synth_params[i]).abs() <= 0.001 {
@@ -8346,19 +11322,10 @@ impl NativeModel {
                 ((snap.vibrato_rate - 1.0) / 8.0).clamp(0.0, 1.0),
             );
         }
-        const FX: [&str; 4] = ["drive", "delay_mix", "reverb_mix", "flanger_mix"];
-        for i in 0..4 {
-            if (self.fx_voice[i] - snap.fx_voice[i]).abs() > 0.001 {
-                self.fx_voice[i] = snap.fx_voice[i];
-                self.push_voice_fx(FX[i], snap.fx_voice[i], outbox);
-            }
-            if (self.fx_drum[i] - snap.fx_drum[i]).abs() > 0.001 {
-                self.fx_drum[i] = snap.fx_drum[i];
-                outbox.fx_drum_group(FX[i], snap.fx_drum[i]);
-            }
-        }
+        // SPIKE 1 — skip drive/delay/reverb/flange mixes here; soft release owns them.
         if (self.fx_flanger_rate - snap.fx_flanger_rate).abs() > 0.001 {
             self.fx_flanger_rate = snap.fx_flanger_rate;
+            self.fx_detail[FxEditTarget::Voice.index()].flanger_rate = snap.fx_flanger_rate;
             self.push_voice_fx("flanger_rate", snap.fx_flanger_rate, outbox);
         }
         for (name, current, saved) in [
@@ -8400,6 +11367,13 @@ impl NativeModel {
                 self.apply_kaoss_sweep(snap.sweep, outbox);
             }
         }
+        // SPIKE 4 — restore Punch amounts/arms touched by destroy PROG gestures.
+        if self.kaoss_destroy_punch_mask != 0
+            || snap.punch_amount != self.punch_amount
+            || snap.punch_armed != self.punch_armed
+        {
+            self.restore_kaoss_destroy_punch(snap, outbox);
+        }
         // Finger-up put the panel back. Later autosaves must keep that panel,
         // not the pad depth this gesture borrowed.
         self.kaoss_vib_borrowed = false;
@@ -8422,6 +11396,8 @@ impl NativeModel {
             "delay_mix" => Some(1),
             "reverb_mix" => Some(2),
             "flanger_mix" => Some(3),
+            "chorus_mix" => Some(4),
+            "phaser_mix" => Some(5),
             _ => None,
         }
     }
@@ -8438,6 +11414,8 @@ impl NativeModel {
                 | "reverb_mix"
                 | "reverb_size"
                 | "flanger_mix"
+                | "chorus_mix"
+                | "phaser_mix"
                 | "flanger_rate"
                 | "flanger_depth"
                 | "flanger_fb"
@@ -8447,8 +11425,14 @@ impl NativeModel {
     fn apply_seq_action(&mut self, action: SeqAction, outbox: &mut Outbox) {
         match action {
             SeqAction::None => {}
+            SeqAction::CueBeep(enabled) => {
+                outbox.seq_cue_beep(enabled);
+            }
             SeqAction::Stop => {
                 outbox.clip_stop(SEQ_CLIP_SLOT, "off");
+                if !self.seq.is_recording() {
+                    self.clear_drum_repeats(outbox);
+                }
             }
             SeqAction::Clear => {
                 outbox.clip_clear(SEQ_CLIP_SLOT);
@@ -8459,22 +11443,40 @@ impl NativeModel {
                 length_ticks,
                 launch,
                 immediate,
+                voice_commit,
             } => {
+                outbox.seq_cue_beep(self.seq.cue_beep);
+                if launch && !self.seq.is_recording() {
+                    self.clear_drum_repeats(outbox);
+                }
                 outbox.tempo(self.seq.bpm);
                 self.bpm = self.seq.bpm;
-                if self.seq.baked_tone.is_none() && self.seq.layer_count() >= 1 {
+                let melody = crate::seq::SeqModel::wire_has_melody_keys(&events);
+                if voice_commit && melody {
+                    if self.seq.state == crate::seq::SeqState::Review {
+                        self.seq.stage_voice_fm(self.melody_fm);
+                    } else if self.seq.baked_tone.is_none() && self.seq.layer_count() >= 1 {
+                        self.seq.baked_tone = Some(self.synth_params[1].clamp(0.0, 1.0));
+                        self.seq.baked_fm = Some(self.melody_fm);
+                    }
+                } else if self.seq.baked_tone.is_none() && self.seq.layer_count() >= 1 {
                     self.seq.baked_tone = Some(self.synth_params[1].clamp(0.0, 1.0));
                 }
-                outbox.clip_load(
+                outbox.clip_load_voice(
                     SEQ_CLIP_SLOT,
                     length_ticks,
                     "loop",
                     events,
                     self.seq.baked_tone.unwrap_or(1.0),
+                    Some(jambox_protocol::WireClipVoice {
+                        fm: melody && self.seq.clip_melody_fm(),
+                        ..Default::default()
+                    }),
                 );
                 outbox.clip_gain(SEQ_CLIP_SLOT, self.seq_level);
                 outbox.clip_gain(SEQ_DRUM_MIX_SLOT, self.seq_drum_level);
                 outbox.clip_gain(SEQ_KAOSS_MIX_SLOT, self.seq_kaoss_level);
+                self.sync_seq_clip_fx(outbox);
                 if launch {
                     let grid = if immediate {
                         "off"
@@ -8486,6 +11488,7 @@ impl NativeModel {
             }
         }
         self.status_line = self.seq.status.clone();
+        self.leave_seq_grid_if_disallowed(outbox);
     }
 
     fn synth_key_base(&self) -> u8 {
@@ -8550,15 +11553,42 @@ impl NativeModel {
         self.mark_dirty();
     }
 
+    fn home_grid(&self) -> crate::scroll::GridScroll {
+        self.layout.home_grid_for(self.home_tile_order.len())
+    }
+
+    fn reorder_home_tile(&mut self, from: usize, to: usize) {
+        let len = self.home_tile_order.len();
+        if from >= len || to >= len || from == to {
+            return;
+        }
+        let mode = self.home_tile_order.remove(from);
+        self.home_tile_order.insert(to, mode);
+        self.status_line = format!(
+            "{} → slot {}",
+            crate::layout::home_tile_meta(mode)
+                .map(|(t, _)| t)
+                .unwrap_or("TILE"),
+            to + 1
+        );
+    }
+
     fn scroll_offset(&self, kind: ScrollKind) -> i32 {
         match kind {
             ScrollKind::SynthMorphPick => self.synth_pick_scroll,
             ScrollKind::KaossPicker => self.kaoss_picker_scroll,
             ScrollKind::KaossSettings => self.kaoss_settings_scroll,
             ScrollKind::Home => self.home_scroll,
-            ScrollKind::SongList => self.song_scroll as i32,
+            ScrollKind::SongList => {
+                if self.mode == UiMode::Library {
+                    self.library.scroll as i32
+                } else {
+                    self.song_scroll as i32
+                }
+            }
             ScrollKind::Log => self.log_scroll as i32,
             ScrollKind::FmPatches => self.fm_patch_scroll,
+            ScrollKind::SettingsPicker => self.settings_picker_scroll,
         }
     }
 
@@ -8570,7 +11600,11 @@ impl NativeModel {
             }
             ScrollKind::KaossPicker => {
                 if let Some(kind) = self.kaoss_picker {
-                    let n = crate::kaoss_ui::picker_count(kind, self.kaoss_show_all);
+                    let n = crate::kaoss_ui::picker_count(
+                        kind,
+                        self.kaoss_show_all,
+                        self.kaoss_prog_filter,
+                    );
                     let grid = self.layout.kaoss_picker_grid(kind, n, self.kaoss_show_all);
                     self.kaoss_picker_scroll = grid.clamp_scroll(value);
                 }
@@ -8580,12 +11614,21 @@ impl NativeModel {
                     value.clamp(0, self.layout.kaoss_settings_max_scroll());
             }
             ScrollKind::Home => {
-                let grid = self.layout.home_grid();
-                self.home_scroll = grid.clamp_scroll(value);
+                let max = self
+                    .layout
+                    .home_max_scroll(self.home_tile_order.len());
+                self.home_scroll = value.clamp(0, max);
             }
             ScrollKind::SongList => {
-                let list = self.layout.song_list_scroll(self.song_files.len());
-                self.song_scroll = list.clamp_scroll(value.max(0) as usize);
+                if self.mode == UiMode::Library {
+                    let list = self
+                        .layout
+                        .library_list_scroll(self.library.entries.len());
+                    self.library.scroll = list.clamp_scroll(value.max(0) as usize);
+                } else {
+                    let list = self.layout.song_list_scroll(self.song_files.len());
+                    self.song_scroll = list.clamp_scroll(value.max(0) as usize);
+                }
             }
             ScrollKind::Log => {
                 let list = self.layout.log_list_scroll(self.log_lines.len());
@@ -8595,6 +11638,13 @@ impl NativeModel {
                 let n = jambox_core::FM_RECIPE_COUNT + self.fm_patches.len();
                 let grid = self.layout.fm_patch_grid(n);
                 self.fm_patch_scroll = grid.clamp_scroll(value);
+            }
+            ScrollKind::SettingsPicker => {
+                if let Some(kind) = self.settings_picker {
+                    let n = self.settings_picker_count(kind);
+                    let grid = self.layout.settings_picker_grid(n);
+                    self.settings_picker_scroll = grid.clamp_scroll(value);
+                }
             }
         }
         self.mark_dirty();
@@ -8612,12 +11662,22 @@ impl NativeModel {
             | ScrollKind::KaossPicker
             | ScrollKind::KaossSettings
             | ScrollKind::Home
-            | ScrollKind::FmPatches => {
+            | ScrollKind::FmPatches
+            | ScrollKind::SettingsPicker => {
                 let delta = start_py - py;
                 self.set_scroll_offset(kind, scroll_at_start + delta);
             }
             ScrollKind::SongList => {
-                let list = self.layout.song_list_scroll(self.song_files.len());
+                let count = if self.mode == UiMode::Library {
+                    self.library.entries.len()
+                } else {
+                    self.song_files.len()
+                };
+                let list = if self.mode == UiMode::Library {
+                    self.layout.library_list_scroll(count)
+                } else {
+                    self.layout.song_list_scroll(count)
+                };
                 let next = scroll::ListScroll::scroll_from_drag(
                     scroll_at_start as usize,
                     start_py,
@@ -8625,7 +11685,12 @@ impl NativeModel {
                     list.row_h,
                     list.max_scroll(),
                 );
-                if next != self.song_scroll {
+                if self.mode == UiMode::Library {
+                    if next != self.library.scroll {
+                        self.library.scroll = next;
+                        self.mark_dirty();
+                    }
+                } else if next != self.song_scroll {
                     self.song_scroll = next;
                     self.mark_dirty();
                 }
@@ -8657,7 +11722,11 @@ impl NativeModel {
             }
             ScrollKind::KaossPicker => {
                 if let Some(picker) = self.kaoss_picker {
-                    let n = crate::kaoss_ui::picker_count(picker, self.kaoss_show_all);
+                    let n = crate::kaoss_ui::picker_count(
+                        picker,
+                        self.kaoss_show_all,
+                        self.kaoss_prog_filter,
+                    );
                     let grid = self
                         .layout
                         .kaoss_picker_grid(picker, n, self.kaoss_show_all);
@@ -8667,25 +11736,59 @@ impl NativeModel {
                 }
             }
             ScrollKind::SongList => {
-                for row in 0..self.layout.song_visible_rows() {
-                    let cell = self.layout.song_row(row);
-                    if cell.contains(px, py) {
-                        let idx = self.song_scroll + row;
-                        if idx < self.song_files.len() {
-                            self.select_song(idx, outbox);
+                if self.mode == UiMode::Library {
+                    for row in 0..self.layout.library_visible_rows() {
+                        let cell = self.layout.library_row(row);
+                        if cell.contains(px, py) {
+                            self.library.select_row(row);
+                            let vis = self.layout.library_visible_rows();
+                            self.library.ensure_selection_visible(vis);
+                            self.status_line = self.library.status_line.clone();
+                            break;
                         }
-                        break;
+                    }
+                } else {
+                    for row in 0..self.layout.song_visible_rows() {
+                        let cell = self.layout.song_row(row);
+                        if cell.contains(px, py) {
+                            let idx = self.song_scroll + row;
+                            if idx < self.song_files.len() {
+                                self.select_song(idx, outbox);
+                            }
+                            break;
+                        }
                     }
                 }
             }
             ScrollKind::Log => {}
-            ScrollKind::KaossSettings => {}
+            ScrollKind::KaossSettings => {
+                let hit = self.layout.kaoss_settings_control_at(
+                    px,
+                    py,
+                    self.kaoss_settings_scroll,
+                );
+                self.apply_kaoss_settings_control(hit, outbox);
+            }
             ScrollKind::Home => {
-                let grid = self.layout.home_grid();
+                let edit = self.layout.home_edit_btn(self.home_scroll);
+                if edit.intersects(self.layout.content) && edit.contains(px, py) {
+                    self.home_edit = !self.home_edit;
+                    self.status_line = if self.home_edit {
+                        "drag tiles — top = first".into()
+                    } else {
+                        "home layout saved".into()
+                    };
+                    if !self.home_edit {
+                        self.mark_dirty();
+                    }
+                    return;
+                }
+                let grid = self.home_grid();
                 if let Some(index) = grid.index_at(px, py, self.home_scroll) {
-                    let mode = crate::layout::HOME_TILES[index].0;
-                    self.push_nav_history(mode);
-                    self.switch_mode(mode, outbox);
+                    if let Some(mode) = self.home_tile_order.get(index).copied() {
+                        self.push_nav_history(mode);
+                        self.switch_mode(mode, outbox);
+                    }
                 }
             }
             ScrollKind::FmPatches => {
@@ -8693,6 +11796,15 @@ impl NativeModel {
                 let grid = self.layout.fm_patch_grid(n);
                 if let Some(index) = grid.index_at(px, py, self.fm_patch_scroll) {
                     self.load_fm_patch_index(index, outbox);
+                }
+            }
+            ScrollKind::SettingsPicker => {
+                if let Some(kind) = self.settings_picker {
+                    let n = self.settings_picker_count(kind);
+                    let grid = self.layout.settings_picker_grid(n);
+                    if let Some(index) = grid.index_at(px, py, self.settings_picker_scroll) {
+                        self.apply_settings_picker(index, outbox);
+                    }
                 }
             }
         }
@@ -8736,6 +11848,7 @@ impl NativeModel {
         self.kaoss_full = false;
         self.kaoss_full_exit_since = None;
         self.layout.apply_kaoss_full(false);
+        self.sync_kaoss_prog_favs_layout();
         self.status_line = "split pad".into();
         self.mark_dirty();
     }
@@ -8864,6 +11977,8 @@ impl NativeModel {
             return;
         };
         self.synth_params = [p.morph, p.tone, p.level, p.attack, p.release];
+        self.env_decay = p.env_decay.clamp(0.0, 1.0);
+        self.env_sustain = p.env_sustain.clamp(0.0, 1.0);
         self.morph_a = p.morph_a;
         self.morph_b = p.morph_b;
         outbox.morph_pair(p.morph_a, p.morph_b);
@@ -8871,6 +11986,8 @@ impl NativeModel {
         outbox.synth("tone", p.tone);
         outbox.synth("level", p.level);
         outbox.synth("attack", p.attack);
+        outbox.synth("decay", self.env_decay);
+        outbox.synth("sustain_level", self.env_sustain);
         outbox.synth("release", p.release);
         self.sync_wave_bank();
         self.apply_preset_drum_repeat(&p, outbox);
@@ -8940,6 +12057,8 @@ impl NativeModel {
             tone: self.synth_params[1],
             level: self.synth_params[2],
             attack: self.synth_params[3],
+            env_decay: self.env_decay,
+            env_sustain: self.env_sustain,
             release: self.synth_params[4],
             morph_a: self.morph_a,
             morph_b: self.morph_b,
@@ -8970,6 +12089,8 @@ impl NativeModel {
 
     fn factory_reset_synth(&mut self, outbox: &mut Outbox) {
         self.synth_params = [0.5, 0.5, 0.8, 0.05, 0.3];
+        self.env_decay = 0.35;
+        self.env_sustain = 1.0;
         self.release_drift = 0.5;
         self.drum_level = 1.0;
         self.input_level = 0.0;
@@ -8989,6 +12110,8 @@ impl NativeModel {
         outbox.synth("sweep", self.sweep);
         outbox.synth("width", self.synth_width);
         outbox.synth("attack", self.synth_params[3]);
+        outbox.synth("decay", self.env_decay);
+        outbox.synth("sustain_level", self.env_sustain);
         outbox.synth("release", self.synth_params[4]);
         outbox.synth("release_drift", self.release_drift);
         self.push_vibrato_params(outbox);
@@ -9024,6 +12147,62 @@ impl NativeModel {
         } else {
             format!("{} VOICE FOLLOW", phrases::pad_label(index))
         };
+    }
+
+    fn open_pad_name(&mut self) {
+        if !self.pads_edit {
+            self.status_line = "switch to EDIT first".into();
+            return;
+        }
+        let index = self.pads_selected.min(15);
+        if self.phrases[index].empty {
+            self.status_line = format!("{} empty — nothing to name", phrases::pad_label(index));
+            return;
+        }
+        self.pad_name_open = true;
+        self.pad_name_buf = self.phrases[index].name.clone();
+        self.status_line = format!("name {}", phrases::pad_label(index));
+        self.mark_dirty();
+    }
+
+    fn type_pad_name(&mut self, index: u8) {
+        let label = crate::layout::fm_name_key_label(index as usize);
+        match label {
+            "DEL" => {
+                self.pad_name_buf.pop();
+            }
+            "SP" => {
+                if !self.pad_name_buf.is_empty()
+                    && !self.pad_name_buf.ends_with(' ')
+                    && self.pad_name_buf.len() < 12
+                {
+                    self.pad_name_buf.push(' ');
+                }
+            }
+            "" => {}
+            other => {
+                if self.pad_name_buf.len() < 12 {
+                    self.pad_name_buf.push_str(other);
+                }
+            }
+        }
+        self.mark_dirty();
+    }
+
+    fn commit_pad_name(&mut self) {
+        let index = self.pads_selected.min(15);
+        if self.phrases[index].empty {
+            self.pad_name_open = false;
+            self.status_line = format!("{} empty", phrases::pad_label(index));
+            self.mark_dirty();
+            return;
+        }
+        self.phrases[index].name = phrases::clean_pad_name(&self.pad_name_buf);
+        let dir = phrases::phrases_dir_from_env();
+        let _ = phrases::save_pad(&dir, index, &self.phrases[index], self.bpm);
+        self.pad_name_open = false;
+        self.status_line = phrases::pad_title(index, &self.phrases[index]);
+        self.mark_dirty();
     }
 
     fn toggle_pads_local_synth(&mut self) {
@@ -9403,8 +12582,11 @@ impl NativeModel {
     }
 
     fn wipe_kaoss_fx(&mut self, outbox: &mut Outbox) {
-        self.fx_voice = [0.0, 0.0, 0.0, 0.0];
-        self.fx_drum = [0.0, 0.0, 0.0, 0.0];
+        // SPIKE 1 — abort any soft FX Release; wipe is an immediate dry cut.
+        self.kaoss_fx_release = None;
+        self.kaoss_fx_spring = None;
+        self.fx_voice = [0.0; 6];
+        self.fx_drum = [0.0; 6];
         for name in [
             "drive",
             "delay_mix",
@@ -9413,6 +12595,8 @@ impl NativeModel {
             "reverb_mix",
             "reverb_size",
             "flanger_mix",
+            "chorus_mix",
+            "phaser_mix",
             "flanger_rate",
         ] {
             self.push_voice_fx(name, 0.0, outbox);
@@ -9420,7 +12604,7 @@ impl NativeModel {
         }
         // Also dry the master bus so leftover pad wet from the old mix-bus
         // routing (echo/reverb used to smear drums) is gone in one tap.
-        self.fx_bus = [0.0, 0.0, 0.0, 0.0];
+        self.fx_bus = [0.0; 6];
         for name in Self::FX_PARAM_NAMES {
             outbox.fx_bus(name, 0.0);
         }
@@ -9467,31 +12651,8 @@ impl NativeModel {
         self.emit_gesture_pressure(0, outbox);
     }
 
-    fn cycle_pads_channel(&mut self) {
-        if !self.pads_edit {
-            self.status_line = "switch to EDIT first".into();
-            return;
-        }
-        let index = self.pads_selected.min(15);
-        let cur = self.phrases[index].out_channel;
-        let next = if cur < 0 {
-            0
-        } else if cur >= 15 {
-            -1
-        } else {
-            cur + 1
-        };
-        self.phrases[index].out_channel = next;
-        let dir = phrases::phrases_dir_from_env();
-        let _ = phrases::save_pad(&dir, index, &self.phrases[index], self.bpm);
-        self.status_line = if next < 0 {
-            format!("{} OUT:rec", phrases::pad_label(index))
-        } else {
-            format!("{} OUT:CH{}", phrases::pad_label(index), next + 1)
-        };
-    }
 
-    fn save_seq_as_song(&mut self) {
+    pub(crate) fn save_seq_as_song(&mut self) {
         let Some((events, length_ticks, _)) = self.seq.snapshot() else {
             self.status_line = "SEQ empty — record first".into();
             return;
@@ -9516,7 +12677,7 @@ impl NativeModel {
         }
     }
 
-    fn delete_selected_song(&mut self) {
+    pub(crate) fn delete_selected_song(&mut self) {
         if self.song_selected >= self.song_files.len() {
             self.status_line = "no song selected".into();
             return;
@@ -9530,7 +12691,7 @@ impl NativeModel {
         }
     }
 
-    fn select_song(&mut self, idx: usize, outbox: &mut Outbox) {
+    pub(crate) fn select_song(&mut self, idx: usize, outbox: &mut Outbox) {
         if idx >= self.song_files.len() {
             return;
         }
@@ -9557,7 +12718,7 @@ impl NativeModel {
         outbox.tempo(self.bpm);
     }
 
-    fn play_selected_song(&mut self, outbox: &mut Outbox) {
+    pub(crate) fn play_selected_song(&mut self, outbox: &mut Outbox) {
         let Some(path) = self.song_files.get(self.song_selected).cloned() else {
             self.status_line = "no songs in songs/".into();
             return;
@@ -9613,7 +12774,7 @@ impl NativeModel {
         true
     }
 
-    fn toggle_song_viz(&mut self) {
+    pub(crate) fn toggle_song_viz(&mut self) {
         if self.song_viz_open {
             self.close_song_viz();
             return;
@@ -9646,7 +12807,7 @@ impl NativeModel {
         self.song_origin = Some(Instant::now() + self.song_launch_delay());
     }
 
-    fn stop_song_clock(&mut self) {
+    pub(crate) fn stop_song_clock(&mut self) {
         self.song_playing = false;
         self.song_origin = None;
         self.song_elapsed_ticks = 0.0;
@@ -10606,10 +13767,10 @@ mod tests {
         )));
         assert!(batch
             .iter()
-            .any(|r| matches!(r, Request::NoteOn { note: 37, .. })));
+            .any(|r| matches!(r, Request::NoteOn { note: 45, .. })));
         assert!(!batch
             .iter()
-            .any(|r| matches!(r, Request::Repeat { note: 37, .. })));
+            .any(|r| matches!(r, Request::Repeat { note: 45, .. })));
     }
 
     #[test]
@@ -10920,6 +14081,8 @@ mod tests {
     fn curated_program_pick_stores_absolute_index() {
         let mut model = NativeModel::new();
         model.kaoss_show_all = false;
+        // ALL so picker indices match the curated table order used below.
+        model.kaoss_prog_filter = KaossProgramFilter::All;
         model.kaoss_picker = Some(KaossPicker::Program);
         let curated: Vec<_> = KAOSS_PROGRAMS
             .iter()
@@ -10932,6 +14095,28 @@ mod tests {
         model.apply_kaoss_picker(1, &mut out);
         assert_eq!(model.kaoss_program, abs_idx);
         assert_eq!(KAOSS_PROGRAMS[model.kaoss_program].id, prog.id);
+    }
+
+    #[test]
+    fn kaoss_prog_filter_defaults_note_and_persists() {
+        let mut model = NativeModel::new();
+        assert_eq!(model.kaoss_prog_filter, KaossProgramFilter::Note);
+        model.kaoss_prog_filter = KaossProgramFilter::Midi;
+        let snap = model.capture_session();
+        assert_eq!(snap.kaoss_prog_filter, "midi");
+        let mut loaded = NativeModel::new();
+        loaded.apply_session(&snap, &mut Outbox::new());
+        assert_eq!(loaded.kaoss_prog_filter, KaossProgramFilter::Midi);
+        // Filter pick keeps absolute program index when choosing from MIDI list.
+        model.kaoss_show_all = true;
+        model.kaoss_picker = Some(KaossPicker::Program);
+        let mut out = Outbox::new();
+        model.apply_kaoss_picker(0, &mut out);
+        assert_eq!(kaoss_ui::program(model.kaoss_program).id, "expr");
+        assert_eq!(
+            kaoss_ui::program(model.kaoss_program).category(),
+            kaoss_ui::KaossProgramCategory::Midi
+        );
     }
 
     #[test]
@@ -10958,6 +14143,23 @@ mod tests {
     }
 
     #[test]
+    fn seq_record_source_segments_select_voice_filter() {
+        let mut model = NativeModel::new();
+        model.set_mode(UiMode::Seq);
+        let mut out = Outbox::new();
+        assert_eq!(model.seq.record_source, crate::seq::SeqRecordSource::Both);
+        let voice = model.layout.seq_rec_source_seg(1);
+        assert_eq!(
+            model.layout.hit(UiMode::Seq, voice.x + 4, voice.y + 4),
+            Hit::SeqRecSource(1)
+        );
+        model.finger_down(1, voice.x + 4, voice.y + 4, &mut out);
+        model.finger_up(1, &mut out);
+        assert_eq!(model.seq.record_source, crate::seq::SeqRecordSource::Voice);
+        assert!(model.status_line.contains("voice"));
+    }
+
+    #[test]
     fn clip_quantize_button_cycles_launch_grid() {
         let mut model = NativeModel::new();
         model.set_mode(UiMode::Pads);
@@ -10972,6 +14174,7 @@ mod tests {
         model.finger_up(1, &mut out);
         out.take();
         assert_eq!(model.clip_quantize, ClipQuantize::Beat);
+        assert!(model.settings_picker.is_none());
         model.toggle_phrase(0, &mut out);
         assert!(out.take().iter().any(|r| matches!(
             r,
@@ -10996,7 +14199,7 @@ mod tests {
         model.morph_b = 3;
         model.synth_params[0] = 0.4;
         model.synth_params[1] = 0.25;
-        model.fx_voice = [0.1, 0.55, 0.35, 0.2];
+        model.fx_voice = [0.1, 0.55, 0.35, 0.2, 0.0, 0.0];
         let mut out = Outbox::new();
         model.set_mode(UiMode::Pads);
         let rec = model.layout.pads_rec;
@@ -11031,7 +14234,7 @@ mod tests {
     #[test]
     fn fx_target_routes_to_voice() {
         let mut model = NativeModel::new();
-        model.set_mode(UiMode::Fx);
+        model.set_mode(UiMode::Effects);
         model.fx_target = FxEditTarget::Voice;
         let mut out = Outbox::new();
         let track = model.layout.settings_fx_slider(0);
@@ -11045,6 +14248,74 @@ mod tests {
                 ..
             } if param == "drive"
         )));
+    }
+
+    #[test]
+    fn fx_voice_scope_seq_routes_to_seq_clip_insert() {
+        let mut model = NativeModel::new();
+        model.set_mode(UiMode::Effects);
+        model.fx_target = FxEditTarget::Voice;
+        model.fx_voice_scope = session::VoiceFxScope::Seq;
+        let mut out = Outbox::new();
+        let track = model.layout.settings_fx_slider(1);
+        model.finger_down(1, track.x + 4, track.y + track.h / 2, &mut out);
+        let batch = out.take();
+        assert!(
+            !batch.iter().any(|r| matches!(
+                r,
+                Request::Fx {
+                    target: jambox_protocol::FxTargetSpec::Voice { .. },
+                    ..
+                }
+            )),
+            "SEQ scope must not hit live voice insert"
+        );
+        assert!(batch.iter().any(|r| matches!(
+            r,
+            Request::Fx {
+                target: jambox_protocol::FxTargetSpec::Clip { slot },
+                param,
+                ..
+            } if *slot == SEQ_CLIP_SLOT && param == "delay_mix"
+        )));
+    }
+
+    #[test]
+    fn fx_voice_scope_seq_routes_slice_punch_to_seq_bus() {
+        let mut model = NativeModel::new();
+        model.set_mode(UiMode::Fx);
+        model.fx_target = FxEditTarget::Voice;
+        model.fx_voice_scope = session::VoiceFxScope::Seq;
+        model.punch_armed[jambox_core::PUNCH_SLICE as usize] = true;
+        let mut out = Outbox::new();
+        let track = model.layout.punch_pad_track(jambox_core::PUNCH_SLICE as usize);
+        // Slide enough to engage amount (tap alone toggles arm, does not send).
+        model.finger_down(1, track.x + 4, track.y + track.h / 2, &mut out);
+        model.finger_move(1, track.x + 4, track.y + 8, &mut out);
+        let batch = out.take();
+        assert!(
+            !batch.iter().any(|r| matches!(
+                r,
+                Request::PunchFx {
+                    source: 0,
+                    slot,
+                    ..
+                } if *slot == jambox_core::PUNCH_SLICE
+            )),
+            "SEQ scope must not punch live KEYS bus: {batch:?}"
+        );
+        assert!(
+            batch.iter().any(|r| matches!(
+                r,
+                Request::PunchFx {
+                    source: 3,
+                    slot,
+                    amount,
+                    ..
+                } if *slot == jambox_core::PUNCH_SLICE && *amount > 0.5
+            )),
+            "SEQ scope should punch SEQ clip bus: {batch:?}"
+        );
     }
 
     fn midi_ccs(batch: &[Request], cc: u8) -> Vec<u16> {
@@ -11237,29 +14508,111 @@ mod tests {
             )),
             "HOLD FX keeps the echo: {lift:?}"
         );
+        assert!(
+            model.fx_voice[1] > 0.5,
+            "HOLD FX leaves delay mix latched after lift"
+        );
 
         model.finger_down(1, btn.x + 4, btn.y + 4, &mut out);
         model.finger_up(1, &mut out);
-        let toggled = out.take();
+        out.take();
         assert!(!model.kaoss_fx_hold, "HFX button turns HOLD FX off");
+        // SPIKE 1 — soft FX Release ramps wet; drain the tail before asserting dry.
+        drain_kaoss_fx_release(&mut model, &mut out);
         assert!(
-            toggled.iter().any(|r| matches!(
-                r,
-                Request::Fx { param, value, .. } if param == "delay_mix" && *value < 0.01
-            )),
-            "turning HOLD FX off springs the stuck echo: {toggled:?}"
+            model.fx_voice[1] < 0.01,
+            "turning HOLD FX off soft-releases the stuck echo"
         );
 
         model.finger_down(1, right, top, &mut out);
         out.take();
         model.finger_up(1, &mut out);
-        let lift = out.take();
+        out.take();
         assert!(
-            lift.iter().any(|r| matches!(
+            model.kaoss_fx_release.is_some() || model.fx_voice[1] > 0.01,
+            "lift starts soft FX Release (wet still audible)"
+        );
+        drain_kaoss_fx_release(&mut model, &mut out);
+        assert!(
+            model.fx_voice[1] < 0.01,
+            "echo soft-releases to dry when HOLD FX is off"
+        );
+    }
+
+    /// SPIKE 1 — run soft FX Release to completion (or no-op if already done).
+    fn drain_kaoss_fx_release(model: &mut NativeModel, out: &mut Outbox) {
+        for _ in 0..40 {
+            if model.kaoss_fx_release.is_none() {
+                break;
+            }
+            model.tick(0.05, out);
+            out.take();
+        }
+    }
+
+    /// SPIKE 1 — DUB only drives delay_time on Y; touch must still engage delay_mix.
+    #[test]
+    fn kaoss_dub_touch_engages_wet_delay_and_releases_on_lift() {
+        let mut model = model_on_kaoss();
+        select_kaoss_program(&mut model, "dub");
+        model.fx_voice = [0.0; 6];
+        model.fx_drum = [0.0; 6];
+        let mut out = Outbox::new();
+        let k = model.layout.kaoss;
+        // Mid pad: time/tone mid; wet engage must still bump delay_mix.
+        model.finger_down(1, k.x + k.w / 2, k.y + k.h / 2, &mut out);
+        let down = out.take();
+        assert!(
+            down.iter().any(|r| matches!(
                 r,
-                Request::Fx { param, value, .. } if param == "delay_mix" && *value < 0.01
+                Request::Fx { param, value, .. }
+                    if param == "delay_mix" && *value >= kaoss_ui::KAOSS_WET_ENGAGE - 0.001
             )),
-            "echo springs back on lift when HOLD FX is off: {lift:?}"
+            "DUB touch engages delay_mix: {down:?}"
+        );
+        assert!(
+            !down.iter().any(|r| matches!(r, Request::Touch { .. })),
+            "DUB is FX-class — no pad note"
+        );
+        assert!(model.fx_voice[1] >= kaoss_ui::KAOSS_WET_ENGAGE - 0.001);
+
+        model.finger_up(1, &mut out);
+        out.take();
+        assert!(
+            model.kaoss_fx_release.is_some(),
+            "lift starts soft FX Release for engaged wet"
+        );
+        assert!(
+            model.fx_voice[1] > 0.2,
+            "soft release keeps wet audible just after lift"
+        );
+        drain_kaoss_fx_release(&mut model, &mut out);
+        assert!(
+            model.fx_voice[1] < 0.01,
+            "soft release ends dry when HOLD FX is off"
+        );
+        assert!(model.kaoss_fx_release.is_none());
+    }
+
+    /// SPIKE 1 — HOLD FX freezes wet; no soft-release ramp on lift.
+    #[test]
+    fn kaoss_dub_hold_fx_latches_engaged_wet() {
+        let mut model = model_on_kaoss();
+        select_kaoss_program(&mut model, "dub");
+        model.kaoss_fx_hold = true;
+        model.fx_voice = [0.0; 6];
+        let mut out = Outbox::new();
+        let k = model.layout.kaoss;
+        model.finger_down(1, k.x + k.w / 2, k.y + k.h / 2, &mut out);
+        out.take();
+        let wet = model.fx_voice[1];
+        assert!(wet >= kaoss_ui::KAOSS_WET_ENGAGE - 0.001);
+        model.finger_up(1, &mut out);
+        out.take();
+        assert!(model.kaoss_fx_release.is_none(), "HOLD FX skips soft release");
+        assert!(
+            (model.fx_voice[1] - wet).abs() < 0.001,
+            "HOLD FX latches engaged delay_mix"
         );
     }
 
@@ -11354,6 +14707,100 @@ mod tests {
         assert_no_bus_fx(&batch);
         assert_no_drum_group_fx(&batch);
         assert!(model.fx_voice[1] > 0.5, "Y should raise voice delay mix");
+    }
+
+    #[test]
+    fn kaoss_echo_delay_time_snaps_to_bpm_grid() {
+        let mut model = model_on_kaoss();
+        select_kaoss_program(&mut model, "echo");
+        model.bpm = 120.0;
+        let mut out = Outbox::new();
+        let k = model.layout.kaoss;
+        // Left third of pad X → 1/4 band at 120 BPM → 0.5 s delay.
+        let x = k.x + k.w / 8;
+        let y = k.y + k.h / 2;
+        model.finger_down(1, x, y, &mut out);
+        let batch = out.take();
+        let want = jambox_core::tempo_fx_delay_unit(0.0, 120.0);
+        assert!(
+            batch.iter().any(|r| matches!(
+                r,
+                Request::Fx { param, value, .. }
+                    if param == "delay_time" && (*value - want).abs() < 1e-4
+            )),
+            "ECHO X should snap delay_time to 1/4 @ 120: want {want}, got {batch:?}"
+        );
+        assert!(
+            model.status_line.contains("1/4") && model.status_line.contains("120"),
+            "status should show division + BPM, got {}",
+            model.status_line
+        );
+        // Drag within the same band → same snapped unit.
+        model.finger_move(1, k.x + k.w / 5, y, &mut out);
+        let moved = out.take();
+        assert!(
+            moved.iter().any(|r| matches!(
+                r,
+                Request::Fx { param, value, .. }
+                    if param == "delay_time" && (*value - want).abs() < 1e-4
+            )) || moved.iter().all(|r| !matches!(
+                r,
+                Request::Fx { param, .. } if param == "delay_time"
+            )),
+            "same band should keep 1/4 snap: {moved:?}"
+        );
+    }
+
+    #[test]
+    fn kaoss_wah_rate_snaps_to_bpm_grid() {
+        let mut model = model_on_kaoss();
+        select_kaoss_program(&mut model, "wah");
+        model.bpm = 120.0;
+        let mut out = Outbox::new();
+        // Bottom band → 1/4 → 2 Hz → tone_lfo unit via tempo_fx.
+        let cell = model.layout.kaoss_cell(4, 0);
+        model.finger_down(1, cell.x + 4, cell.y + 4, &mut out);
+        let batch = out.take();
+        let want = jambox_core::tempo_fx_tone_lfo_unit(0.0, 120.0);
+        assert!(
+            batch.iter().any(|r| matches!(
+                r,
+                Request::Synth { param, value, .. }
+                    if param == "tone_lfo_rate" && (*value - want).abs() < 1e-3
+            )),
+            "WAH Y should snap tone_lfo_rate to 1/4 @ 120: want {want}, got {batch:?}"
+        );
+        assert!(
+            model.status_line.contains("1/4") && model.status_line.contains("120"),
+            "status should show WAH division, got {}",
+            model.status_line
+        );
+    }
+
+    #[test]
+    fn kaoss_fl_rate_x_snaps_to_bpm_grid() {
+        let mut model = model_on_kaoss();
+        select_kaoss_program(&mut model, "flange_rate");
+        model.bpm = 120.0;
+        let mut out = Outbox::new();
+        let k = model.layout.kaoss;
+        // Left → 1/4 flanger rate at 120 BPM.
+        model.finger_down(1, k.x + 8, k.y + k.h / 2, &mut out);
+        let batch = out.take();
+        let want = jambox_core::tempo_fx_flanger_rate_unit(0.0, 120.0);
+        assert!(
+            batch.iter().any(|r| matches!(
+                r,
+                Request::Fx { param, value, .. }
+                    if param == "flanger_rate" && (*value - want).abs() < 1e-3
+            )),
+            "FL RATE X should snap flanger_rate to 1/4 @ 120: want {want}, got {batch:?}"
+        );
+        assert!(
+            model.status_line.contains("1/4"),
+            "status should show FL RATE division, got {}",
+            model.status_line
+        );
     }
 
     #[test]
@@ -11566,9 +15013,9 @@ mod tests {
         let mut model = NativeModel::new();
         model.set_mode(UiMode::Kaoss);
         model.kaoss_settings_open = true;
-        model.fx_voice = [0.4, 0.8, 0.6, 0.5];
-        model.fx_drum = [0.2, 0.9, 0.7, 0.1];
-        model.fx_bus = [0.3, 0.7, 0.5, 0.2];
+        model.fx_voice = [0.4, 0.8, 0.6, 0.5, 0.3, 0.2];
+        model.fx_drum = [0.2, 0.9, 0.7, 0.1, 0.4, 0.5];
+        model.fx_bus = [0.3, 0.7, 0.5, 0.2, 0.6, 0.1];
         let mut out = Outbox::new();
         model.wipe_kaoss_fx(&mut out);
         assert!(model.fx_voice.iter().all(|v| *v == 0.0));
@@ -11639,7 +15086,7 @@ mod tests {
         let track = model.layout.kit_edit_slider(2);
         model.finger_down(2, track.x + 4, track.y + 8, &mut out);
         let batch = out.take();
-        let snare_model = jambox_core::drum_model_for_note(37).index() as u8;
+        let snare_model = jambox_core::drum_model_for_note(45).index() as u8;
         assert!(batch.iter().any(|r| matches!(
             r,
             Request::Synth {
@@ -11652,6 +15099,156 @@ mod tests {
             r,
             Request::Synth { param, drum: None, .. } if param == "drum_pitch"
         )));
+    }
+
+    #[test]
+    fn hardware_snare_then_kick_keeps_independent_levels() {
+        let mut model = NativeModel::new();
+        model.set_mode(UiMode::Drums);
+        let mut out = Outbox::new();
+        let snare = model.layout.kit_pad_cell(13);
+        model.finger_down(1, snare.x + 4, snare.y + 4, &mut out);
+        model.finger_up(1, &mut out);
+        out.take();
+        model.open_kit_edit();
+        let level = model.layout.kit_edit_slider(4);
+        model.finger_down(2, level.x + 4, level.y + 8, &mut out);
+        model.finger_up(2, &mut out);
+        out.take();
+        let snare_idx = jambox_core::drum_model_for_note(45).index();
+        let kick_idx = jambox_core::DrumModel::Kick.index();
+        let snare_level = model.drum_macros[snare_idx][4];
+        assert!(snare_level > 0.85, "snare LEVEL high, got {snare_level}");
+        assert!((model.drum_macros[kick_idx][4] - 0.5).abs() < 1e-3);
+
+        // Hardware snare at full velocity, then soft kick — macros must not
+        // cross-contaminate either direction.
+        model.on_midi_notice(
+            &MidiNotice {
+                kind: "note_on".into(),
+                channel: DRUM_CHANNEL,
+                note: Some(45),
+                velocity: Some(127),
+                control: None,
+                value: None,
+                controller: None,
+            },
+            &mut out,
+        );
+        let _ = out.take();
+        assert_eq!(model.kit_selected, 13, "hardware snare should focus B6");
+        assert!((model.drum_macros[snare_idx][4] - snare_level).abs() < 1e-6);
+        assert!((model.drum_macros[kick_idx][4] - 0.5).abs() < 1e-3);
+
+        model.on_midi_notice(
+            &MidiNotice {
+                kind: "note_on".into(),
+                channel: DRUM_CHANNEL,
+                note: Some(36),
+                velocity: Some(20),
+                control: None,
+                value: None,
+                controller: None,
+            },
+            &mut out,
+        );
+        let _ = out.take();
+        assert_eq!(model.kit_selected, 4, "hardware kick should focus A5");
+        assert!(
+            (model.drum_macros[snare_idx][4] - snare_level).abs() < 1e-6,
+            "snare LEVEL must survive soft kick focus"
+        );
+        assert!(
+            (model.drum_macros[kick_idx][4] - 0.5).abs() < 1e-3,
+            "kick LEVEL must not inherit snare's loudness"
+        );
+        assert!((model.edit_drum_macros()[4] - 0.5).abs() < 1e-3);
+    }
+
+    #[test]
+    fn kick_level_survives_hardware_snare_hit() {
+        let mut model = NativeModel::new();
+        model.set_mode(UiMode::Drums);
+        let mut out = Outbox::new();
+        let kick = model.layout.kit_pad_cell(4);
+        model.finger_down(1, kick.x + 4, kick.y + 4, &mut out);
+        model.finger_up(1, &mut out);
+        out.take();
+        model.open_kit_edit();
+        let level = model.layout.kit_edit_slider(4);
+        model.finger_down(2, level.x + 4, level.y + 8, &mut out);
+        model.finger_up(2, &mut out);
+        out.take();
+        let kick_idx = jambox_core::DrumModel::Kick.index();
+        let snare_idx = jambox_core::drum_model_for_note(45).index();
+        let kick_level = model.drum_macros[kick_idx][4];
+        assert!(kick_level > 0.85);
+
+        model.on_midi_notice(
+            &MidiNotice {
+                kind: "note_on".into(),
+                channel: DRUM_CHANNEL,
+                note: Some(45),
+                velocity: Some(127),
+                control: None,
+                value: None,
+                controller: None,
+            },
+            &mut out,
+        );
+        assert!((model.drum_macros[kick_idx][4] - kick_level).abs() < 1e-6);
+        assert!((model.drum_macros[snare_idx][4] - 0.5).abs() < 1e-3);
+    }
+
+    #[test]
+    fn snare_level_keeps_after_kick_trigger_and_retargeted_drag() {
+        let mut model = NativeModel::new();
+        model.set_mode(UiMode::Drums);
+        let mut out = Outbox::new();
+        let snare = model.layout.kit_pad_cell(13);
+        let kick = model.layout.kit_pad_cell(4);
+        model.finger_down(1, snare.x + 4, snare.y + 4, &mut out);
+        model.finger_up(1, &mut out);
+        out.take();
+        model.open_kit_edit();
+        let level = model.layout.kit_edit_slider(4);
+        // Grab near the top of LEVEL while snare is selected.
+        model.finger_down(2, level.x + 4, level.y + 8, &mut out);
+        let snare_idx = jambox_core::drum_model_for_note(45).index();
+        let kick_idx = jambox_core::DrumModel::Kick.index();
+        assert!(
+            model.drum_macros[snare_idx][4] > 0.85,
+            "snare LEVEL should latch high on grab, got {}",
+            model.drum_macros[snare_idx][4]
+        );
+        // Selection flips to kick mid-drag (pad hit / focus change). The held
+        // LEVEL finger must keep writing snare, not kick.
+        model.kit_selected = 4;
+        model.kit_all_drums = false;
+        model.finger_move(2, level.x + 4, level.y + level.h / 5, &mut out);
+        model.finger_up(2, &mut out);
+        out.take();
+        assert!(
+            model.drum_macros[snare_idx][4] > 0.7,
+            "locked snare LEVEL finger must keep writing snare, got {}",
+            model.drum_macros[snare_idx][4]
+        );
+        assert!(
+            (model.drum_macros[kick_idx][4] - 0.5).abs() < 1e-3,
+            "kick LEVEL must stay at default while snare was being edited, got {}",
+            model.drum_macros[kick_idx][4]
+        );
+
+        // After the gesture ends, playing kick only changes focus — stored
+        // snare LEVEL is untouched.
+        model.kit_edit_open = false;
+        let kept = model.drum_macros[snare_idx][4];
+        model.finger_down(3, kick.x + 4, kick.y + 4, &mut out);
+        model.finger_up(3, &mut out);
+        assert_eq!(model.kit_selected, 4);
+        assert!((model.drum_macros[snare_idx][4] - kept).abs() < 1e-6);
+        // Shared slider now shows kick's still-default LEVEL (focus change only).
+        assert!((model.edit_drum_macros()[4] - 0.5).abs() < 1e-3);
     }
 
     #[test]
@@ -11767,11 +15364,11 @@ mod tests {
         )));
         assert!(batch
             .iter()
-            .any(|r| matches!(r, Request::NoteOn { note: 37, .. })));
+            .any(|r| matches!(r, Request::NoteOn { note: 45, .. })));
     }
 
     #[test]
-    fn note_repeat_none_and_triple_are_in_the_picker() {
+    fn note_repeat_picker_half_then_off() {
         let mut model = NativeModel::new();
         model.set_mode(UiMode::Drums);
         let mut out = Outbox::new();
@@ -11781,12 +15378,12 @@ mod tests {
         let repeat_btn = model.layout.kit_note_repeat;
         model.finger_down(2, repeat_btn.x + 4, repeat_btn.y + 4, &mut out);
         model.finger_up(2, &mut out);
-        let triple = model.layout.kit_repeat_choice_cell(5);
-        model.finger_down(2, triple.x + 4, triple.y + 4, &mut out);
+        let half = model.layout.kit_repeat_choice_cell(5);
+        model.finger_down(2, half.x + 4, half.y + 4, &mut out);
         model.finger_up(2, &mut out);
         assert_eq!(
             model.drum_repeat[jambox_core::DrumModel::Kick.index()],
-            RepeatDivisionChoice::Triple
+            RepeatDivisionChoice::Half
         );
         out.take();
         model.finger_down(3, kick.x + 4, kick.y + 4, &mut out);
@@ -11795,11 +15392,11 @@ mod tests {
             r,
             Request::Repeat {
                 note: 36,
-                division: RepeatDivision::QuarterTriplet,
+                division: RepeatDivision::Half,
                 ..
             }
         )));
-        assert_eq!(model.note_repeat_button_label(), "NOTE REPEAT: TRIPLE");
+        assert_eq!(model.note_repeat_button_label(), "NOTE REPEAT: 1/2");
         model.finger_down(4, repeat_btn.x + 4, repeat_btn.y + 4, &mut out);
         model.finger_up(4, &mut out);
         let none = model.layout.kit_repeat_choice_cell(0);
@@ -11866,6 +15463,11 @@ mod tests {
         assert!(model.drum_repeat.iter().all(|d| !d.is_on()));
         // Unknown future slot values degrade to Off instead of panicking.
         assert_eq!(RepeatDivisionChoice::from_slot(200), RepeatDivisionChoice::Off);
+        assert_eq!(
+            RepeatDivisionChoice::from_slot(5),
+            RepeatDivisionChoice::Eighth,
+            "legacy TRIPLE slot maps to 1/8"
+        );
         for c in RepeatDivisionChoice::ALL {
             assert_eq!(RepeatDivisionChoice::from_slot(c.as_slot()), c);
         }
@@ -11880,18 +15482,92 @@ mod tests {
         model.apply_preset_drum_repeat(&p, &mut out);
         assert!(model.drum_repeat.iter().all(|d| *d == RepeatDivisionChoice::Quarter));
         assert!(out.take().is_empty(), "old preset sends nothing");
-        p.drum_repeat = Some(vec![RepeatDivisionChoice::Triple.as_slot()]);
+        p.drum_repeat = Some(vec![5]);
         p.drum_repeat_lock = Some(true);
         let p: PresetSnapshot =
             serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
         model.apply_preset_drum_repeat(&p, &mut out);
-        assert_eq!(model.drum_repeat[0], RepeatDivisionChoice::Triple);
+        assert_eq!(model.drum_repeat[0], RepeatDivisionChoice::Eighth);
         assert!(model.drum_repeat[1..].iter().all(|d| !d.is_on()));
         assert!(model.drum_repeat_lock);
         assert!(out
             .take()
             .iter()
             .any(|r| matches!(r, Request::DrumRepeat { latch: true, .. })));
+    }
+
+    #[test]
+    fn seq_playback_clears_latched_note_repeat() {
+        let mut model = NativeModel::new();
+        let clav = jambox_core::DrumModel::Clave.index();
+        model.drum_repeat[clav] = RepeatDivisionChoice::Sixteenth;
+        model.drum_repeat_lock = true;
+        model.repeat_latched[clav] = true;
+        model.repeat_capture_note[clav] = 50;
+        model.seq.seed_playing_backbone(
+            vec![crate::seq::RecEvent {
+                t: 0.0,
+                on: true,
+                channel: 9,
+                note: 50,
+                velocity: 100,
+            }],
+            1.0,
+        );
+        model.seq.state = crate::seq::SeqState::Stopped;
+        let mut out = Outbox::new();
+        let action = model.seq.toggle_play();
+        model.apply_seq_action(action, &mut out);
+        let reqs = out.take();
+        assert!(
+            reqs.iter().any(|r| matches!(
+                r,
+                Request::Repeat {
+                    phase: RepeatPhase::Up,
+                    note: 50,
+                    ..
+                }
+            )),
+            "SEQ play must stop a latched repeat lane, got {reqs:?}"
+        );
+        assert!(!model.repeat_latched[clav]);
+    }
+
+    #[test]
+    fn seq_stop_clears_latched_note_repeat() {
+        let mut model = NativeModel::new();
+        let clav = jambox_core::DrumModel::Clave.index();
+        model.drum_repeat[clav] = RepeatDivisionChoice::Sixteenth;
+        model.drum_repeat_lock = true;
+        model.repeat_latched[clav] = true;
+        model.repeat_capture_note[clav] = 50;
+        model.seq.seed_playing_backbone(
+            vec![crate::seq::RecEvent {
+                t: 0.0,
+                on: true,
+                channel: 9,
+                note: 50,
+                velocity: 100,
+            }],
+            1.0,
+        );
+        let mut out = Outbox::new();
+        let action = model.seq.toggle_play();
+        assert!(matches!(action, crate::seq::SeqAction::Stop));
+        model.apply_seq_action(action, &mut out);
+        let reqs = out.take();
+        assert!(
+            reqs.iter().any(|r| matches!(
+                r,
+                Request::Repeat {
+                    phase: RepeatPhase::Up,
+                    note: 50,
+                    ..
+                }
+            )),
+            "SEQ stop must end latched repeat lanes, got {reqs:?}"
+        );
+        assert!(!model.repeat_latched[clav]);
     }
 
     #[test]
@@ -12042,12 +15718,123 @@ mod tests {
         match model.seq.toggle_record() {
             crate::seq::SeqAction::Upload { events, .. } => {
                 let kick_ons = events.iter().filter(|e| e.on && e.note == 36).count();
-                assert!(
-                    kick_ons >= 3,
-                    "uploaded backbone should keep the repeated kicks, got {events:?}"
+                assert_eq!(
+                    kick_ons, 1,
+                    "backbone quantize should collapse note-repeat to one hit per 16th, got {events:?}"
                 );
             }
             _ => panic!("expected seq upload after repeat take"),
+        }
+    }
+
+    #[test]
+    fn note_repeat_off_grid_press_snaps_to_capture_grid() {
+        let mut model = NativeModel::new();
+        model.bpm = 120.0;
+        model.seq.bpm = 120.0;
+        model.drum_repeat[jambox_core::DrumModel::Kick.index()] = RepeatDivisionChoice::Quarter;
+        assert!(matches!(
+            model.seq.toggle_record(),
+            crate::seq::SeqAction::Stop
+        ));
+        let origin = model.seq.rec_origin().expect("take clock");
+        // Press 200ms into the take — free-timing would stamp 0.2 and warp
+        // later 1/4 hits after trim; snap must floor onto the quarter grid.
+        model.record_repeat_note_on_at(36, 110, origin + Duration::from_millis(200));
+        let times = model.seq.recorded_on_times();
+        assert_eq!(times, vec![0.0], "got {times:?}");
+        model.hold_repeat_voice(36, origin + Duration::from_millis(200));
+        model.capture_held_repeats_at(origin + Duration::from_millis(500));
+        model.capture_held_repeats_at(origin + Duration::from_millis(1000));
+        model.capture_held_repeats_at(origin + Duration::from_millis(1500));
+        let times = model.seq.recorded_on_times();
+        assert!(
+            times.len() >= 4,
+            "expected initial + three 1/4 hits, got {times:?}"
+        );
+        for (i, t) in times.iter().enumerate() {
+            assert!(
+                (*t - i as f64 * 0.5).abs() < 1e-6,
+                "1/4 hits must stay on the take grid, got {times:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn quarter_and_half_note_repeat_backbone_stays_on_bpm() {
+        let mut model = NativeModel::new();
+        model.set_mode(UiMode::Drums);
+        model.bpm = 120.0;
+        model.seq.bpm = 120.0;
+        model.drum_repeat[jambox_core::DrumModel::Kick.index()] = RepeatDivisionChoice::Quarter;
+        model.drum_repeat[jambox_core::DrumModel::Snare.index()] = RepeatDivisionChoice::Half;
+        assert!(matches!(
+            model.seq.toggle_record(),
+            crate::seq::SeqAction::Stop
+        ));
+        let origin = model.seq.rec_origin().expect("take clock");
+        // Off-grid first presses (the live repro shape).
+        model.record_repeat_note_on_at(36, 110, origin + Duration::from_millis(180));
+        model.hold_repeat_voice(36, origin + Duration::from_millis(180));
+        model.record_repeat_note_on_at(38, 110, origin + Duration::from_millis(220));
+        model.hold_repeat_voice(38, origin + Duration::from_millis(220));
+        for ms in [500u64, 1000, 1500, 2000] {
+            model.capture_held_repeats_at(origin + Duration::from_millis(ms));
+        }
+        match model.seq.toggle_record() {
+            crate::seq::SeqAction::Upload {
+                events,
+                length_ticks,
+                ..
+            } => {
+                // One bar at 120 BPM = 4 beats * PPQ.
+                assert_eq!(
+                    length_ticks % (crate::phrases::PPQ * 4),
+                    0,
+                    "backbone length must be whole bars at SEQ bpm, ticks={length_ticks}"
+                );
+                assert!(
+                    length_ticks >= crate::phrases::PPQ * 4,
+                    "expected at least one bar, ticks={length_ticks}"
+                );
+                let kick_ticks: Vec<u32> = events
+                    .iter()
+                    .filter(|e| e.on && e.note == 36)
+                    .map(|e| e.tick)
+                    .collect();
+                let snare_ticks: Vec<u32> = events
+                    .iter()
+                    .filter(|e| e.on && e.note == 38)
+                    .map(|e| e.tick)
+                    .collect();
+                assert!(
+                    kick_ticks.len() >= 2,
+                    "1/4 kick should survive collapse, got {kick_ticks:?} events={events:?}"
+                );
+                assert!(
+                    snare_ticks.len() >= 1,
+                    "1/2 snare should survive collapse, got {snare_ticks:?}"
+                );
+                let quarter = crate::phrases::PPQ;
+                for w in kick_ticks.windows(2) {
+                    assert_eq!(
+                        w[1] - w[0],
+                        quarter,
+                        "kick 1/4 spacing broken: {kick_ticks:?}"
+                    );
+                }
+                if snare_ticks.len() >= 2 {
+                    let half = crate::phrases::PPQ * 2;
+                    for w in snare_ticks.windows(2) {
+                        assert_eq!(
+                            w[1] - w[0],
+                            half,
+                            "snare 1/2 spacing broken: {snare_ticks:?}"
+                        );
+                    }
+                }
+            }
+            other => panic!("expected upload after 1/4+1/2 take, got {other:?}"),
         }
     }
 
@@ -12156,6 +15943,60 @@ mod tests {
         model.finger_down(2, home.x + 4, home.y + 4, &mut out);
         assert_eq!(model.mode, UiMode::Home);
         host::set_dry_run(false);
+    }
+
+    #[test]
+    fn on_screen_keys_follow_midi_hotplug_port_snapshots() {
+        let mut model = NativeModel::new();
+        assert!(model.layout.show_on_screen_keys);
+
+        model.apply_midi_ports(&MidiPortsReply {
+            inputs: vec!["U2MIDI PRO:U2MIDI PRO MIDI 1 20:0".into()],
+            ..MidiPortsReply::default()
+        });
+        assert!(model.layout.show_on_screen_keys);
+
+        model.apply_midi_ports(&MidiPortsReply {
+            inputs: vec![
+                "U2MIDI PRO:U2MIDI PRO MIDI 1 20:0".into(),
+                "MPK mini 3".into(),
+            ],
+            ..MidiPortsReply::default()
+        });
+        assert!(
+            !model.layout.show_on_screen_keys,
+            "MPK listed on the bus should hide keys off the MAP screen"
+        );
+
+        model.apply_midi_ports(&MidiPortsReply {
+            inputs: vec![
+                "U2MIDI PRO:U2MIDI PRO MIDI 1 20:0".into(),
+                "MPK mini 3".into(),
+            ],
+            input_connected: "MPK mini 3".into(),
+            ..MidiPortsReply::default()
+        });
+        assert!(!model.layout.show_on_screen_keys);
+
+        model.apply_midi_ports(&MidiPortsReply {
+            inputs: vec!["U2MIDI PRO:U2MIDI PRO MIDI 1 20:0".into()],
+            input_connected: String::new(),
+            ..MidiPortsReply::default()
+        });
+        assert!(
+            model.layout.show_on_screen_keys,
+            "unplug should restore the piano strip"
+        );
+
+        model.apply_midi_ports(&MidiPortsReply {
+            inputs: vec![
+                "U2MIDI PRO:U2MIDI PRO MIDI 1 20:0".into(),
+                "MPK mini 3".into(),
+            ],
+            input_connected: "MPK mini 3".into(),
+            ..MidiPortsReply::default()
+        });
+        assert!(!model.layout.show_on_screen_keys);
     }
 
     #[test]
@@ -13009,42 +16850,13 @@ mod tests {
     }
 
     #[test]
-    fn synth_flange_slider_sends_voice_flanger_mix() {
-        let mut model = NativeModel::new();
-        model.set_mode(UiMode::Synth);
-        model.morph_a = 2;
-        model.morph_b = 5;
-        let mut out = Outbox::new();
-        let track = model.layout.synth_slider(6);
-        model.finger_down(1, track.x + track.w - 6, track.y + track.h / 2, &mut out);
-        let batch = out.take();
-        assert!(batch.iter().any(|r| matches!(
-            r,
-            Request::Fx {
-                target: jambox_protocol::FxTargetSpec::Voice { index: 2 },
-                param,
-                ..
-            } if param == "flanger_mix"
-        )));
-        assert!(batch.iter().any(|r| matches!(
-            r,
-            Request::Fx {
-                target: jambox_protocol::FxTargetSpec::Voice { index: 5 },
-                param,
-                ..
-            } if param == "flanger_mix"
-        )));
-        assert!(model.fx_voice[3] > 0.5);
-    }
-
-    #[test]
     fn synth_rate_slider_sends_voice_flanger_rate() {
         let mut model = NativeModel::new();
         model.set_mode(UiMode::Synth);
         model.morph_a = 2;
         model.morph_b = 5;
         let mut out = Outbox::new();
-        let track = model.layout.synth_slider(7);
+        let track = model.layout.synth_slider(4);
         model.finger_down(1, track.x + track.w - 6, track.y + track.h / 2, &mut out);
         let batch = out.take();
         assert!(
@@ -13059,13 +16871,6 @@ mod tests {
             "RATE should write voice flanger_rate, got {batch:?}"
         );
         assert!(model.fx_flanger_rate > 0.5);
-        assert!(
-            batch.iter().all(|r| !matches!(
-                r,
-                Request::Fx { param, .. } if param == "flanger_mix"
-            )),
-            "RATE must not change mix"
-        );
     }
 
     #[test]
@@ -13089,12 +16894,12 @@ mod tests {
     #[test]
     fn fx_menu_bus_flange_sends_global_flanger_mix() {
         let mut model = NativeModel::new();
-        model.set_mode(UiMode::Fx);
+        model.set_mode(UiMode::Effects);
         model.fx_target = FxEditTarget::Bus;
         let mut out = Outbox::new();
         let track = model.layout.settings_fx_slider(3);
-        // Top of the slider → wet ≈ 1.
-        model.finger_down(1, track.x + 8, track.y + 4, &mut out);
+        // Right end of the horizontal track → wet ≈ 1.
+        model.finger_down(1, track.x + track.w - 8, track.y + track.h / 2, &mut out);
         let batch = out.take();
         assert!(
             batch.iter().any(|r| matches!(
@@ -13111,11 +16916,11 @@ mod tests {
     }
 
     #[test]
-    fn fx_menu_level_sends_keys_gain() {
+    fn mix_live_bus_sets_keys_gain() {
         let mut model = NativeModel::new();
-        model.set_mode(UiMode::Fx);
+        model.set_mode(UiMode::Mix);
         let mut out = Outbox::new();
-        let track = model.layout.settings_fx_slider(Layout::FX_KEYS_LEVEL);
+        let track = model.layout.mix_bus_slider(Layout::MIX_LIVE);
         model.finger_down(1, track.x + 8, track.y + 4, &mut out);
         let batch = out.take();
         assert!(
@@ -13124,18 +16929,17 @@ mod tests {
                 Request::Synth { param, value, .. }
                     if param == "level" && *value > 0.9
             )),
-            "expected keys level, got {batch:?}"
+            "expected keys level on MIX LIVE, got {batch:?}"
         );
         assert!(model.synth_params[2] > 0.9);
     }
 
     #[test]
-    fn fx_menu_drums_sends_kit_gain() {
+    fn mix_kit_bus_sets_drum_gain() {
         let mut model = NativeModel::new();
-        model.set_mode(UiMode::Fx);
+        model.set_mode(UiMode::Mix);
         let mut out = Outbox::new();
-        let track = model.layout.settings_fx_slider(Layout::FX_DRUMS_LEVEL);
-        // Bottom of the slider → near 0.
+        let track = model.layout.mix_bus_slider(Layout::MIX_KIT);
         model.finger_down(1, track.x + 8, track.y + track.h - 4, &mut out);
         let batch = out.take();
         assert!(
@@ -13144,18 +16948,18 @@ mod tests {
                 Request::Synth { param, value, .. }
                     if param == "drum_level" && *value < 0.1
             )),
-            "expected drum_level, got {batch:?}"
+            "expected drum_level on MIX KIT, got {batch:?}"
         );
         assert!(model.drum_level < 0.1);
     }
 
     #[test]
-    fn fx_mic_sends_input_level() {
+    fn mix_mic_bus_sets_input_level() {
         let mut model = NativeModel::new();
-        model.set_mode(UiMode::Fx);
+        model.set_mode(UiMode::Mix);
         assert!((model.input_level - 0.0).abs() < 1e-5);
         let mut out = Outbox::new();
-        let track = model.layout.settings_fx_slider(Layout::FX_MIC_LEVEL);
+        let track = model.layout.mix_bus_slider(Layout::MIX_MIC);
         model.finger_down(1, track.x + 8, track.y + 4, &mut out);
         let batch = out.take();
         assert!(
@@ -13164,9 +16968,142 @@ mod tests {
                 Request::Synth { param, value, .. }
                     if param == "input_level" && *value > 0.9
             )),
-            "expected FX MIC input_level, got {batch:?}"
+            "expected MIC level on MIX, got {batch:?}"
         );
         assert!(model.input_level > 0.9);
+    }
+
+    #[test]
+    fn effects_edit_flanger_sends_secondary_params() {
+        let mut model = NativeModel::new();
+        model.set_mode(UiMode::Effects);
+        model.fx_target = FxEditTarget::Bus;
+        let mut out = Outbox::new();
+        let edit = model.layout.effects_edit_btn(3);
+        model.finger_down(1, edit.x + 4, edit.y + edit.h / 2, &mut out);
+        model.finger_up(1, &mut out);
+        assert_eq!(model.effects_edit, Some(3));
+        out.take();
+        // RATE is param 0 on the flanger edit sheet.
+        let track = model.layout.effects_detail_slider(0);
+        model.finger_down(2, track.x + track.w - 8, track.y + track.h / 2, &mut out);
+        let batch = out.take();
+        assert!(
+            batch.iter().any(|r| matches!(
+                r,
+                Request::Fx {
+                    target: jambox_protocol::FxTargetSpec::Bus,
+                    param,
+                    ..
+                } if param == "flanger_rate"
+            )),
+            "expected bus flanger_rate from edit sheet, got {batch:?}"
+        );
+        assert!(model.fx_detail[0].flanger_rate > 0.5);
+        let done = model.layout.effects_edit_close();
+        model.finger_down(3, done.x + 8, done.y + 8, &mut out);
+        model.finger_up(3, &mut out);
+        assert!(model.effects_edit.is_none());
+    }
+
+    #[test]
+    fn kaoss_punch_link_cycles_and_status_names_the_product_rule() {
+        let mut model = NativeModel::new();
+        model.set_mode(UiMode::Kaoss);
+        let mut out = Outbox::new();
+        let btn = model.layout.kaoss_punch_link;
+        assert!(btn.w > 0, "PUNCH link footer control must be laid out");
+        assert_eq!(
+            model.layout.hit(UiMode::Kaoss, btn.x + 4, btn.y + 4),
+            Hit::KaossPunchLink
+        );
+        model.finger_down(1, btn.x + 4, btn.y + 4, &mut out);
+        model.finger_up(1, &mut out);
+        assert_eq!(model.kaoss_punch_link, Some(0));
+        assert!(
+            model.status_line.contains("pad=notes")
+                && model.status_line.contains("Punch=rack")
+                && model.status_line.contains("RPT"),
+            "status should state product rule + slot, got {}",
+            model.status_line
+        );
+        for expected in 1..Layout::PUNCH_PAD_COUNT {
+            model.finger_down(1, btn.x + 4, btn.y + 4, &mut out);
+            model.finger_up(1, &mut out);
+            assert_eq!(model.kaoss_punch_link, Some(expected));
+        }
+        model.finger_down(1, btn.x + 4, btn.y + 4, &mut out);
+        model.finger_up(1, &mut out);
+        assert_eq!(model.kaoss_punch_link, None);
+        assert!(model.status_line.contains("link OFF"));
+    }
+
+    #[test]
+    fn kaoss_punch_strip_momentarily_arms_linked_slot_without_notes() {
+        let mut model = NativeModel::new();
+        model.set_mode(UiMode::Kaoss);
+        model.kaoss_punch_link = Some(0); // RPT
+        let mut out = Outbox::new();
+        let strip = model.layout.kaoss_punch_strip();
+        let py = strip.y + strip.h / 4; // high amount
+        model.finger_down(1, strip.x + 4, py, &mut out);
+        let down = out.take();
+        assert!(
+            down.iter().any(|r| matches!(
+                r,
+                Request::PunchFx { slot: 0, amount, .. } if *amount > 0.5
+            )),
+            "strip down should punch RPT, got {down:?}"
+        );
+        assert!(
+            down.iter().all(|r| !matches!(
+                r,
+                Request::MidiEmit { kind, .. } if kind == "note_on"
+            )),
+            "strip must not play KAOSS notes, got {down:?}"
+        );
+        assert!(model.punch_armed[0]);
+        assert!(model.kaoss_punch_strip_momentary);
+        model.finger_up(1, &mut out);
+        let up = out.take();
+        assert!(
+            up.iter()
+                .any(|r| matches!(r, Request::PunchFx { slot: 0, amount, .. } if *amount == 0.0)),
+            "lift should disarm momentary punch, got {up:?}"
+        );
+        assert!(!model.punch_armed[0]);
+        assert!(!model.kaoss_punch_strip_momentary);
+    }
+
+    #[test]
+    fn kaoss_main_pad_still_plays_notes_while_punch_linked() {
+        let mut model = NativeModel::new();
+        model.set_mode(UiMode::Kaoss);
+        model.kaoss_punch_link = Some(2); // LPF
+        // LEAD (note program) is default index 0.
+        assert!(kaoss_ui::program(model.kaoss_program).note);
+        let mut out = Outbox::new();
+        let pad = model.layout.kaoss;
+        let strip = model.layout.kaoss_punch_strip();
+        // Left half of the play surface — outside the strip.
+        let px = pad.x + 24;
+        let py = pad.y + pad.h / 2;
+        assert!(!model.layout.in_kaoss_punch_strip(px, py));
+        assert!(strip.x > px);
+        model.finger_down(1, px, py, &mut out);
+        let down = out.take();
+        assert!(
+            down.iter().any(|r| matches!(
+                r,
+                Request::MidiEmit { kind, .. } if kind == "note_on"
+            )) || down.iter().any(|r| matches!(r, Request::Touch { .. })),
+            "main pad should still play while linked, got {down:?}"
+        );
+        assert!(
+            down.iter().all(|r| !matches!(r, Request::PunchFx { .. })),
+            "main pad must not drive Punch, got {down:?}"
+        );
+        model.finger_up(1, &mut out);
     }
 
     #[test]
@@ -13319,12 +17256,26 @@ mod tests {
     }
 
     #[test]
-    fn settings_scale_cycles_and_sends_scale_lock() {
+    fn settings_scale_picker_open_select_close_and_sends_scale_lock() {
         let mut model = NativeModel::new();
         let mut out = Outbox::new();
+        model.set_mode(UiMode::Settings);
         assert_eq!(model.scale_lock, 0);
-        model.cycle_scale_lock(&mut out);
-        assert_ne!(model.scale_lock, 0);
+        assert!(model.settings_picker.is_none());
+
+        let btn = model.layout.settings_scale;
+        model.finger_down(1, btn.x + 4, btn.y + 4, &mut out);
+        model.finger_up(1, &mut out);
+        assert_eq!(model.settings_picker, Some(SettingsPicker::Scale));
+
+        let ionian = jambox_core::kaoss_scale_index_by_id("ionian") as usize;
+        let grid = model
+            .layout
+            .settings_picker_grid(model.settings_picker_count(SettingsPicker::Scale));
+        let cell = grid.cell_rect(ionian, 0);
+        model.finger_down(2, cell.x + 4, cell.y + 4, &mut out);
+        model.finger_up(2, &mut out);
+        assert_eq!(model.scale_lock, ionian as u8);
         let batch = out.take();
         assert!(
             batch
@@ -13332,31 +17283,69 @@ mod tests {
                 .any(|r| matches!(r, Request::ScaleLock { on: true, root: 0, .. })),
             "got {batch:?}"
         );
-        let mut guard = 0;
-        while model.scale_lock != 0 {
-            model.cycle_scale_lock(&mut out);
-            guard += 1;
-            assert!(guard < 64);
-        }
+
+        let done = model.layout.settings_picker_done();
+        model.finger_down(3, done.x + 4, done.y + 4, &mut out);
+        model.finger_up(3, &mut out);
+        assert!(model.settings_picker.is_none());
+
+        // OFF via picker + session round trip.
+        model.open_settings_picker(SettingsPicker::Scale);
+        model.apply_settings_picker(0, &mut out);
+        assert_eq!(model.scale_lock, 0);
         assert!(out
             .take()
             .iter()
             .any(|r| matches!(r, Request::ScaleLock { on: false, .. })));
-        // Session round trip.
         model.scale_lock = 3;
         let s = model.capture_session();
         assert_eq!(s.scale_lock, 3);
     }
 
     #[test]
-    fn settings_kaoss_y_range_cycles_sends_and_persists() {
+    fn settings_scale_picker_back_closes() {
         let mut model = NativeModel::new();
         let mut out = Outbox::new();
+        model.set_mode(UiMode::Settings);
+        model.open_settings_picker(SettingsPicker::Scale);
+        assert!(model.can_nav_back());
+        model.nav_back(&mut out);
+        assert!(model.settings_picker.is_none());
+    }
+
+    #[test]
+    fn settings_kaoss_y_range_picker_sends_and_persists() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        model.set_mode(UiMode::Settings);
         assert_eq!(model.kaoss_y_bend, 12);
         assert_eq!(model.kaoss_y_vel, (72, 127));
-        model.cycle_kaoss_y_bend(&mut out);
-        model.cycle_kaoss_y_vel(&mut out);
+
+        let bend_btn = model.layout.settings_kaoss_y_bend;
+        model.finger_down(1, bend_btn.x + 4, bend_btn.y + 4, &mut out);
+        model.finger_up(1, &mut out);
+        assert_eq!(model.settings_picker, Some(SettingsPicker::KaossYBend));
+        let grid = model
+            .layout
+            .settings_picker_grid(model.settings_picker_count(SettingsPicker::KaossYBend));
+        // index 1 = ±7
+        let cell = grid.cell_rect(1, 0);
+        model.finger_down(2, cell.x + 4, cell.y + 4, &mut out);
+        model.finger_up(2, &mut out);
         assert_eq!(model.kaoss_y_bend, 7);
+        model.close_settings_picker();
+
+        let vel_btn = model.layout.settings_kaoss_y_vel;
+        model.finger_down(3, vel_btn.x + 4, vel_btn.y + 4, &mut out);
+        model.finger_up(3, &mut out);
+        assert_eq!(model.settings_picker, Some(SettingsPicker::KaossYVel));
+        let grid = model
+            .layout
+            .settings_picker_grid(model.settings_picker_count(SettingsPicker::KaossYVel));
+        // index 1 = 1-127
+        let cell = grid.cell_rect(1, 0);
+        model.finger_down(4, cell.x + 4, cell.y + 4, &mut out);
+        model.finger_up(4, &mut out);
         assert_eq!(model.kaoss_y_vel, (1, 127));
         assert!(out.take().iter().any(|r| matches!(
             r,
@@ -13383,6 +17372,139 @@ mod tests {
         assert!((model.capture_session().fm_width - 1.0).abs() < 1e-3);
     }
 
+    #[test]
+    fn fm_glide_slider_and_mono_toggle_send_synth_and_persist() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        let track = model.layout.fm_slider(5);
+        model.apply_fm_slider(5, track.y, &mut out);
+        assert!((model.fm_glide - 1.0).abs() < 1e-3);
+        assert!(out.take().iter().any(|r| matches!(
+            r,
+            Request::Synth { param, value, .. } if param == "fm_glide" && (*value - 1.0).abs() < 1e-3
+        )));
+        model.toggle_fm_mono(&mut out);
+        assert!(model.fm_mono);
+        assert!(out.take().iter().any(|r| matches!(
+            r,
+            Request::Synth { param, value, .. } if param == "fm_mono" && *value >= 0.5
+        )));
+        let s = model.capture_session();
+        assert!(s.fm_mono && (s.fm_glide - 1.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn chorus_phaser_sliders_persist_in_session() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        model.fx_target = FxEditTarget::Voice;
+        for (index, param) in [(4, "chorus_mix"), (5, "phaser_mix")] {
+            let track = model.layout.settings_fx_slider(index);
+            model.apply_fx_slider(index, track.x + track.w - 1, track.y + track.h / 2, false, &mut out);
+            assert!(out.take().iter().any(|r| matches!(
+                r,
+                Request::Fx { param: p, .. } if p == param
+            )));
+        }
+        let s = model.capture_session();
+        assert!(s.fx_chorus > 0.99 && s.fx_phaser > 0.99, "insert FX uses horizontal tracks");
+    }
+
+    #[test]
+    fn horizontal_synth_slider_double_tap_snaps_to_neutral() {
+        let mut model = NativeModel::new();
+        model.set_mode(UiMode::Synth);
+        let mut out = Outbox::new();
+        let track = model.layout.synth_slider(1);
+        let x = track.x + track.w - 4;
+        let y = track.y + track.h / 2;
+        model.finger_down(1, x, y, &mut out);
+        model.finger_up(1, &mut out);
+        assert!(model.synth_params[1] > 0.5);
+        model.finger_down(2, x, y, &mut out);
+        model.finger_up(2, &mut out);
+        assert!(
+            model.synth_params[1] < 0.01,
+            "second tap within window must zero the horizontal slider"
+        );
+    }
+
+    #[test]
+    fn full_synth_row_maps_horizontal_tap_to_value() {
+        let mut model = NativeModel::new();
+        model.set_mode(UiMode::Synth);
+        let mut out = Outbox::new();
+        let row = model.layout.synth_slider(2);
+        model.finger_down(1, row.x + row.w * 3 / 4, row.y + 2, &mut out);
+        assert!(
+            model.synth_params[2] > 0.6,
+            "tap high in the thick row must snap level"
+        );
+    }
+
+    #[test]
+    fn fx_insert_slider_double_tap_neutral() {
+        let mut model = NativeModel::new();
+        model.set_mode(UiMode::Effects);
+        model.fx_target = FxEditTarget::Voice;
+        model.fx_voice[0] = 0.9;
+        let mut out = Outbox::new();
+        let row = model.layout.settings_fx_slider(0);
+        let x = row.x + row.w - 4;
+        let y = row.y + row.h / 2;
+        model.finger_down(1, x, y, &mut out);
+        model.finger_up(1, &mut out);
+        model.finger_down(2, x, y, &mut out);
+        model.finger_up(2, &mut out);
+        assert!(
+            model.fx_voice[0] < 0.02,
+            "double-tap must zero voice insert, got {}",
+            model.fx_voice[0]
+        );
+    }
+
+    #[test]
+    fn env_knob_moves_attack_fader() {
+        let mut model = NativeModel::new();
+        model.set_mode(UiMode::Env);
+        let mut out = Outbox::new();
+        model.on_midi_notice(
+            &MidiNotice {
+                kind: "cc".into(),
+                channel: 0,
+                note: None,
+                velocity: None,
+                control: Some(70),
+                value: Some(127),
+                controller: None,
+            },
+            &mut out,
+        );
+        assert!(model.synth_params[3] > 0.9);
+    }
+
+    #[test]
+    fn wave_slider_double_tap_restores_default_offset() {
+        let mut model = NativeModel::new();
+        model.set_mode(UiMode::Wave);
+        model.wave_setup = true;
+        model.wave_signals[0].offset = 0.1;
+        let mut out = Outbox::new();
+        let chrome = crate::wave_viz::chrome(model.layout.content);
+        let row = chrome.cols[0].rows[0];
+        let x = row.x + 4;
+        let y = row.y + row.h / 2;
+        model.finger_down(1, x, y, &mut out);
+        model.finger_up(1, &mut out);
+        model.finger_down(2, x, y, &mut out);
+        model.finger_up(2, &mut out);
+        assert!(
+            (model.wave_signals[0].offset - 0.5).abs() < 0.02,
+            "double-tap restores centred BASE, got {}",
+            model.wave_signals[0].offset
+        );
+    }
+
     fn punch_midi(
         kind: &str,
         note: Option<u8>,
@@ -13392,7 +17514,7 @@ mod tests {
     ) -> MidiNotice {
         MidiNotice {
             kind: kind.into(),
-            channel: 9,
+            channel: midi_core::WIRE_PAD_CHANNEL,
             note,
             velocity,
             control,
@@ -13413,12 +17535,81 @@ mod tests {
                 .any(|r| matches!(r, Request::KnobMap { mode, .. } if mode == "punch")),
             "FX page should steal MPK knobs/pads for punch, got {batch:?}"
         );
+        assert!(
+            batch
+                .iter()
+                .any(|r| matches!(r, Request::PunchPads { armed: true, .. })),
+            "entering FX must re-push pads→FX, got {batch:?}"
+        );
     }
 
     #[test]
-    fn pad_aftertouch_sets_punch_amount() {
+    fn fx_punch_ch1_keys_never_arm_even_on_pad_notes() {
         let mut model = NativeModel::new();
         model.set_mode(UiMode::Fx);
+        model.punch_pads_fx = true;
+        let mut out = Outbox::new();
+        for note in [40u8, 36, 60] {
+            model.on_midi_notice(
+                &MidiNotice {
+                    kind: "note_on".into(),
+                    channel: 0,
+                    note: Some(note),
+                    velocity: Some(100),
+                    control: None,
+                    value: None,
+                    controller: None,
+                },
+                &mut out,
+            );
+            assert!(
+                !model.punch_armed.iter().any(|a| *a),
+                "ch1 note {note} must not arm FX pads"
+            );
+            model.on_midi_notice(
+                &MidiNotice {
+                    kind: "note_off".into(),
+                    channel: 0,
+                    note: Some(note),
+                    velocity: Some(0),
+                    control: None,
+                    value: None,
+                    controller: None,
+                },
+                &mut out,
+            );
+        }
+    }
+
+    #[test]
+    fn factory_ch10_pad_still_arms_fx_on_lab_mpk_profile() {
+        let mut model = NativeModel::new();
+        model.set_mode(UiMode::Fx);
+        model.punch_pads_fx = true;
+        let mut out = Outbox::new();
+        model.on_midi_notice(
+            &MidiNotice {
+                kind: "note_on".into(),
+                channel: 9,
+                note: Some(40),
+                velocity: Some(100),
+                control: None,
+                value: None,
+                controller: None,
+            },
+            &mut out,
+        );
+        assert!(
+            model.punch_armed[0],
+            "factory ch10 pad hits must arm FX when PAD FX is on"
+        );
+    }
+
+    #[test]
+    fn pad_aftertouch_sets_punch_amount_when_enabled() {
+        let mut model = NativeModel::new();
+        model.set_mode(UiMode::Fx);
+        model.punch_aftertouch = true;
         let mut out = Outbox::new();
         model.on_midi_notice(
             &punch_midi("poly_pressure", Some(40), None, None, Some(64)),
@@ -13430,6 +17621,82 @@ mod tests {
                 .iter()
                 .all(|r| !matches!(r, Request::PunchFx { .. })),
             "aftertouch on a disarmed pad only stores amount"
+        );
+    }
+
+    #[test]
+    fn pad_aftertouch_only_moves_that_pad() {
+        let mut model = NativeModel::new();
+        model.set_mode(UiMode::Fx);
+        model.punch_aftertouch = true;
+        model.punch_armed = [true; Layout::PUNCH_PAD_COUNT];
+        model.punch_amount = [0.25; Layout::PUNCH_PAD_COUNT];
+        let mut out = Outbox::new();
+        // Pad 0 note 40, pad 1 note 41 (MPK Bank A top row).
+        model.on_midi_notice(
+            &punch_midi("poly_pressure", Some(41), None, None, Some(100)),
+            &mut out,
+        );
+        assert!((model.punch_amount[1] - 100.0 / 127.0).abs() < 1e-5);
+        assert!(
+            (model.punch_amount[0] - 0.25).abs() < 1e-5,
+            "other pads must keep their level"
+        );
+        assert!(
+            model.punch_amount[2..]
+                .iter()
+                .all(|a| (*a - 0.25).abs() < 1e-5)
+        );
+        // Channel AT follows the last poly pad only — not every armed pad.
+        model.on_midi_notice(
+            &punch_midi("channel_pressure", None, None, None, Some(10)),
+            &mut out,
+        );
+        assert!((model.punch_amount[1] - 10.0 / 127.0).abs() < 1e-5);
+        assert!((model.punch_amount[0] - 0.25).abs() < 1e-5);
+    }
+
+    #[test]
+    fn drums_mode_aftertouch_never_moves_fx_pad_level() {
+        let mut model = NativeModel::new();
+        model.set_mode(UiMode::Fx);
+        model.punch_aftertouch = true;
+        model.punch_pads_fx = false;
+        model.punch_aftertouch_pad = Some(0);
+        model.punch_amount[0] = 0.4;
+        let mut out = Outbox::new();
+        model.on_midi_notice(
+            &punch_midi("poly_pressure", Some(40), None, None, Some(100)),
+            &mut out,
+        );
+        model.on_midi_notice(
+            &punch_midi("channel_pressure", None, None, None, Some(127)),
+            &mut out,
+        );
+        assert!(
+            (model.punch_amount[0] - 0.4).abs() < 1e-5,
+            "DRUMS mode must ignore aftertouch for FX pad level"
+        );
+    }
+
+    #[test]
+    fn pad_aftertouch_ignored_by_default_on_fx() {
+        let mut model = NativeModel::new();
+        model.set_mode(UiMode::Fx);
+        assert!(!model.punch_aftertouch);
+        let mut out = Outbox::new();
+        model.on_midi_notice(
+            &punch_midi("poly_pressure", Some(40), None, None, Some(64)),
+            &mut out,
+        );
+        assert!(
+            model.punch_amount[0].abs() < 1e-5,
+            "FX aftertouch opt-in is off by default"
+        );
+        assert!(
+            out.take()
+                .iter()
+                .all(|r| !matches!(r, Request::PunchFx { .. }))
         );
     }
 
@@ -13522,7 +17789,7 @@ mod tests {
     }
 
     #[test]
-    fn punch_prio_cycles_and_sends() {
+    fn punch_prio_picker_opens_selects_and_sends() {
         let mut model = NativeModel::new();
         model.set_mode(UiMode::Fx);
         assert_eq!(
@@ -13534,6 +17801,14 @@ mod tests {
         model.fx_settings_open = true;
         model.finger_down(1, prio.x + 8, prio.y + 8, &mut out);
         model.finger_up(1, &mut out);
+        assert_eq!(model.settings_picker, Some(SettingsPicker::PunchPrio));
+        // ALL index 1 = Engage
+        let grid = model
+            .layout
+            .settings_picker_grid(model.settings_picker_count(SettingsPicker::PunchPrio));
+        let cell = grid.cell_rect(1, 0);
+        model.finger_down(2, cell.x + 4, cell.y + 4, &mut out);
+        model.finger_up(2, &mut out);
         assert_eq!(
             model.punch_buffer_prio,
             jambox_core::PunchBufferPrio::Engage
@@ -13544,6 +17819,200 @@ mod tests {
                 .any(|r| matches!(r, Request::PunchBufferPrio { mode: 4 })),
             "PRIO must send punch_buffer_prio"
         );
+    }
+
+    #[test]
+    fn punch_rpt_grid_source_and_fx_target_cycle() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        model.set_mode(UiMode::Fx);
+        model.fx_settings_open = true;
+
+        let rpt = model.layout.punch_rpt_mode();
+        model.finger_down(1, rpt.x + 8, rpt.y + 8, &mut out);
+        model.finger_up(1, &mut out);
+        assert!(model.settings_picker.is_none());
+        assert_eq!(model.punch_rpt_mode, jambox_core::PunchRptMode::Hold);
+        assert!(out
+            .take()
+            .iter()
+            .any(|r| matches!(r, Request::PunchRptMode { mode: 1 })));
+
+        let grid = model.layout.punch_grid_mode();
+        model.finger_down(2, grid.x + 8, grid.y + 8, &mut out);
+        model.finger_up(2, &mut out);
+        assert_eq!(model.punch_grid_mode, jambox_core::PunchGridMode::Smooth);
+        assert!(out
+            .take()
+            .iter()
+            .any(|r| matches!(r, Request::PunchGrid { mode: 1 })));
+
+        model.fx_settings_open = false;
+        let source = model.layout.punch_source();
+        model.finger_down(3, source.x + 8, source.y + 8, &mut out);
+        model.finger_up(3, &mut out);
+        assert_eq!(model.punch_source, jambox_core::PunchSource::Drums.as_u8());
+
+        model.set_mode(UiMode::Effects);
+        let target = model.layout.settings_fx_target;
+        model.finger_down(4, target.x + 8, target.y + 8, &mut out);
+        model.finger_up(4, &mut out);
+        assert_eq!(model.fx_target, FxEditTarget::Voice);
+        model.finger_down(5, target.x + 8, target.y + 8, &mut out);
+        model.finger_up(5, &mut out);
+        assert_eq!(model.fx_target, FxEditTarget::DrumGroup);
+    }
+
+    #[test]
+    fn pads_channel_and_arp_pickers_select() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        model.set_mode(UiMode::Pads);
+        model.pads_edit = true;
+        model.show_pads_edit_chrome();
+        let ch = model.layout.pads_channel;
+        model.finger_down(1, ch.x + 4, ch.y + 4, &mut out);
+        model.finger_up(1, &mut out);
+        assert_eq!(model.settings_picker, Some(SettingsPicker::PadsChannel));
+        model.apply_settings_picker(5, &mut out); // CH5
+        assert_eq!(model.phrases[model.pads_selected.min(15)].out_channel, 4);
+        model.close_settings_picker();
+
+        model.set_mode(UiMode::Arp);
+        let div = model.layout.arp_tool(2);
+        model.finger_down(2, div.x + 4, div.y + 4, &mut out);
+        model.finger_up(2, &mut out);
+        assert_eq!(model.settings_picker, Some(SettingsPicker::ArpDivision));
+        model.apply_settings_picker(0, &mut out);
+        assert_eq!(model.arp.division, jambox_core::ArpDivision::Quarter);
+        model.close_settings_picker();
+
+        let gate = model.layout.arp_tool(6);
+        model.finger_down(3, gate.x + 4, gate.y + 4, &mut out);
+        model.finger_up(3, &mut out);
+        assert_eq!(model.settings_picker, Some(SettingsPicker::ArpGate));
+        model.apply_settings_picker(0, &mut out);
+        assert_eq!(model.arp.gate, 50);
+        model.close_settings_picker();
+
+        let arp_out = model.layout.arp_tool(7);
+        // Default ARP out is Both → cycle to Local.
+        assert_eq!(model.arp.out, OutMode::Both);
+        model.finger_down(4, arp_out.x + 4, arp_out.y + 4, &mut out);
+        model.finger_up(4, &mut out);
+        assert!(model.settings_picker.is_none());
+        assert_eq!(model.arp.out, OutMode::Local);
+    }
+
+    #[test]
+    fn pads_chords_song_out_and_qnt_cycle() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+
+        model.set_mode(UiMode::Pads);
+        model.hide_pads_edit_chrome();
+        let pads_out = model.layout.pads_out;
+        assert!(pads_out.w > 0);
+        // Default pads out is Both → Local.
+        assert_eq!(model.pads_out, OutMode::Both);
+        model.finger_down(1, pads_out.x + 4, pads_out.y + 4, &mut out);
+        model.finger_up(1, &mut out);
+        assert!(model.settings_picker.is_none());
+        assert_eq!(model.pads_out, OutMode::Local);
+        assert!(out.take().iter().any(|r| matches!(
+            r,
+            Request::EmitMode { target, mode } if target == "clips" && mode == "local"
+        )));
+
+        let qnt = model.layout.pads_qnt;
+        // Default Bar → Beat → Off.
+        assert_eq!(model.clip_quantize, ClipQuantize::Bar);
+        model.finger_down(2, qnt.x + 4, qnt.y + 4, &mut out);
+        model.finger_up(2, &mut out);
+        assert_eq!(model.clip_quantize, ClipQuantize::Beat);
+        model.finger_down(2, qnt.x + 4, qnt.y + 4, &mut out);
+        model.finger_up(2, &mut out);
+        assert_eq!(model.clip_quantize, ClipQuantize::Off);
+
+        model.set_mode(UiMode::Chords);
+        let chords_out = model.layout.chords_tool(0);
+        // Default Both → Local → Usb.
+        assert_eq!(model.chords_out, OutMode::Both);
+        model.finger_down(3, chords_out.x + 4, chords_out.y + 4, &mut out);
+        model.finger_up(3, &mut out);
+        assert_eq!(model.chords_out, OutMode::Local);
+        model.finger_down(3, chords_out.x + 4, chords_out.y + 4, &mut out);
+        model.finger_up(3, &mut out);
+        assert_eq!(model.chords_out, OutMode::Usb);
+
+        model.set_mode(UiMode::Songs);
+        let song_out = model.layout.song_out;
+        assert_eq!(model.song_out, OutMode::Both);
+        model.finger_down(4, song_out.x + 4, song_out.y + 4, &mut out);
+        model.finger_up(4, &mut out);
+        assert_eq!(model.song_out, OutMode::Local);
+        assert!(out.take().iter().any(|r| matches!(
+            r,
+            Request::EmitMode { target, mode } if target == "clips" && mode == "local"
+        )));
+
+        // KAOSS OUT stays an inline 3-way row in settings (≤3 → not SettingsPicker).
+        assert_eq!(model.kaoss_out, OutMode::Local);
+        assert_eq!(model.kaoss_out.cycle(), OutMode::Usb);
+        assert_eq!(model.kaoss_out.cycle().cycle(), OutMode::Both);
+        model.kaoss_out = OutMode::Both;
+        out.emit_mode("kaoss", model.kaoss_out.wire());
+        assert!(out.take().iter().any(|r| matches!(
+            r,
+            Request::EmitMode { target, mode } if target == "kaoss" && mode == "both"
+        )));
+    }
+
+    #[test]
+    fn fx_settings_aftertouch_toggles() {
+        let mut model = NativeModel::new();
+        model.set_mode(UiMode::Fx);
+        model.fx_settings_open = true;
+        assert!(!model.punch_aftertouch);
+        let mut out = Outbox::new();
+        let after = model.layout.punch_aftertouch();
+        model.finger_down(1, after.x + 8, after.y + 8, &mut out);
+        model.finger_up(1, &mut out);
+        assert!(model.punch_aftertouch);
+        model.finger_down(1, after.x + 8, after.y + 8, &mut out);
+        model.finger_up(1, &mut out);
+        assert!(!model.punch_aftertouch);
+    }
+
+    #[test]
+    fn fx_settings_dry_toggles_and_sends() {
+        let mut model = NativeModel::new();
+        model.set_mode(UiMode::Fx);
+        model.fx_settings_open = true;
+        assert!(!model.punch_dry);
+        let mut out = Outbox::new();
+        let dry = model.layout.punch_dry();
+        model.finger_down(1, dry.x + 8, dry.y + 8, &mut out);
+        model.finger_up(1, &mut out);
+        assert!(model.punch_dry);
+        assert!(
+            out.take()
+                .iter()
+                .any(|r| matches!(r, Request::PunchDry { enabled: true })),
+            "DRY on must send punch_dry"
+        );
+        model.finger_down(1, dry.x + 8, dry.y + 8, &mut out);
+        model.finger_up(1, &mut out);
+        assert!(!model.punch_dry);
+        assert!(
+            out.take()
+                .iter()
+                .any(|r| matches!(r, Request::PunchDry { enabled: false })),
+            "DRY off must send punch_dry"
+        );
+        assert!(!model.capture_session().punch_dry);
+        model.punch_dry = true;
+        assert!(model.capture_session().punch_dry);
     }
 
     #[test]
@@ -13639,7 +18108,15 @@ mod tests {
         model.controller_profile = midi_core::ControllerProfile::smk_37_elite();
         let mut out = Outbox::new();
         model.on_midi_notice(
-            &punch_midi("note_on", Some(36), Some(100), None, None),
+            &MidiNotice {
+                kind: "note_on".into(),
+                channel: midi_core::WIRE_PAD_CHANNEL,
+                note: Some(36),
+                velocity: Some(100),
+                control: None,
+                value: None,
+                controller: Some("smk-37-elite".into()),
+            },
             &mut out,
         );
         assert!(
@@ -13649,6 +18126,84 @@ mod tests {
         assert!(
             !model.punch_armed[4],
             "MPK Bank A bottom-left must stay off"
+        );
+    }
+
+    #[test]
+    fn pads_play_ch10_toggles_phrase_ch1_ignored() {
+        let mut model = NativeModel::new();
+        model.set_mode(UiMode::Pads);
+        model.phrases[0] = pad_with_one_note();
+        let mut out = Outbox::new();
+        model.on_midi_notice(
+            &MidiNotice {
+                kind: "note_on".into(),
+                channel: 0,
+                note: Some(model.controller_profile.note_for_phrase_cell(0)),
+                velocity: Some(100),
+                control: None,
+                value: None,
+                controller: None,
+            },
+            &mut out,
+        );
+        assert!(
+            !model.phrase_playing[0],
+            "ch1 must not launch phrase cell A1"
+        );
+        model.on_midi_notice(
+            &MidiNotice {
+                kind: "note_on".into(),
+                channel: midi_core::WIRE_PAD_CHANNEL,
+                note: Some(model.controller_profile.note_for_phrase_cell(0)),
+                velocity: Some(100),
+                control: None,
+                value: None,
+                controller: None,
+            },
+            &mut out,
+        );
+        assert!(model.phrase_playing[0], "wire ch10 must launch phrase A1");
+        assert!(
+            out.take()
+                .iter()
+                .any(|r| matches!(r, Request::ClipLaunch { slot: 0, .. })),
+        );
+    }
+
+    #[test]
+    fn drums_kit_focus_only_follows_ch10() {
+        let mut model = NativeModel::new();
+        model.set_mode(UiMode::Drums);
+        model.kit_selected = 0;
+        model.on_midi_notice(
+            &MidiNotice {
+                kind: "note_on".into(),
+                channel: 0,
+                note: Some(model.controller_profile.note_for_phrase_cell(4)),
+                velocity: Some(110),
+                control: None,
+                value: None,
+                controller: None,
+            },
+            &mut Outbox::new(),
+        );
+        assert_eq!(model.kit_selected, 0, "ch1 must not move kit selection");
+        model.on_midi_notice(
+            &MidiNotice {
+                kind: "note_on".into(),
+                channel: DRUM_CHANNEL,
+                note: Some(36),
+                velocity: Some(110),
+                control: None,
+                value: None,
+                controller: None,
+            },
+            &mut Outbox::new(),
+        );
+        assert_ne!(
+            model.kit_selected, 0,
+            "wire ch10 kick should focus its kit pad"
         );
     }
 
@@ -13689,15 +18244,129 @@ mod tests {
     }
 
     #[test]
-    fn punch_midi_ignores_keyboard_channel() {
+    fn leaving_fx_resets_pads_to_fx_and_pushes_engine() {
+        let mut model = NativeModel::new();
+        model.set_mode(UiMode::Fx);
+        model.punch_pads_fx = false;
+        let mut out = Outbox::new();
+        model.switch_mode(UiMode::Synth, &mut out);
+        assert!(
+            model.punch_pads_fx,
+            "pads→kit is FX-only; leaving FX must restore pads→FX"
+        );
+        assert!(
+            out.take()
+                .iter()
+                .any(|r| matches!(r, Request::PunchPads { armed: true, .. })),
+        );
+    }
+
+    #[test]
+    fn pad_fx_drums_toggle_round_trips_label_and_send_path() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        model.switch_mode(UiMode::Fx, &mut out);
+        out.take();
+        assert!(model.punch_pads_fx);
+
+        let pads = model.layout.punch_pads();
+        model.finger_down(1, pads.x + 8, pads.y + 8, &mut out);
+        model.finger_up(1, &mut out);
+        assert!(
+            !model.punch_pads_fx,
+            "first tap must flip the button to DRUMS"
+        );
+        let batch = out.take();
+        assert!(
+            batch
+                .iter()
+                .any(|r| matches!(r, Request::PunchPads { armed: false, .. })),
+            "first tap must push pads→kit, got {batch:?}"
+        );
+        model.on_midi_notice(
+            &punch_midi("note_on", Some(40), Some(100), None, None),
+            &mut out,
+        );
+        assert!(
+            !model.punch_armed[0],
+            "DRUMS mode must not arm punch from pad hits"
+        );
+        out.take();
+
+        model.finger_down(2, pads.x + 8, pads.y + 8, &mut out);
+        model.finger_up(2, &mut out);
+        assert!(
+            model.punch_pads_fx,
+            "second tap must restore the PAD FX label"
+        );
+        let batch = out.take();
+        assert!(
+            batch
+                .iter()
+                .any(|r| matches!(r, Request::KnobMap { mode, .. } if mode == "punch")),
+            "re-enable must re-assert MODE_PUNCH, got {batch:?}"
+        );
+        assert!(
+            batch
+                .iter()
+                .any(|r| matches!(r, Request::PunchPads { armed: true, .. })),
+            "second tap must push pads→FX, got {batch:?}"
+        );
+        model.on_midi_notice(
+            &punch_midi("note_on", Some(40), Some(100), None, None),
+            &mut out,
+        );
+        assert!(
+            model.punch_armed[0],
+            "after toggle back to PAD FX, pad hits must arm punch again"
+        );
+    }
+
+    #[test]
+    fn reconnect_while_on_fx_restores_punch_knob_map_and_pads_flag() {
+        let mut model = NativeModel::new();
+        model.connected = false;
+        model.set_mode(UiMode::Fx);
+        model.punch_pads_fx = true;
+        let mut out = Outbox::new();
+        model.note_engine_link(true, &mut out);
+        let batch = out.take();
+        assert!(
+            batch
+                .iter()
+                .any(|r| matches!(r, Request::KnobMap { mode, .. } if mode == "punch")),
+            "reconnect on FX must re-enter MODE_PUNCH, got {batch:?}"
+        );
+        assert!(
+            batch
+                .iter()
+                .any(|r| matches!(r, Request::PunchPads { armed: true, .. })),
+            "reconnect must re-push pads→FX, got {batch:?}"
+        );
+    }
+
+    #[test]
+    fn punch_midi_ignores_non_pad_channel() {
         let mut model = NativeModel::new();
         model.set_mode(UiMode::Fx);
         let mut out = Outbox::new();
-        // Same pad note number on channel 1 (keys) must not arm punch.
         model.on_midi_notice(
             &MidiNotice {
                 kind: "note_on".into(),
                 channel: 0,
+                note: Some(40),
+                velocity: Some(100),
+                control: None,
+                value: None,
+                controller: None,
+            },
+            &mut out,
+        );
+        assert!(!model.punch_armed[0], "ch1 must not arm punch pad 40");
+        model.on_midi_notice(
+            &MidiNotice {
+                kind: "note_on".into(),
+                channel: 2,
                 note: Some(40),
                 velocity: Some(100),
                 control: None,
@@ -13711,7 +18380,7 @@ mod tests {
             out.take()
                 .iter()
                 .all(|r| !matches!(r, Request::PunchFx { .. })),
-            "keyboard channel must not toggle punch"
+            "non-pad channel must not toggle punch"
         );
         model.on_midi_notice(
             &MidiNotice {
@@ -13751,6 +18420,43 @@ mod tests {
             .take()
             .iter()
             .all(|r| !matches!(r, Request::PunchFx { .. })));
+    }
+
+    #[test]
+    fn env_sliders_push_global_adsr() {
+        let mut model = NativeModel::new();
+        model.set_mode(UiMode::Env);
+        let mut out = Outbox::new();
+        // Sustain near bottom → low sustain_level.
+        let sus = model.layout.env_slider(2);
+        model.finger_down(1, sus.x + 8, sus.y + sus.h - 4, &mut out);
+        let batch = out.take();
+        assert!(
+            batch.iter().any(|r| matches!(
+                r,
+                Request::Synth { param, value, .. }
+                    if param == "sustain_level" && *value < 0.15
+            )),
+            "expected sustain_level, got {batch:?}"
+        );
+        assert!(model.env_sustain < 0.15);
+        // Decay near top.
+        let dec = model.layout.env_slider(1);
+        model.finger_down(2, dec.x + 8, dec.y + 4, &mut out);
+        let batch = out.take();
+        assert!(
+            batch.iter().any(|r| matches!(
+                r,
+                Request::Synth { param, value, .. }
+                    if param == "decay" && *value > 0.85
+            )),
+            "expected decay, got {batch:?}"
+        );
+        assert!(model.env_decay > 0.85);
+        let saved = model.capture_session();
+        assert!((saved.env_decay - model.env_decay).abs() < 1e-5);
+        assert!((saved.env_sustain - model.env_sustain).abs() < 1e-5);
+        assert!(model.home_tile_order.contains(&UiMode::Env));
     }
 
     #[test]
@@ -14092,15 +18798,54 @@ mod tests {
                 channel: 0,
                 note: None,
                 velocity: None,
-                control: Some(76),
+                control: Some(75),
                 value: Some(64),
                 controller: None,
             },
             &mut out,
         );
-        assert!((model.fx_voice[3] - 64.0 / 127.0).abs() < 0.02);
-        model.set_mode(UiMode::Fm);
-        let before = model.synth_params[1];
+        assert!((model.synth_width - 64.0 / 127.0).abs() < 0.02);
+    }
+
+    #[test]
+    fn fm_knobs_move_the_on_screen_sliders() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        model.switch_mode(UiMode::Fm, &mut out);
+        out.take();
+        model.on_midi_notice(
+            &MidiNotice {
+                kind: "cc".into(),
+                channel: 0,
+                note: None,
+                velocity: None,
+                control: Some(70),
+                value: Some(127),
+                controller: None,
+            },
+            &mut out,
+        );
+        assert!((model.fm_params[0] - 1.0).abs() < 0.01);
+        let batch = out.take();
+        assert!(batch.iter().any(|r| matches!(
+            r,
+            Request::Synth { param, value, .. } if param == "fm_clang" && *value > 0.99
+        )));
+        model.on_midi_notice(
+            &MidiNotice {
+                kind: "cc".into(),
+                channel: 0,
+                note: None,
+                velocity: None,
+                control: Some(74),
+                value: Some(64),
+                controller: None,
+            },
+            &mut out,
+        );
+        assert!((model.fm_width - 64.0 / 127.0).abs() < 0.02);
+        model.fm_patches_open = true;
+        let before = model.fm_params[1];
         model.on_midi_notice(
             &MidiNotice {
                 kind: "cc".into(),
@@ -14113,7 +18858,7 @@ mod tests {
             },
             &mut out,
         );
-        assert!((model.synth_params[1] - before).abs() < 0.001);
+        assert!((model.fm_params[1] - before).abs() < 0.001);
     }
 
     #[test]
@@ -14200,6 +18945,64 @@ mod tests {
     }
 
     #[test]
+    fn selecting_e_or_f_and_moving_ratio_targets_ops_4_5_and_moves_preview() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        model.switch_mode(UiMode::Fm, &mut out);
+        out.take();
+        for op in [4usize, 5] {
+            let (cx, cy) = model.layout.fm_op_center(op);
+            model.finger_down(1, cx, cy, &mut out);
+            model.finger_up(1, &mut out);
+            assert_eq!(model.fm_selected, op);
+            out.take();
+
+            // Raise OUT so the spare op is a carrier in the WAVE scope.
+            model.set_fm_slider_unit(1, 1.0, &mut out);
+            let before = {
+                let mut cycle = [0.0f32; 256];
+                jambox_core::FmSynth::preview_cycle(model.fm_patch(), &mut cycle);
+                cycle
+            };
+            model.set_fm_slider_unit(0, 0.95, &mut out);
+            let batch = out.take();
+            let mut saw_op = false;
+            let mut saw_clang_after_op = false;
+            for r in &batch {
+                match r {
+                    Request::Synth { param, value, .. } if param == "fm_op" => {
+                        saw_op = (*value - op as f32).abs() < 0.01;
+                    }
+                    Request::Synth { param, value, .. }
+                        if param == "fm_clang" && saw_op && *value > 0.9 =>
+                    {
+                        saw_clang_after_op = true;
+                    }
+                    _ => {}
+                }
+            }
+            assert!(
+                saw_op && saw_clang_after_op,
+                "op {} ratio must send fm_op then fm_clang, got {batch:?}",
+                jambox_core::OP_NAMES[op]
+            );
+            assert!((model.fm_ops[op].ratio - 0.95).abs() < 0.01);
+            let mut after = [0.0f32; 256];
+            jambox_core::FmSynth::preview_cycle(model.fm_patch(), &mut after);
+            let diff: f32 = before
+                .iter()
+                .zip(after.iter())
+                .map(|(a, b)| (a - b).abs())
+                .sum();
+            assert!(
+                diff > 1.0,
+                "op {} ratio must move WAVE preview, diff={diff}",
+                jambox_core::OP_NAMES[op]
+            );
+        }
+    }
+
+    #[test]
     fn drawing_the_same_fm_link_again_erases_it_and_undo_puts_it_back() {
         let mut model = NativeModel::new();
         let mut out = Outbox::new();
@@ -14248,6 +19051,224 @@ mod tests {
         model.finger_up(8, &mut out);
         assert!(model.fm_user_live);
         assert!((model.fm_matrix[0][1] - 0.7).abs() < 0.05);
+    }
+
+    #[test]
+    fn tapping_feedback_ring_inside_op_hit_erases_self_loop() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        model.switch_mode(UiMode::Fm, &mut out);
+        out.take();
+        let clear = model.layout.fm_clear();
+        model.finger_down(9, clear.x + 4, clear.y + 4, &mut out);
+        model.finger_up(9, &mut out);
+
+        let (ax, ay) = model.layout.fm_op_center(0);
+        // Drag off-center then release still on A → feedback self-loop.
+        model.finger_down(1, ax, ay, &mut out);
+        model.finger_move(1, ax + 30, ay, &mut out);
+        model.finger_up(1, &mut out);
+        assert!(
+            model.fm_matrix[0][0] > 0.04,
+            "expected A feedback, got {}",
+            model.fm_matrix[0][0]
+        );
+
+        let ring = model.layout.fm_feedback_ring_radius(model.fm_matrix[0][0]);
+        // Sit just inside the op hit pad but on the ring halo (the broken case).
+        let reach = (Layout::FM_OP_RADIUS + 12) as f32;
+        assert!(
+            ring <= reach + 2.0,
+            "ring {ring} should sit near op hit reach {reach}"
+        );
+        let tap_x = ax + (ring as i32) - 4;
+        let tap_y = ay;
+        assert!(
+            model.layout.fm_op_hit(tap_x, tap_y) == Some(0),
+            "tap must land in FmOp (the steal that blocked erase)"
+        );
+        assert!(
+            model.layout.fm_on_feedback_ring(tap_x, tap_y, 0, model.fm_matrix[0][0]),
+            "tap must count as on the feedback ring"
+        );
+        model.finger_down(2, tap_x, tap_y, &mut out);
+        model.finger_up(2, &mut out);
+        assert_eq!(
+            model.fm_matrix[0][0], 0.0,
+            "tap on feedback ring must erase the self-loop"
+        );
+    }
+
+    #[test]
+    fn redrawing_feedback_self_loop_still_erases() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        model.switch_mode(UiMode::Fm, &mut out);
+        out.take();
+        let clear = model.layout.fm_clear();
+        model.finger_down(9, clear.x + 4, clear.y + 4, &mut out);
+        model.finger_up(9, &mut out);
+        let (ax, ay) = model.layout.fm_op_center(0);
+        model.finger_down(1, ax, ay, &mut out);
+        model.finger_move(1, ax + 30, ay, &mut out);
+        model.finger_up(1, &mut out);
+        assert!(model.fm_matrix[0][0] > 0.04);
+        model.finger_down(2, ax, ay, &mut out);
+        model.finger_move(2, ax + 30, ay, &mut out);
+        model.finger_up(2, &mut out);
+        assert_eq!(model.fm_matrix[0][0], 0.0);
+    }
+
+    #[test]
+    fn tapping_an_fm_wire_erases_that_connection() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        model.switch_mode(UiMode::Fm, &mut out);
+        out.take();
+        // Start from an empty graph so recipe wires don't steal the tap.
+        let clear = model.layout.fm_clear();
+        model.finger_down(9, clear.x + 4, clear.y + 4, &mut out);
+        model.finger_up(9, &mut out);
+        let (ax, ay) = model.layout.fm_op_center(0);
+        let (bx, by) = model.layout.fm_op_center(1);
+        model.finger_down(1, ax, ay, &mut out);
+        model.finger_move(1, bx, by, &mut out);
+        model.finger_up(1, &mut out);
+        assert!((model.fm_matrix[0][1] - 0.7).abs() < 0.05);
+
+        // Peak of the stroked quadratic sits ~14px off the chord (control at +28).
+        let mx = (ax + bx) / 2;
+        let my = (ay + by) / 2 + 14;
+        assert_eq!(
+            model.layout.fm_link_hit(mx, my, &model.fm_matrix),
+            Some((0, 1)),
+            "test point must land on the A→B wire"
+        );
+        model.finger_down(2, mx, my, &mut out);
+        model.finger_up(2, &mut out);
+        assert_eq!(model.fm_matrix[0][1], 0.0, "tap on wire must erase the link");
+    }
+
+    #[test]
+    fn deleting_a_saved_fm_patch_removes_it_from_the_list() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        model.switch_mode(UiMode::Fm, &mut out);
+        out.take();
+        let (ax, ay) = model.layout.fm_op_center(0);
+        let (bx, by) = model.layout.fm_op_center(1);
+        model.finger_down(1, ax, ay, &mut out);
+        model.finger_move(1, bx, by, &mut out);
+        model.finger_up(1, &mut out);
+
+        model.fm_name_open = true;
+        model.fm_name_buf = "TESTPATCH".into();
+        model.commit_fm_name();
+        assert_eq!(model.fm_patches.len(), 1);
+        assert!(model.fm_user_live);
+
+        model.open_fm_patches();
+        let del = model.layout.fm_patch_delete();
+        model.finger_down(2, del.x + 4, del.y + 4, &mut out);
+        model.finger_up(2, &mut out);
+        assert!(model.fm_patches.is_empty(), "DEL must remove the saved patch");
+        assert!(!model.fm_user_live);
+        assert!(model.status_line.contains("deleted"));
+    }
+
+    #[test]
+    fn del_on_factory_recipe_does_not_remove_anything() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        model.switch_mode(UiMode::Fm, &mut out);
+        out.take();
+        model.open_fm_patches();
+        let del = model.layout.fm_patch_delete();
+        model.finger_down(1, del.x + 4, del.y + 4, &mut out);
+        model.finger_up(1, &mut out);
+        assert!(model.fm_patches.is_empty());
+        assert!(model.status_line.contains("select a saved patch"));
+    }
+
+    #[test]
+    fn first_select_of_user_fm_patch_pushes_saved_sustain_not_prior_recipe() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        model.switch_mode(UiMode::Fm, &mut out);
+        out.take();
+
+        // Carrier/mod sustains no stock recipe uses, so a missed push is obvious.
+        const MOD_SUS: f32 = 0.13;
+        const CAR_SUS: f32 = 0.29;
+        let mut ops = [[0.15_f32, 0.0, 0.0, 0.3, 0.0]; 6];
+        ops[0] = [0.52, 0.0, 0.06, 0.10, MOD_SUS];
+        ops[3] = [0.12, 1.0, 0.0, 0.50, CAR_SUS];
+        let mut matrix = [[0.0; 6]; 6];
+        matrix[0][3] = 0.70;
+        model.fm_patches.push(session::FmNamedPatch {
+            name: "SUSTEST".into(),
+            patch: session::FmUserPatch::from_six(ops, matrix),
+        });
+
+        // Sit on E.PIANO first so the live engine recipe ≠ the saved sustains.
+        let open = model.layout.fm_patch_button();
+        model.finger_down(1, open.x + 4, open.y + 4, &mut out);
+        model.finger_up(1, &mut out);
+        let grid = model.layout.fm_patch_grid(jambox_core::FM_RECIPE_COUNT + 1);
+        let epiano = grid.cell_rect(1, 0);
+        model.finger_down(2, epiano.x + 4, epiano.y + 4, &mut out);
+        model.finger_up(2, &mut out);
+        out.take();
+        assert_eq!(model.fm_recipe, 1);
+        let prior_car = model.fm_ops[3].sustain;
+        assert!(
+            (prior_car - CAR_SUS).abs() > 0.2,
+            "precondition: prior recipe sustain {prior_car} must differ from saved {CAR_SUS}"
+        );
+
+        // First select of the user patch — previously kept the prior recipe's sustain.
+        let user = grid.cell_rect(jambox_core::FM_RECIPE_COUNT, 0);
+        model.finger_down(3, user.x + 4, user.y + 4, &mut out);
+        model.finger_up(3, &mut out);
+        assert!(model.fm_user_live);
+        assert!((model.fm_ops[3].sustain - CAR_SUS).abs() < 0.01);
+        assert!((model.fm_ops[0].sustain - MOD_SUS).abs() < 0.01);
+
+        let batch = out.take();
+        assert!(
+            !batch.iter().any(|r| matches!(
+                r,
+                Request::Synth { param, .. } if param == "fm_recipe"
+            )),
+            "user patch must not reset via fm_recipe on first select: {batch:?}"
+        );
+        let mut sustains = Vec::new();
+        let mut cur_op: Option<usize> = None;
+        for r in &batch {
+            match r {
+                Request::Synth { param, value, .. } if param == "fm_op" => {
+                    cur_op = Some(value.round() as usize);
+                }
+                Request::Synth { param, value, .. } if param == "fm_sustain" => {
+                    if let Some(op) = cur_op {
+                        sustains.push((op, *value));
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert!(
+            sustains
+                .iter()
+                .any(|(op, v)| *op == 3 && (*v - CAR_SUS).abs() < 0.01),
+            "expected op D sustain {CAR_SUS}, got {sustains:?}"
+        );
+        assert!(
+            sustains
+                .iter()
+                .any(|(op, v)| *op == 0 && (*v - MOD_SUS).abs() < 0.01),
+            "expected op A sustain {MOD_SUS}, got {sustains:?}"
+        );
     }
 
     #[test]
@@ -14303,11 +19324,20 @@ mod tests {
     }
 
     #[test]
-    fn leaving_fm_disables_the_playground() {
+    fn leaving_fm_keeps_fm_voice_until_synth_page() {
         let mut model = NativeModel::new();
         let mut out = Outbox::new();
         model.switch_mode(UiMode::Fm, &mut out);
         out.take();
+        model.switch_mode(UiMode::Kaoss, &mut out);
+        let batch = out.take();
+        assert!(
+            batch.iter().any(|r| matches!(
+                r,
+                Request::Synth { param, value, .. } if param == "fm_enable" && *value > 0.5
+            )),
+            "FM melody must stick after leaving the FM page: {batch:?}"
+        );
         model.switch_mode(UiMode::Synth, &mut out);
         let batch = out.take();
         assert!(batch.iter().any(|r| matches!(
@@ -14317,12 +19347,112 @@ mod tests {
     }
 
     #[test]
+    fn seq_fm_take_uploads_fm_clip_voice() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        model.switch_mode(UiMode::Fm, &mut out);
+        out.take();
+        model.seq.bpm = 120.0;
+        assert!(matches!(
+            model.seq.toggle_record(),
+            crate::seq::SeqAction::Stop
+        ));
+        let key = model.layout.synth_keyboard_white_rect(0);
+        model.finger_down(1, key.x + 4, key.y + 4, &mut out);
+        model.finger_up(1, &mut out);
+        let action = model.seq.toggle_record();
+        model.apply_seq_action(action, &mut out);
+        let voice = clip_load_voice_for(&out.take(), SEQ_CLIP_SLOT).expect("seq clip");
+        assert!(
+            voice.fm,
+            "FM backbone must bake fm=true on the SEQ clip"
+        );
+        assert!(model.seq.baked_fm == Some(true));
+    }
+
+    #[test]
+    fn leaving_drums_keeps_latched_note_repeat() {
+        let mut model = NativeModel::new();
+        model.set_mode(UiMode::Drums);
+        model.drum_repeat[jambox_core::DrumModel::Kick.index()] = RepeatDivisionChoice::Eighth;
+        model.drum_repeat_lock = true;
+        model.repeat_latched[jambox_core::DrumModel::Kick.index()] = true;
+        model.repeat_capture_note[jambox_core::DrumModel::Kick.index()] = 36;
+        let mut out = Outbox::new();
+        model.switch_mode(UiMode::Kaoss, &mut out);
+        let batch = out.take();
+        assert!(
+            !batch.iter().any(|r| matches!(r, Request::Repeat { .. })),
+            "leaving KIT must not stop latched repeats: {batch:?}"
+        );
+        assert!(model.repeat_latched[jambox_core::DrumModel::Kick.index()]);
+    }
+
+    #[test]
+    fn repeat_lock_two_pads_retap_independently() {
+        let mut model = NativeModel::new();
+        model.set_mode(UiMode::Drums);
+        model.drum_repeat[jambox_core::DrumModel::Kick.index()] = RepeatDivisionChoice::Eighth;
+        model.drum_repeat[jambox_core::DrumModel::Snare.index()] = RepeatDivisionChoice::Eighth;
+        let mut out = Outbox::new();
+        let lock = model.layout.kit_repeat_lock;
+        model.finger_down(1, lock.x + 4, lock.y + 4, &mut out);
+        model.finger_up(1, &mut out);
+        out.take();
+        let kick = model.layout.kit_pad_cell(4);
+        let kick_note = 36u8;
+        let snare_note = 45u8;
+        let snare = (0..16)
+            .map(|i| model.layout.kit_pad_cell(i))
+            .find(|cell| {
+                matches!(
+                    model.layout.hit(UiMode::Drums, cell.x + 4, cell.y + 4),
+                    Hit::Drum { note, .. } if note == snare_note
+                )
+            })
+            .expect("snare pad cell");
+        for (finger, pad) in [(2, kick), (3, snare)] {
+            model.finger_down(finger, pad.x + 4, pad.y + 4, &mut out);
+            model.finger_up(finger, &mut out);
+        }
+        out.take();
+        assert!(model.repeat_latched[jambox_core::DrumModel::Kick.index()]);
+        assert!(model.repeat_latched[jambox_core::DrumModel::Snare.index()]);
+        model.finger_down(4, snare.x + 4, snare.y + 4, &mut out);
+        model.finger_up(4, &mut out);
+        let batch = out.take();
+        assert!(batch.iter().any(|r| matches!(
+            r,
+            Request::Repeat {
+                phase: RepeatPhase::Up,
+                note: snare_note,
+                ..
+            }
+        )));
+        assert!(!model.repeat_latched[jambox_core::DrumModel::Snare.index()]);
+        assert!(model.repeat_latched[jambox_core::DrumModel::Kick.index()]);
+        model.finger_down(5, kick.x + 4, kick.y + 4, &mut out);
+        model.finger_up(5, &mut out);
+        assert!(out.take().iter().any(|r| matches!(
+            r,
+            Request::Repeat {
+                phase: RepeatPhase::Up,
+                note: kick_note,
+                ..
+            }
+        )));
+        assert!(!model.repeat_latched[jambox_core::DrumModel::Kick.index()]);
+    }
+
+    #[test]
     fn home_touch_scroll_reaches_settings() {
         let mut model = NativeModel::new();
         let mut out = Outbox::new();
         model.set_mode(UiMode::Home);
         let settings_idx = crate::layout::HOME_TILES.len() - 1;
-        let settings = model.layout.home_tile(settings_idx, 0);
+        let scroll = model.layout.home_max_scroll(crate::layout::HOME_TILES.len());
+        model.home_scroll = scroll;
+        let settings = model.layout.home_tile(settings_idx, scroll);
         let px = settings.x + settings.w / 2;
         let py = settings.y + settings.h / 2;
         model.finger_down(1, px, py, &mut out);
@@ -14773,6 +19903,13 @@ mod tests {
         model.finger_up(1, &mut out);
         assert!(!model.fx_settings_open, "BACK should close FX settings");
         assert_eq!(model.mode, UiMode::Fx);
+
+        model.set_mode(UiMode::Effects);
+        model.effects_edit = Some(3);
+        model.finger_down(1, back.x + 8, back.y + 8, &mut out);
+        model.finger_up(1, &mut out);
+        assert!(model.effects_edit.is_none(), "BACK should close EFFECTS edit");
+        assert_eq!(model.mode, UiMode::Effects);
     }
 
     #[test]
@@ -14886,9 +20023,66 @@ mod tests {
         assert!(model.seq.cue_beep, "BEEP should latch on");
         let reqs = out.take();
         assert!(
-            reqs.iter().any(|r| matches!(r, Request::ClipLoad { .. })),
-            "turning BEEP on should reload the looping clip, got {reqs:?}"
+            reqs.iter().any(|r| matches!(r, Request::SeqCueBeep { enabled: true })),
+            "turning BEEP on should sync the engine sine click, got {reqs:?}"
         );
+        assert!(
+            !reqs.iter().any(|r| matches!(r, Request::ClipLoad { .. })),
+            "BEEP must not rewrite the clip, got {reqs:?}"
+        );
+    }
+
+    #[test]
+    fn seq_grid_is_own_page_linked_from_seq() {
+        let mut model = NativeModel::new();
+        model.set_mode(UiMode::Seq);
+        model.seq.seed_playing_backbone(
+            vec![crate::seq::RecEvent {
+                t: 0.0,
+                on: true,
+                channel: 9,
+                note: 36,
+                velocity: 100,
+            }],
+            1.0,
+        );
+        assert!(model.seq.backbone_grid_allowed());
+        let mut out = Outbox::new();
+
+        let grid_btn = model.layout.seq_grid_mode;
+        model.finger_down(1, grid_btn.x + 4, grid_btn.y + 4, &mut out);
+        model.finger_up(1, &mut out);
+        assert_eq!(model.mode, UiMode::SeqGrid);
+        assert!(model.can_nav_back());
+
+        // Beat-4 snare: place a hit without starting SEQ page PLAY.
+        let snare_row = 13usize;
+        let beat4 = 12usize;
+        let cell = model.layout.seq_backbone_grid_cell(beat4, snare_row);
+        let seq_play = model.layout.seq_play;
+        assert!(
+            !seq_play.contains(cell.x + cell.w / 2, cell.y + cell.h / 2)
+                || matches!(
+                    model.layout.hit(
+                        UiMode::SeqGrid,
+                        cell.x + cell.w / 2,
+                        cell.y + cell.h / 2
+                    ),
+                    Hit::SeqBackboneGrid { .. }
+                )
+        );
+        model.finger_down(2, cell.x + cell.w / 2, cell.y + cell.h / 2, &mut out);
+        model.finger_up(2, &mut out);
+        assert!(
+            model
+                .seq
+                .backbone_grid_cell_on(beat4, snare_row, &model.controller_profile),
+            "snare on beat 4 should land on the SeqGrid page"
+        );
+        assert_eq!(model.mode, UiMode::SeqGrid);
+
+        model.nav_back(&mut out);
+        assert_eq!(model.mode, UiMode::Seq);
     }
 
     #[test]
@@ -14977,7 +20171,7 @@ mod tests {
         model.morph_a = 3;
         model.morph_b = 4;
         model.synth_params[0] = 0.7;
-        model.fx_voice = [0.2, 0.4, 0.6, 0.8];
+        model.fx_voice = [0.2, 0.4, 0.6, 0.8, 0.0, 0.0];
         model.release_drift = 0.9;
         let reqs = edit_pad_and_tap_voice(&mut model, &mut out, 5);
         assert!(model.phrases[5].voice_locked);
@@ -15026,6 +20220,84 @@ mod tests {
             let back = crate::phrases::pad_from_file(&file, 120.0);
             assert_eq!(back.voice_locked, locked);
         }
+    }
+
+    #[test]
+    fn fm_pad_record_uploads_fm_clip_voice_not_wavetable() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        model.melody_fm = true;
+        model.set_mode(UiMode::Pads);
+        model.pads_edit = true;
+        model.show_pads_edit_chrome();
+        model.pads_selected = 3;
+        model.pads_recording = Some(3);
+        model.pad_rec_started = Some(Instant::now());
+        model.push_pad_rec_at(true, 0, 36, 100, 0.0);
+        model.push_pad_rec_at(false, 0, 36, 0, 0.4);
+        model.finish_pad_record(3, &mut out);
+        assert!(model.phrases[3].fm, "pad must store FM flag from live voice");
+        let voice = clip_load_voice_for(&out.take(), 3).expect("pad clip upload");
+        assert!(voice.fm, "engine upload must request FM, not wavetable");
+        assert!(voice.locked);
+    }
+
+    #[test]
+    fn seq_to_pad_keeps_baked_fm_voice() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        model.melody_fm = false; // live UI may have left FM
+        model.seq.bpm = 120.0;
+        model.seq.baked_fm = Some(true);
+        model.seq.seed_playing_backbone(
+            vec![crate::seq::RecEvent {
+                t: 0.0,
+                on: true,
+                channel: 0,
+                note: 36,
+                velocity: 100,
+            }],
+            1.0,
+        );
+        model.finish_seq_to_pad(1, &mut out);
+        assert!(model.phrases[1].fm, "SEQ→PAD must prefer baked_fm");
+        let voice = clip_load_voice_for(&out.take(), 1).expect("seq→pad upload");
+        assert!(voice.fm);
+    }
+
+    #[test]
+    fn voice_lock_captures_live_fm_flag() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        model.melody_fm = true;
+        model.phrases[4] = pad_with_one_note();
+        model.phrases[4].voice_locked = false;
+        model.phrases[4].fm = false;
+        let reqs = edit_pad_and_tap_voice(&mut model, &mut out, 4);
+        assert!(model.phrases[4].voice_locked);
+        assert!(model.phrases[4].fm);
+        let voice = clip_load_voice_for(&reqs, 4).expect("clip reload");
+        assert!(voice.fm);
+    }
+
+    #[test]
+    fn pad_name_persists_via_name_overlay() {
+        let mut model = NativeModel::new();
+        model.set_mode(UiMode::Pads);
+        model.pads_edit = true;
+        model.show_pads_edit_chrome();
+        model.pads_selected = 2;
+        model.phrases[2] = pad_with_one_note();
+        model.open_pad_name();
+        assert!(model.pad_name_open);
+        model.pad_name_buf = "FM BASS".into();
+        model.commit_pad_name();
+        assert!(!model.pad_name_open);
+        assert_eq!(model.phrases[2].name, "FM BASS");
+        assert_eq!(
+            crate::phrases::pad_title(2, &model.phrases[2]),
+            "A3 FM BASS"
+        );
     }
 
     fn seq_launch_grids(reqs: &[Request]) -> Vec<String> {
@@ -15141,12 +20413,12 @@ mod tests {
         let action = model.seq.toggle_record();
         model.apply_seq_action(action, &mut out);
         let kick = model.layout.kit_pad_cell(4);
-        let tom = model.layout.kit_pad_cell(5);
-        for (id, cell) in [(1, kick), (2, tom), (3, kick)] {
+        let a6 = model.layout.kit_pad_cell(5);
+        for (id, cell) in [(1, kick), (2, a6), (3, kick)] {
             model.finger_down(id, cell.x + 4, cell.y + 4, &mut out);
             model.finger_up(id, &mut out);
         }
-        assert_eq!(model.seq.recorded_on_notes(), vec![36, 45, 36]);
+        assert_eq!(model.seq.recorded_on_notes(), vec![36, 37, 36]);
     }
 
     #[test]
@@ -15189,7 +20461,7 @@ mod tests {
     }
 
     #[test]
-    fn map_in_cycles_usb_ports_and_selects_them() {
+    fn map_in_opens_picker_and_row_still_selects() {
         let mut model = NativeModel::new();
         let mut out = Outbox::new();
         model.midi_inputs = vec![
@@ -15202,6 +20474,9 @@ mod tests {
         let inn = model.layout.map_in;
         model.finger_down(1, inn.x + 8, inn.y + 8, &mut out);
         model.finger_up(1, &mut out);
+        assert_eq!(model.settings_picker, Some(SettingsPicker::MapIn));
+        // index 0 = ALL, then hardware ports (Through skipped): U2MIDI, MPK
+        model.apply_settings_picker(1, &mut out);
         assert!(model.midi_in_filter.contains("U2MIDI"));
         let batch = out.take();
         assert!(batch.iter().any(|r| matches!(
@@ -15211,6 +20486,7 @@ mod tests {
                 ..
             } if s.contains("U2MIDI")
         )));
+        model.close_settings_picker();
         let row = model.layout.map_in_row(2);
         model.finger_down(2, row.x + 8, row.y + 8, &mut out);
         model.finger_up(2, &mut out);
@@ -15301,11 +20577,18 @@ mod tests {
         model.finger_down(2, latch.x + 4, latch.y + 4, &mut out);
         model.finger_up(2, &mut out);
         assert!(model.arp.latch);
-        let oct_plus = model.layout.arp_tool(4);
+        let oct_plus = model.layout.arp_tool(5);
         let before = model.arp.octaves;
         model.finger_down(3, oct_plus.x + 4, oct_plus.y + 4, &mut out);
         model.finger_up(3, &mut out);
         assert_eq!(model.arp.octaves, before + 1);
+        assert_eq!(
+            model.status_line,
+            format!(
+                "ARP octaves {}",
+                crate::arp::ArpUi::octaves_display(model.arp.octaves)
+            )
+        );
         let empty = model.layout.arp_step(8, 16);
         let len = model.arp.len;
         model.finger_down(4, empty.x + 4, empty.y + 4, &mut out);
@@ -15318,6 +20601,150 @@ mod tests {
         assert!(batch
             .iter()
             .any(|r| matches!(r, Request::SetArp { latch: true, .. })));
+    }
+
+    #[test]
+    fn leave_arp_mode_keeps_latched_arp_running() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        model.switch_mode(UiMode::Arp, &mut out);
+        model.arp.latch = true;
+        assert!(!model.arp.feed_outside, "default OVER: no outside feed");
+        model.arp.len = 3;
+        model.arp.steps[0] = 0;
+        model.arp.steps[1] = 4;
+        model.arp.steps[2] = 7;
+        out.take();
+
+        model.switch_mode(UiMode::Synth, &mut out);
+        let batch = out.take();
+        assert!(
+            !batch
+                .iter()
+                .any(|r| matches!(r, Request::SetArp { enabled: false, .. })),
+            "latched leave must not disable the engine: {batch:?}"
+        );
+        assert!(
+            batch.iter().any(|r| matches!(
+                r,
+                Request::SetArp {
+                    enabled: true,
+                    latch: true,
+                    capture: false,
+                    ..
+                }
+            )),
+            "default OVER leave must keep playback and disarm capture: {batch:?}"
+        );
+        assert!(
+            !batch.iter().any(|r| matches!(r, Request::AllNotesOff)),
+            "latched leave must not silence: {batch:?}"
+        );
+        assert!(model.arp.latch);
+        assert_eq!(model.mode, UiMode::Synth);
+
+        model.switch_mode(UiMode::Arp, &mut out);
+        let batch = out.take();
+        assert!(
+            batch.iter().any(|r| matches!(
+                r,
+                Request::SetArp {
+                    enabled: true,
+                    latch: true,
+                    capture: true,
+                    ..
+                }
+            )),
+            "re-enter should reaffirm enabled+latch+capture: {batch:?}"
+        );
+        assert!(model.arp.latch);
+        assert!(model.status_line.contains("LATCH"));
+        assert_eq!(model.arp.len, 3);
+        assert_eq!(&model.arp.steps[..3], &[0, 4, 7]);
+    }
+
+    #[test]
+    fn leave_arp_with_feed_keeps_capture_armed() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        model.switch_mode(UiMode::Arp, &mut out);
+        model.arp.latch = true;
+        model.arp.feed_outside = true;
+        out.take();
+
+        model.switch_mode(UiMode::Chords, &mut out);
+        let batch = out.take();
+        assert!(
+            batch.iter().any(|r| matches!(
+                r,
+                Request::SetArp {
+                    enabled: true,
+                    latch: true,
+                    capture: true,
+                    ..
+                }
+            )),
+            "FEED leave must keep capture armed: {batch:?}"
+        );
+    }
+
+    #[test]
+    fn arp_feed_outside_toggle_on_tool_row() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        model.set_mode(UiMode::Arp);
+        assert!(!model.arp.feed_outside);
+        let feed = model.layout.arp_tool(1);
+        assert_eq!(
+            model.layout.hit(UiMode::Arp, feed.x + 4, feed.y + 4),
+            Hit::ArpFeedOutside
+        );
+        model.finger_down(1, feed.x + 4, feed.y + 4, &mut out);
+        model.finger_up(1, &mut out);
+        assert!(model.arp.feed_outside);
+        assert!(model.status_line.contains("FEED"));
+        model.finger_down(2, feed.x + 4, feed.y + 4, &mut out);
+        model.finger_up(2, &mut out);
+        assert!(!model.arp.feed_outside);
+        assert!(model.status_line.contains("OVER"));
+    }
+
+    #[test]
+    fn leave_arp_mode_stops_unlatched_arp() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        model.switch_mode(UiMode::Arp, &mut out);
+        assert!(!model.arp.latch);
+        out.take();
+
+        model.switch_mode(UiMode::Home, &mut out);
+        let batch = out.take();
+        assert!(
+            batch
+                .iter()
+                .any(|r| matches!(r, Request::SetArp { enabled: false, .. })),
+            "unlatched leave must disable the engine: {batch:?}"
+        );
+        assert!(
+            batch.iter().any(|r| matches!(r, Request::AllNotesOff)),
+            "unlatched leave must silence: {batch:?}"
+        );
+    }
+
+    #[test]
+    fn panic_disables_latched_arp() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        model.arp.latch = true;
+        model.panic_ui_state(&mut out);
+        let batch = out.take();
+        assert!(!model.arp.latch);
+        assert!(
+            batch
+                .iter()
+                .any(|r| matches!(r, Request::SetArp { enabled: false, .. })),
+            "panic must disarm the arp engine: {batch:?}"
+        );
     }
 
     fn rects_disjoint(a: Rect, b: Rect) -> bool {
@@ -15536,5 +20963,331 @@ mod tests {
         model.finger_up(30, &mut out);
         assert!(model.power_menu_open, "power still wins over the sheet");
         assert!(!model.kaoss_bpm_open);
+    }
+
+    #[test]
+    fn home_edit_button_toggles_layout_editor() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        model.set_mode(UiMode::Home);
+        assert!(!model.home_edit);
+        assert_eq!(
+            model.home_tile_order,
+            crate::layout::default_home_tile_order()
+        );
+        let edit = model.layout.home_edit_btn(model.home_scroll);
+        model.finger_down(1, edit.x + 4, edit.y + 4, &mut out);
+        model.finger_up(1, &mut out);
+        assert!(model.home_edit);
+        model.finger_down(2, edit.x + 4, edit.y + 4, &mut out);
+        model.finger_up(2, &mut out);
+        assert!(!model.home_edit);
+    }
+
+    #[test]
+    fn home_edit_drag_scrolls_chrome_with_tiles_instead_of_tapping() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        model.set_mode(UiMode::Home);
+        let edit = model.layout.home_edit_btn(0);
+        let start_y = edit.y + 4;
+        model.finger_down(1, edit.x + 4, start_y, &mut out);
+        model.finger_move(1, edit.x + 4, start_y - 40, &mut out);
+        model.finger_up(1, &mut out);
+        assert!(!model.home_edit, "drag on EDIT must scroll, not toggle");
+        assert!(
+            model.home_scroll >= 30,
+            "home chrome scroll should track the drag, got {}",
+            model.home_scroll
+        );
+        let edit_now = model.layout.home_edit_btn(model.home_scroll);
+        assert!(
+            edit_now.y < edit.y,
+            "EDIT button must move with the tiles"
+        );
+    }
+
+    #[test]
+    fn kaoss_settings_drag_on_button_scrolls_without_activating() {
+        let mut model = model_on_kaoss();
+        let mut out = Outbox::new();
+        model.open_kaoss_settings();
+        assert!(model.kaoss_settings_open);
+        let before_show_all = model.kaoss_show_all;
+        let btn = model
+            .layout
+            .kaoss_settings_row(Layout::KAOSS_SET_SHOW_ALL_Y, 0, 48);
+        let start_y = btn.y + 8;
+        model.finger_down(1, btn.x + 8, start_y, &mut out);
+        model.finger_move(1, btn.x + 8, start_y - 50, &mut out);
+        model.finger_up(1, &mut out);
+        assert_eq!(
+            model.kaoss_show_all, before_show_all,
+            "drag starting on a settings button must not toggle it"
+        );
+        assert!(
+            model.kaoss_settings_scroll >= 40,
+            "expected scroll from button drag, got {}",
+            model.kaoss_settings_scroll
+        );
+    }
+
+    #[test]
+    fn kaoss_settings_tap_on_button_still_activates() {
+        let mut model = model_on_kaoss();
+        let mut out = Outbox::new();
+        model.open_kaoss_settings();
+        let before = model.kaoss_show_all;
+        let btn = model
+            .layout
+            .kaoss_settings_row(Layout::KAOSS_SET_SHOW_ALL_Y, 0, 48);
+        model.finger_down(1, btn.x + 8, btn.y + 8, &mut out);
+        model.finger_up(1, &mut out);
+        assert_ne!(model.kaoss_show_all, before);
+        assert_eq!(model.kaoss_settings_scroll, 0);
+    }
+
+    #[test]
+    fn home_tile_drag_reorders_and_session_roundtrips() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        model.set_mode(UiMode::Home);
+        let edit = model.layout.home_edit_btn(model.home_scroll);
+        model.finger_down(1, edit.x + 4, edit.y + 4, &mut out);
+        model.finger_up(1, &mut out);
+        assert!(model.home_edit);
+
+        let from = model.home_tile_order.iter().position(|m| *m == UiMode::Kaoss)
+            .expect("kaoss");
+        let to = 0usize;
+        assert_ne!(from, to);
+        let src = model.layout.home_grid_for(model.home_tile_order.len())
+            .cell_rect(from, 0);
+        let dst = model.layout.home_grid_for(model.home_tile_order.len())
+            .cell_rect(to, 0);
+        model.finger_down(2, src.x + 8, src.y + 8, &mut out);
+        // Move past scroll thresh so the gesture becomes a drag.
+        model.finger_move(2, src.x + 8, src.y + 8 - 20, &mut out);
+        model.finger_move(2, dst.x + 8, dst.y + 8, &mut out);
+        model.finger_up(2, &mut out);
+        assert_eq!(model.home_tile_order[0], UiMode::Kaoss);
+
+        // DONE persists.
+        model.finger_down(3, edit.x + 4, edit.y + 4, &mut out);
+        model.finger_up(3, &mut out);
+        assert!(!model.home_edit);
+
+        let saved = model.capture_session();
+        assert_eq!(saved.home_tiles.first().map(String::as_str), Some("kaoss"));
+        let mut fresh = NativeModel::new();
+        fresh.apply_session(&saved, &mut out);
+        assert_eq!(fresh.home_tile_order[0], UiMode::Kaoss);
+        assert_eq!(fresh.home_tile_order.len(), crate::layout::HOME_TILES.len());
+        // Tapping slot 0 now opens Kaoss.
+        fresh.set_mode(UiMode::Home);
+        let tile = fresh
+            .layout
+            .home_grid_for(fresh.home_tile_order.len())
+            .cell_rect(0, 0);
+        fresh.finger_down(4, tile.x + 8, tile.y + 8, &mut out);
+        fresh.finger_up(4, &mut out);
+        assert_eq!(fresh.mode, UiMode::Kaoss);
+    }
+
+    #[test]
+    fn home_tile_order_merges_new_shipping_tiles_on_load() {
+        let mut out = Outbox::new();
+        let mut s = NativeModel::new().capture_session();
+        // Pretend an older build only knew a few tiles.
+        s.home_tiles = vec!["kaoss".into(), "synth".into()];
+        let mut model = NativeModel::new();
+        model.apply_session(&s, &mut out);
+        assert_eq!(model.home_tile_order[0], UiMode::Kaoss);
+        assert_eq!(model.home_tile_order[1], UiMode::Synth);
+        assert_eq!(model.home_tile_order.len(), crate::layout::HOME_TILES.len());
+        assert!(model.home_tile_order.contains(&UiMode::Wave));
+        assert!(model.home_tile_order.contains(&UiMode::Settings));
+    }
+
+    #[test]
+    fn kaoss_destroy_scream_drives_isolator_and_drive() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        model.set_mode(UiMode::Kaoss);
+        let scream = kaoss_ui::KAOSS_PROGRAMS
+            .iter()
+            .position(|p| p.id == "scream")
+            .expect("scream program");
+        model.set_kaoss_program(scream, &mut out);
+        let prog = kaoss_ui::program(model.kaoss_program);
+        assert!(prog.uses_punch_destroy());
+        let pad = model.layout.kaoss;
+        // Left side + top → LPF isolator + drive scream.
+        model.finger_down(1, pad.x + pad.w / 8, pad.y + 8, &mut out);
+        assert!(
+            model.punch_amount[jambox_core::PUNCH_LPF as usize] > 0.2,
+            "left X should engage LPF"
+        );
+        assert!(model.fx_voice[0] > 0.5, "top Y should raise drive");
+        let batch = out.take();
+        assert!(
+            batch.iter().any(|r| matches!(
+                r,
+                Request::PunchFx {
+                    slot: s,
+                    ..
+                } if *s == jambox_core::PUNCH_LPF
+            )),
+            "expected punch LPF: {batch:?}"
+        );
+        model.finger_up(1, &mut out);
+        assert!(
+            model.punch_amount[jambox_core::PUNCH_LPF as usize] < 0.05
+                || !model.punch_armed[jambox_core::PUNCH_LPF as usize],
+            "lift should spring Punch isolator"
+        );
+    }
+
+    #[test]
+    fn kaoss_destroy_vinyl_drives_tape_and_crush() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        model.set_mode(UiMode::Kaoss);
+        let vinyl = kaoss_ui::KAOSS_PROGRAMS
+            .iter()
+            .position(|p| p.id == "vinyl")
+            .expect("vinyl program");
+        model.set_kaoss_program(vinyl, &mut out);
+        let pad = model.layout.kaoss;
+        // Right-ish + top → tape slowdown + crush.
+        model.finger_down(1, pad.x + (pad.w * 3) / 4, pad.y + 8, &mut out);
+        assert!(
+            model.punch_amount[jambox_core::PUNCH_TAPE as usize] > 0.4,
+            "right X should raise TAPE"
+        );
+        assert!(
+            model.punch_amount[jambox_core::PUNCH_CRUSH as usize] > 0.5,
+            "top Y should raise CRUSH"
+        );
+        let batch = out.take();
+        assert!(
+            batch.iter().any(|r| matches!(
+                r,
+                Request::PunchFx {
+                    slot: s,
+                    ..
+                } if *s == jambox_core::PUNCH_TAPE
+            )),
+            "expected punch TAPE: {batch:?}"
+        );
+        assert!(
+            batch.iter().any(|r| matches!(
+                r,
+                Request::PunchFx {
+                    slot: s,
+                    ..
+                } if *s == jambox_core::PUNCH_CRUSH
+            )),
+            "expected punch CRUSH: {batch:?}"
+        );
+        model.finger_up(1, &mut out);
+        assert!(
+            model.punch_amount[jambox_core::PUNCH_TAPE as usize] < 0.05
+                || !model.punch_armed[jambox_core::PUNCH_TAPE as usize],
+            "lift should spring Punch tape"
+        );
+    }
+
+    #[test]
+    fn kaoss_destroy_drop_drives_drop_and_isolator() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        model.set_mode(UiMode::Kaoss);
+        let drop = kaoss_ui::KAOSS_PROGRAMS
+            .iter()
+            .position(|p| p.id == "drop")
+            .expect("drop program");
+        model.set_kaoss_program(drop, &mut out);
+        let pad = model.layout.kaoss;
+        // Far right + bottom-ish Y → drop amount + HPF isolator (Y above center).
+        model.finger_down(1, pad.x + (pad.w * 7) / 8, pad.y + pad.h / 8, &mut out);
+        assert!(
+            model.punch_amount[jambox_core::PUNCH_DROP as usize] > 0.5,
+            "right X should raise DROP"
+        );
+        assert!(
+            model.punch_amount[jambox_core::PUNCH_HPF as usize] > 0.2
+                || model.punch_amount[jambox_core::PUNCH_LPF as usize] > 0.2,
+            "Y off-center should engage isolator"
+        );
+        let batch = out.take();
+        assert!(
+            batch.iter().any(|r| matches!(
+                r,
+                Request::PunchFx {
+                    slot: s,
+                    ..
+                } if *s == jambox_core::PUNCH_DROP
+            )),
+            "expected punch DROP: {batch:?}"
+        );
+        model.finger_up(1, &mut out);
+    }
+
+    #[test]
+    fn kaoss_destroy_scream_index_stable_after_slice_retirement() {
+        // SCREAM was appended before SLICE; VINYL takes the old SLICE index so
+        // saved kaoss_program / favs for SCREAM keep working.
+        let scream = kaoss_ui::KAOSS_PROGRAMS
+            .iter()
+            .position(|p| p.id == "scream")
+            .expect("scream");
+        let vinyl = kaoss_ui::KAOSS_PROGRAMS
+            .iter()
+            .position(|p| p.id == "vinyl")
+            .expect("vinyl");
+        assert_eq!(vinyl, scream + 1, "VINYL replaces retired SLICE slot");
+        assert!(!kaoss_ui::KAOSS_PROGRAMS.iter().any(|p| p.id == "slice"));
+    }
+
+    #[test]
+    fn kaoss_prog_favs_assign_recall_clear_and_persist() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        model.set_mode(UiMode::Kaoss);
+        // Fav chips only hit while program select is open.
+        model.toggle_kaoss_picker(KaossPicker::Program);
+        // Clear F1 so assign path is exercised.
+        model.kaoss_prog_favs[0] = kaoss_ui::KAOSS_FAV_EMPTY;
+        let lead = kaoss_ui::KAOSS_PROGRAMS
+            .iter()
+            .position(|p| p.id == "lead")
+            .unwrap();
+        model.set_kaoss_program(lead, &mut out);
+        let f1 = model.layout.kaoss_fav_cell(0);
+        tap(&mut model, 1, f1, &mut out);
+        assert_eq!(model.kaoss_prog_favs[0] as usize, lead);
+
+        let filter = kaoss_ui::KAOSS_PROGRAMS
+            .iter()
+            .position(|p| p.id == "filter")
+            .unwrap();
+        model.set_kaoss_program(filter, &mut out);
+        tap(&mut model, 2, f1, &mut out);
+        assert_eq!(model.kaoss_program, lead, "F1 should recall LEAD");
+
+        tap(&mut model, 3, f1, &mut out);
+        assert_eq!(
+            model.kaoss_prog_favs[0],
+            kaoss_ui::KAOSS_FAV_EMPTY,
+            "tap active fav clears"
+        );
+
+        model.kaoss_prog_favs[0] = filter as u16;
+        let saved = model.capture_session();
+        assert_eq!(saved.kaoss_prog_favs[0] as usize, filter);
+        let mut fresh = NativeModel::new();
+        fresh.apply_session(&saved, &mut out);
+        assert_eq!(fresh.kaoss_prog_favs[0] as usize, filter);
     }
 }

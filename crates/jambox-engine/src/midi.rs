@@ -47,6 +47,8 @@ pub const MODE_KEYS: u8 = 0;
 pub const MODE_DRUMS: u8 = 1;
 pub const MODE_FX: u8 = 2;
 pub const MODE_FM: u8 = 3;
+pub const MODE_BR: u8 = 4;
+pub const MODE_SPACE: u8 = 5;
 pub const MODE_PUNCH: u8 = 4;
 
 pub const FX_VOICE: u8 = 0;
@@ -98,6 +100,11 @@ pub struct MidiMap {
     repeat_latch: AtomicBool,
     hw_latched: [AtomicBool; DRUM_MODEL_COUNT],
     hw_note: [AtomicU8; DRUM_MODEL_COUNT],
+    /// Last drum-channel pad note (36..51). Drums-mode knobs, stick, and
+    /// channel-pressure drum destinations write that voice only — never the
+    /// whole kit — so raising snare LEVEL cannot stamp kick/clap/etc.
+    /// `0xff` = no pad has spoken yet this session.
+    last_drum_note: AtomicU8,
     /// Last absolute 0..=10000 for relative encoders (knobs 0..7, bank2 8..15).
     cc_last: [AtomicU16; 16],
 }
@@ -125,6 +132,7 @@ impl Default for MidiMap {
             repeat_latch: AtomicBool::new(false),
             hw_latched: std::array::from_fn(|_| AtomicBool::new(false)),
             hw_note: std::array::from_fn(|_| AtomicU8::new(0)),
+            last_drum_note: AtomicU8::new(0xff),
             cc_last: std::array::from_fn(|_| AtomicU16::new(0)),
         }
     }
@@ -147,6 +155,14 @@ impl MidiMap {
 
     pub fn set_fm(&self) {
         self.mode.store(MODE_FM, Ordering::Relaxed);
+    }
+
+    pub fn set_br(&self) {
+        self.mode.store(MODE_BR, Ordering::Relaxed);
+    }
+
+    pub fn set_space(&self) {
+        self.mode.store(MODE_SPACE, Ordering::Relaxed);
     }
 
     pub fn set_punch(&self) {
@@ -172,39 +188,79 @@ impl MidiMap {
         )
     }
 
-    /// Scale mode: move keybed notes onto the scale. Drum channel and the
-    /// controller's transport notes pass through untouched.
+    /// Scale mode: remap keybed notes onto unique scale degrees. Drum channel
+    /// and the controller's transport notes pass through untouched.
     pub fn apply_scale(&self, event: MidiEvent, profile: &ControllerProfile) -> MidiEvent {
         let (on, root, mask) = self.scale_lock();
-        let lookup = |channel: u8, note: u8| (channel as usize & 0x0f) * 128 + (note as usize & 0x7f);
+        let lookup =
+            |channel: u8, note: u8| (channel as usize & 0x0f) * 128 + (note as usize & 0x7f);
         match event {
-            MidiEvent::NoteOn { channel, note, velocity }
-                if velocity > 0 && on && channel != DRUM_CHANNEL && !profile.is_transport_note(note) =>
+            MidiEvent::NoteOn {
+                channel,
+                note,
+                velocity,
+            } if velocity > 0
+                && on
+                && channel != DRUM_CHANNEL
+                && !profile.is_transport_note(note) =>
             {
                 let snapped = snap_to_scale(note, root, mask);
                 self.scale_held[lookup(channel, note)].store(snapped, Ordering::Relaxed);
-                MidiEvent::NoteOn { channel, note: snapped, velocity }
+                MidiEvent::NoteOn {
+                    channel,
+                    note: snapped,
+                    velocity,
+                }
             }
-            MidiEvent::NoteOn { channel, note, velocity: 0 } => {
+            MidiEvent::NoteOn {
+                channel,
+                note,
+                velocity: 0,
+            } => {
                 let held = self.scale_held[lookup(channel, note)].swap(0xff, Ordering::Relaxed);
                 let note = if held == 0xff { note } else { held };
-                MidiEvent::NoteOn { channel, note, velocity: 0 }
+                MidiEvent::NoteOn {
+                    channel,
+                    note,
+                    velocity: 0,
+                }
             }
-            MidiEvent::NoteOff { channel, note, velocity } => {
+            MidiEvent::NoteOff {
+                channel,
+                note,
+                velocity,
+            } => {
                 let held = self.scale_held[lookup(channel, note)].swap(0xff, Ordering::Relaxed);
                 let note = if held == 0xff { note } else { held };
-                MidiEvent::NoteOff { channel, note, velocity }
+                MidiEvent::NoteOff {
+                    channel,
+                    note,
+                    velocity,
+                }
             }
-            MidiEvent::PolyPressure { channel, note, pressure } => {
+            MidiEvent::PolyPressure {
+                channel,
+                note,
+                pressure,
+            } => {
                 let held = self.scale_held[lookup(channel, note)].load(Ordering::Relaxed);
                 let note = if held == 0xff { note } else { held };
-                MidiEvent::PolyPressure { channel, note, pressure }
+                MidiEvent::PolyPressure {
+                    channel,
+                    note,
+                    pressure,
+                }
             }
             other => other,
         }
     }
 
-    pub fn set_assigns(&self, stick_x: Option<&str>, stick_y: Option<&str>, aftertouch: Option<&str>) {
+    pub fn set_assigns(
+        &self,
+        stick_x: Option<&str>,
+        stick_y: Option<&str>,
+        aftertouch: Option<&str>,
+    ) {
         if let Some(dest) = stick_x.and_then(MidiDest::from_id) {
             self.stick_x.store(dest.as_u8(), Ordering::Relaxed);
         }
@@ -239,7 +295,12 @@ impl MidiMap {
             self.stick_y_down.load(Ordering::Relaxed),
             self.stick_y_range(),
         );
-        dest_command(self.dest_for(MidiSource::StickY), amount, None, None)
+        dest_command(
+            self.dest_for(MidiSource::StickY),
+            amount,
+            None,
+            self.last_drum_note(),
+        )
     }
 
     fn dest_for(&self, source: MidiSource) -> MidiDest {
@@ -255,6 +316,19 @@ impl MidiMap {
         self.pads_to_fx.store(armed, Ordering::Relaxed);
     }
 
+    fn remember_drum_note(&self, note: u8) {
+        self.last_drum_note.store(note, Ordering::Relaxed);
+    }
+
+    fn last_drum_note(&self) -> Option<u8> {
+        let note = self.last_drum_note.load(Ordering::Relaxed);
+        if note == 0xff {
+            None
+        } else {
+            Some(note)
+        }
+    }
+
     fn pads_to_fx(&self) -> bool {
         self.pads_to_fx.load(Ordering::Relaxed)
     }
@@ -264,6 +338,17 @@ impl MidiMap {
     }
 
     /// Rewrite keyboard note-ons to 127 when FULL VEL is on. Drums / note-offs stay.
+    /// Mirror UI latched repeats so hardware re-tap toggles the same lane.
+    pub fn set_hw_repeat_latched(&self, note: u8, latched: bool) {
+        let model = drum_model_for_note(note).index();
+        if latched {
+            self.hw_note[model].store(note, Ordering::Relaxed);
+            self.hw_latched[model].store(true, Ordering::Relaxed);
+        } else {
+            self.hw_latched[model].store(false, Ordering::Relaxed);
+        }
+    }
+
     pub fn set_drum_repeat(&self, slots: [u8; 16], latch: bool) -> [u32; DRUM_MODEL_COUNT] {
         let was_latch = self.repeat_latch.swap(latch, Ordering::Relaxed);
         let mut stops = [0u32; DRUM_MODEL_COUNT];
@@ -289,6 +374,13 @@ impl MidiMap {
                 return Some(Command::StopRepeat {
                     owner: hw_repeat_owner(prev),
                 });
+            }
+            if latch {
+                for i in 0..DRUM_MODEL_COUNT {
+                    if i != model {
+                        self.hw_latched[i].store(false, Ordering::Relaxed);
+                    }
+                }
             }
             self.hw_note[model].store(note, Ordering::Relaxed);
             self.hw_latched[model].store(latch, Ordering::Relaxed);
@@ -316,7 +408,7 @@ impl MidiMap {
             2 => Some(RepeatDivision::Eighth),
             3 => Some(RepeatDivision::EighthTriplet),
             4 => Some(RepeatDivision::Sixteenth),
-            5 => Some(RepeatDivision::QuarterTriplet),
+            5 => Some(RepeatDivision::Eighth), // legacy “triple” slot
             6 => Some(RepeatDivision::Half),
             7 => Some(RepeatDivision::Whole),
             _ => None,
@@ -345,6 +437,8 @@ impl MidiMap {
         match mode {
             "drums" => self.set_drums(),
             "fm" => self.set_fm(),
+            "br" => self.set_br(),
+            "space" => self.set_space(),
             "punch" => self.set_punch(),
             "fx" => {
                 let kind = match fx_kind.unwrap_or("voice") {
@@ -370,12 +464,34 @@ impl MidiMap {
 
     /// One MIDI event → zero or more audio-thread commands (MPK factory map).
     pub fn interpret(&self, event: MidiEvent) -> Option<Command> {
-        self.interpret_with(&ControllerProfile::mpk_mini(), event)
+        let src = event.channel();
+        self.interpret_with(&ControllerProfile::mpk_mini(), event, src)
+    }
+
+    /// Voice channel for the engine: drums only when the **incoming** wire
+    /// channel is GM drums (index 9). MAP fan-out may rewrite `event.channel()`
+    /// for synth allocation; `src_channel` is the pre-map source.
+    #[inline]
+    fn engine_play_channel(src_channel: u8, mapped_channel: u8) -> u8 {
+        if src_channel == DRUM_CHANNEL {
+            DRUM_CHANNEL
+        } else if mapped_channel == DRUM_CHANNEL {
+            // MAP may fan ch1→ch10 for external gear; internal kit only
+            // follows the wire channel, so this stays on the key channel.
+            src_channel
+        } else {
+            mapped_channel
+        }
     }
 
     /// One MIDI event through a live controller map. Unknown devices use
     /// [`ControllerProfile::generic`] (MPK-compatible knobs/pads).
-    pub fn interpret_with(&self, profile: &ControllerProfile, event: MidiEvent) -> Option<Command> {
+    pub fn interpret_with(
+        &self,
+        profile: &ControllerProfile,
+        event: MidiEvent,
+        src_channel: u8,
+    ) -> Option<Command> {
         match event {
             MidiEvent::NoteOn {
                 channel,
@@ -385,19 +501,29 @@ impl MidiMap {
                 if profile.is_transport_note(note) {
                     return None;
                 }
+                if src_channel == DRUM_CHANNEL {
+                    self.remember_drum_note(note);
+                }
+                // Pads→FX steals profile pad notes on the *wire* channel
+                // (GM ch10). MAP fan-out may rewrite `channel` for synth
+                // allocation; steal must follow `src_channel` or a remap
+                // leaves the kit firing under a green PAD FX button.
+                // Keybed pitches that reuse those numbers on another channel
+                // (classic MPK: pads ch10, keys ch1) still sound on FX.
                 if self.mode.load(Ordering::Relaxed) == MODE_PUNCH
                     && self.pads_to_fx()
-                    && profile.punch_index_for_pad(note).is_some()
+                    && profile.is_fx_pad_hit(src_channel, note)
                 {
                     return None;
                 }
-                if channel == DRUM_CHANNEL {
+                let play_ch = Self::engine_play_channel(src_channel, channel);
+                if play_ch == DRUM_CHANNEL {
                     if let Some(command) = self.interpret_drum_repeat(note, velocity, true) {
                         return Some(command);
                     }
                 }
                 Some(Command::NoteOn {
-                    channel,
+                    channel: play_ch,
                     note,
                     velocity,
                 })
@@ -408,19 +534,25 @@ impl MidiMap {
                 }
                 if self.mode.load(Ordering::Relaxed) == MODE_PUNCH
                     && self.pads_to_fx()
-                    && profile.punch_index_for_pad(note).is_some()
+                    && profile.is_fx_pad_hit(src_channel, note)
                 {
                     return None;
                 }
-                if channel == DRUM_CHANNEL && self.repeat_division_for_note(note).is_some() {
+                let play_ch = Self::engine_play_channel(src_channel, channel);
+                if play_ch == DRUM_CHANNEL && self.repeat_division_for_note(note).is_some() {
                     return self.interpret_drum_repeat(note, 0, false);
                 }
-                Some(Command::NoteOff { channel, note })
+                Some(Command::NoteOff {
+                    channel: play_ch,
+                    note,
+                })
             }
             MidiEvent::PitchBend { value, .. } => {
                 let dest = self.dest_for(MidiSource::StickX);
                 let (unit, semis) = midi_core::stick_x_amount(value, self.stick_x_range());
-                dest_command(dest, unit, Some(semis), None)
+                // Drum destinations follow the last pad so stick X cannot
+                // rewrite every voice's pitch/level at once.
+                dest_command(dest, unit, Some(semis), self.last_drum_note())
             }
             MidiEvent::ControlChange {
                 channel,
@@ -433,7 +565,10 @@ impl MidiMap {
                 pressure,
             } => self.interpret_aftertouch(profile, Some((channel, note)), pressure),
             MidiEvent::ChannelPressure { pressure, .. } => {
-                self.interpret_aftertouch(profile, None, pressure)
+                // No note on the wire — aim at the last pad so a hard hit
+                // cannot raise every drum's stored LEVEL/TONE together.
+                let pad = self.last_drum_note().map(|note| (DRUM_CHANNEL, note));
+                self.interpret_aftertouch(profile, pad, pressure)
             }
             _ => None,
         }
@@ -451,8 +586,10 @@ impl MidiMap {
             }
             if self.mode.load(Ordering::Relaxed) == MODE_PUNCH
                 && self.pads_to_fx()
-                && profile.punch_index_for_pad(note).is_some()
+                && profile.is_fx_pad_hit(channel, note)
             {
+                // Poly AT carries the pad's own channel; channel AT passes the
+                // remembered drum pad (already wire ch10).
                 return None;
             }
             if channel != DRUM_CHANNEL {
@@ -567,6 +704,9 @@ impl MidiMap {
             });
         }
         if mode == MODE_DRUMS {
+            // K1–K4 reshape the last-hit pad only. Kit-wide SetSynth used to
+            // make "play loud snare → every drum got louder" when a knob or
+            // residual CC landed after a pad hit. K8 stays the shared kit bus.
             let param = match knob {
                 0 => SynthParam::DrumPitch,
                 1 => SynthParam::DrumTone,
@@ -580,23 +720,43 @@ impl MidiMap {
                 }
                 _ => return None,
             };
-            return Some(Command::SetSynth { param, value: unit });
+            return drum_express(param, unit, self.last_drum_note());
         }
-        if mode == MODE_FM {
-            let param = match knob {
-                0 => SynthParam::FmBright,
-                1 => SynthParam::FmClang,
-                2 => SynthParam::FmHit,
-                3 => SynthParam::FmTail,
-                7 => {
-                    return Some(Command::SetSynth {
-                        param: SynthParam::Level,
-                        value: unit.powf(1.15),
-                    });
-                }
-                _ => return None,
+        if mode == MODE_FM || mode == MODE_BR {
+            // Operator / width / glide live in the kiosk (like punch amounts) so
+            // hardware knobs move the on-screen FM sliders and session state.
+            return None;
+        }
+        if mode == MODE_SPACE {
+            let packed =
+                |index: usize, unit: f32| jambox_core::pack_space_param(index, unit);
+            return match knob {
+                0 => Some(Command::SetSynth {
+                    param: SynthParam::Level,
+                    value: unit,
+                }),
+                1 => Some(Command::SetSynth {
+                    param: SynthParam::Morph,
+                    value: unit,
+                }),
+                2 => Some(Command::SetSynth {
+                    param: SynthParam::Tone,
+                    value: unit,
+                }),
+                3 => Some(Command::SetSynth {
+                    param: SynthParam::SpaceParam,
+                    value: packed(jambox_core::SPACE_UI_ELEV, unit),
+                }),
+                4 => Some(Command::SetSynth {
+                    param: SynthParam::SpaceParam,
+                    value: packed(jambox_core::SPACE_UI_DIST, unit),
+                }),
+                5 => Some(Command::SetSynth {
+                    param: SynthParam::Attack,
+                    value: unit,
+                }),
+                _ => None,
             };
-            return Some(Command::SetSynth { param, value: unit });
         }
         // Bank-1 knobs on the synth page follow the slider row: morph, tone,
         // level, attack, release, drift, flange mix, flange rate. Drum / FM /
@@ -678,10 +838,9 @@ fn dest_command(
                     amount: unit,
                 })
             } else {
-                Some(Command::SetSynth {
-                    param: SynthParam::DrumTone,
-                    value: unit,
-                })
+                // No pad context: refuse kit-wide tone stomps. ALL DRUMS still
+                // reaches the engine through the UI SetSynth path.
+                None
             }
         }
         MidiDest::DrumPitch => drum_express(SynthParam::DrumPitch, unit, drum_note),
@@ -692,15 +851,14 @@ fn dest_command(
 }
 
 fn drum_express(param: SynthParam, unit: f32, drum_note: Option<u8>) -> Option<Command> {
-    if let Some(note) = drum_note {
-        Some(Command::SetDrumMacro {
-            model: drum_model_for_note(note).index() as u8,
-            param,
-            value: unit,
-        })
-    } else {
-        Some(Command::SetSynth { param, value: unit })
-    }
+    // Never fall back to kit-wide SetSynth: that is what made one pad's LEVEL
+    // appear to raise the whole kit. Hit a pad first (or use ALL DRUMS on UI).
+    let note = drum_note?;
+    Some(Command::SetDrumMacro {
+        model: drum_model_for_note(note).index() as u8,
+        param,
+        value: unit,
+    })
 }
 
 fn bank2_fx_command(index: usize, unit: f32) -> Option<Command> {
@@ -752,27 +910,42 @@ fn mix_fader_command(index: usize, unit: f32) -> Option<Command> {
     }
 }
 
-/// Nearest note whose pitch class is in `mask` (bit i = `root + i`).
-/// Ties go down. An empty mask leaves the note alone.
+/// Remap a chromatic MIDI note onto the scale in `mask` (bit i = `root + i`).
+///
+/// Each successive physical key walks the next scale degree, so adjacent keys
+/// never share a pitch when the scale has fewer than 12 tones. Root keys
+/// (`note % 12 == root`) keep their octave (C4 stays C4 in C major). An empty
+/// or chromatic mask leaves the note alone.
+///
+/// Nearest-pitch snapping is intentionally *not* used: it maps several
+/// chromatics onto one degree (C and C♯ → C), which sounded like duplicate
+/// notes in a row on the keybed.
 pub fn snap_to_scale(note: u8, root: u8, mask: u16) -> u8 {
     let mask = mask & 0x0fff;
-    if mask == 0 {
+    if mask == 0 || mask == 0x0fff {
         return note;
     }
-    let in_scale = |n: i16| {
-        let rel = (n - root as i16).rem_euclid(12);
-        mask & (1 << rel) != 0
-    };
-    let n = note as i16;
-    for d in 0..12i16 {
-        if n - d >= 0 && in_scale(n - d) {
-            return (n - d) as u8;
-        }
-        if n + d <= 127 && in_scale(n + d) {
-            return (n + d) as u8;
+    let mut deg = [0u8; 12];
+    let mut n_deg = 0usize;
+    for i in 0..12u8 {
+        if mask & (1 << i) != 0 {
+            deg[n_deg] = i;
+            n_deg += 1;
         }
     }
-    note
+    if n_deg == 0 || n_deg == 12 {
+        return note;
+    }
+    let root = (root % 12) as i32;
+    let rel = note as i32 - root;
+    let kb_oct = rel.div_euclid(12);
+    let local = rel.rem_euclid(12);
+    let global_idx = kb_oct * n_deg as i32 + local;
+    let n = n_deg as i32;
+    let oct = global_idx.div_euclid(n);
+    let di = global_idx.rem_euclid(n) as usize;
+    let out = root + deg[di] as i32 + 12 * oct;
+    out.clamp(0, 127) as u8
 }
 
 /// Push a MIDI event into DSP and to every UI client except `origin`
@@ -790,14 +963,15 @@ pub fn ingest(
 ) {
     let event = map.apply_velocity(event);
     let event = map.apply_scale(event, profile);
-    let mask = fanout_dest_mask(dest_mask, event.channel());
+    let src_channel = event.channel();
+    let mask = fanout_dest_mask(dest_mask, src_channel);
     for dest in 0..16u8 {
         if mask & (1 << dest) == 0 {
             continue;
         }
         let mapped = event.with_channel(dest);
         hub.broadcast_midi_from(origin, mapped, Some(profile.id.as_str()));
-        if let Some(command) = map.interpret_with(profile, mapped) {
+        if let Some(command) = map.interpret_with(profile, mapped, src_channel) {
             let _ = send(command);
         }
     }
@@ -1041,7 +1215,9 @@ fn try_connect(
                 if let Some(event) = MidiEvent::parse(bytes) {
                     let dest_mask = io.dest_mask(event.channel());
                     let mut guard = side.lock().unwrap_or_else(|p| p.into_inner());
-                    ingest(event, dest_mask, None, &hub, &map, &profile, |c| guard.send(c));
+                    ingest(event, dest_mask, None, &hub, &map, &profile, |c| {
+                        guard.send(c)
+                    });
                 }
             },
             (),
@@ -1278,38 +1454,169 @@ mod tests {
     }
 
     #[test]
-    fn snap_to_scale_picks_nearest_and_ties_down() {
+    fn hardware_pad_lock_two_pads_toggle_independently() {
+        let map = MidiMap::default();
+        let mut slots = [0u8; 16];
+        slots[jambox_core::DrumModel::Kick.index()] = 2;
+        slots[jambox_core::DrumModel::Snare.index()] = 2;
+        map.set_drum_repeat(slots, true);
+        assert!(matches!(
+            map.interpret(MidiEvent::NoteOn {
+                channel: 9,
+                note: 36,
+                velocity: 100,
+            }),
+            Some(Command::StartRepeat { note: 36, .. })
+        ));
+        assert!(matches!(
+            map.interpret(MidiEvent::NoteOn {
+                channel: 9,
+                note: 45,
+                velocity: 100,
+            }),
+            Some(Command::StartRepeat { note: 45, .. })
+        ));
+        assert_eq!(
+            map.interpret(MidiEvent::NoteOn {
+                channel: 9,
+                note: 45,
+                velocity: 100,
+            }),
+            Some(Command::StopRepeat { owner: 0x1000 | 45 })
+        );
+        assert!(matches!(
+            map.interpret(MidiEvent::NoteOn {
+                channel: 9,
+                note: 36,
+                velocity: 100,
+            }),
+            Some(Command::StartRepeat { note: 36, .. })
+        ));
+        assert_eq!(
+            map.interpret(MidiEvent::NoteOn {
+                channel: 9,
+                note: 36,
+                velocity: 100,
+            }),
+            Some(Command::StopRepeat { owner: 0x1000 | 36 })
+        );
+    }
+
+    #[test]
+    fn ui_latched_repeat_syncs_hw_state_for_midi_retap() {
+        let map = MidiMap::default();
+        let mut slots = [0u8; 16];
+        slots[jambox_core::DrumModel::Snare.index()] = 2;
+        map.set_drum_repeat(slots, true);
+        map.set_hw_repeat_latched(45, true);
+        assert_eq!(
+            map.interpret(MidiEvent::NoteOn {
+                channel: 9,
+                note: 45,
+                velocity: 100,
+            }),
+            Some(Command::StopRepeat { owner: 0x1000 | 45 })
+        );
+    }
+
+    #[test]
+    fn snap_to_scale_walks_unique_degrees() {
         let major = jambox_protocol::default_scale_mask();
-        assert_eq!(snap_to_scale(60, 0, major), 60);
-        assert_eq!(snap_to_scale(61, 0, major), 60); // C# → C (tie, down)
-        assert_eq!(snap_to_scale(66, 0, major), 65); // F# → F
-        // A minor pentatonic (A C D E G) rooted at A.
+        // C major from C4: successive keys climb the scale (no C♯→C duplicate).
+        assert_eq!(snap_to_scale(60, 0, major), 60); // C4
+        assert_eq!(snap_to_scale(61, 0, major), 62); // → D4
+        assert_eq!(snap_to_scale(62, 0, major), 64); // → E4
+        assert_eq!(snap_to_scale(66, 0, major), 71); // → B4
+        assert_eq!(snap_to_scale(67, 0, major), 72); // → C5
+                                                     // A minor pentatonic (A C D E G) rooted at A.
         let pent: u16 = 1 | 1 << 3 | 1 << 5 | 1 << 7 | 1 << 10;
-        assert_eq!(snap_to_scale(59, 9, pent), 60); // B → C
-        assert_eq!(snap_to_scale(65, 9, pent), 64); // F → E (tie, down)
+        assert_eq!(snap_to_scale(57, 9, pent), 57); // A3
+        assert_eq!(snap_to_scale(58, 9, pent), 60); // → C4
         assert_eq!(snap_to_scale(61, 0, 0), 61);
+        assert_eq!(snap_to_scale(61, 0, 0x0fff), 61);
         assert_eq!(snap_to_scale(127, 0, major), 127);
+    }
+
+    #[test]
+    fn snap_to_scale_adjacent_keys_are_distinct_for_common_scales() {
+        let ids = [
+            "ionian",
+            "dorian",
+            "aeolian",
+            "major_pent",
+            "minor_pent",
+            "blues",
+            "whole",
+            "harmonic",
+            "ryukyu",
+        ];
+        for id in ids {
+            let scale = jambox_core::kaoss_scale(jambox_core::kaoss_scale_index_by_id(id) as usize);
+            let mask = scale.degrees.iter().fold(0u16, |m, d| m | 1 << (d % 12));
+            assert!(
+                mask != 0 && mask != 0x0fff,
+                "{id} should be a proper subset"
+            );
+            for root in 0..12u8 {
+                let mut prev = None;
+                // Stay clear of MIDI 0/127 clamp saturation at the extremes.
+                for note in 24u8..=100 {
+                    let mapped = snap_to_scale(note, root, mask);
+                    if let Some(p) = prev {
+                        assert_ne!(
+                            mapped, p,
+                            "{id} root={root}: MIDI {note} mapped to {mapped}, same as previous key"
+                        );
+                    }
+                    prev = Some(mapped);
+                }
+            }
+        }
     }
 
     #[test]
     fn scale_lock_snaps_keys_and_releases_what_it_played() {
         let map = MidiMap::default();
         let profile = ControllerProfile::mpk_mini();
-        let on = MidiEvent::NoteOn { channel: 0, note: 61, velocity: 100 };
+        let on = MidiEvent::NoteOn {
+            channel: 0,
+            note: 61,
+            velocity: 100,
+        };
         assert_eq!(map.apply_scale(on, &profile), on, "off by default");
         map.set_scale_lock(true, 0, jambox_protocol::default_scale_mask());
         assert_eq!(
             map.apply_scale(on, &profile),
-            MidiEvent::NoteOn { channel: 0, note: 60, velocity: 100 }
+            MidiEvent::NoteOn {
+                channel: 0,
+                note: 62,
+                velocity: 100
+            },
+            "C♯4 walks to D4 in C major"
         );
-        // Scale changes while held: the note-off still releases C.
+        // Scale changes while held: the note-off still releases what note-on played.
         map.set_scale_lock(true, 1, 0b1);
         assert_eq!(
-            map.apply_scale(MidiEvent::NoteOff { channel: 0, note: 61, velocity: 0 }, &profile),
-            MidiEvent::NoteOff { channel: 0, note: 60, velocity: 0 }
+            map.apply_scale(
+                MidiEvent::NoteOff {
+                    channel: 0,
+                    note: 61,
+                    velocity: 0
+                },
+                &profile
+            ),
+            MidiEvent::NoteOff {
+                channel: 0,
+                note: 62,
+                velocity: 0
+            }
         );
         // Drum pads pass through.
-        let pad = MidiEvent::NoteOn { channel: 9, note: 37, velocity: 100 };
+        let pad = MidiEvent::NoteOn {
+            channel: 9,
+            note: 37,
+            velocity: 100,
+        };
         assert_eq!(map.apply_scale(pad, &profile), pad);
     }
 
@@ -1547,21 +1854,18 @@ mod tests {
                 pressure: 127,
             }),
             Some(Command::SetDrumAftertouch {
-                model: 1,
+                model: drum_model_for_note(37).index() as u8,
                 amount: 1.0,
             })
         );
-        assert_eq!(
+        assert!(
             map.interpret(MidiEvent::PolyPressure {
                 channel: 0,
                 note: 60,
                 pressure: 90,
-            }),
-            Some(Command::SetSynth {
-                param: SynthParam::DrumTone,
-                value: 90.0 / 127.0
-            }),
-            "key aftertouch uses the same dest globally, not a pad overlay"
+            })
+            .is_none(),
+            "key aftertouch must not kit-wide stomp drum macros without a pad"
         );
     }
 
@@ -1569,14 +1873,13 @@ mod tests {
     fn punch_page_keeps_pad_aftertouch_for_fx() {
         let map = MidiMap::default();
         map.set_punch();
-        assert!(
-            map.interpret(MidiEvent::PolyPressure {
+        assert!(map
+            .interpret(MidiEvent::PolyPressure {
                 channel: 9,
                 note: 36,
                 pressure: 80,
             })
-            .is_none()
-        );
+            .is_none());
         map.set_drums();
         assert_eq!(
             map.interpret(MidiEvent::PolyPressure {
@@ -1670,7 +1973,8 @@ mod tests {
                     channel: 0,
                     controller: 48,
                     value: 127,
-                }
+                },
+                0
             ),
             Some(Command::SetSynth {
                 param: SynthParam::Morph,
@@ -1684,7 +1988,8 @@ mod tests {
                     channel: 0,
                     controller: CC_MORPH,
                     value: 127,
-                }
+                },
+                0
             )
             .is_none(),
             "MPK CC 70 must not steal a controller that remapped knobs"
@@ -1714,7 +2019,8 @@ mod tests {
                     channel: 9,
                     note: 91,
                     velocity: 100,
-                }
+                },
+                9
             )
             .is_none());
         assert_eq!(
@@ -1724,7 +2030,8 @@ mod tests {
                     channel: 9,
                     note: 36,
                     velocity: 100,
-                }
+                },
+                9
             ),
             Some(Command::NoteOn {
                 channel: 9,
@@ -1774,7 +2081,8 @@ mod tests {
                     channel: 0,
                     controller: 64,
                     value: 127,
-                }
+                },
+                0
             ),
             Some(Command::SetSynth {
                 param: SynthParam::Sustain,
@@ -1806,6 +2114,7 @@ mod tests {
                 controller: 56,
                 value: 127,
             },
+            0,
         ) {
             Some(Command::SetFx {
                 target: FxTarget::Bus,
@@ -1821,7 +2130,8 @@ mod tests {
                     channel: 0,
                     controller: 56,
                     value: 127,
-                }
+                },
+                0
             )
             .is_none(),
             "MPK has no encoder bank 2"
@@ -1839,7 +2149,8 @@ mod tests {
                     channel: 0,
                     controller: 20,
                     value: 127,
-                }
+                },
+                0
             ),
             Some(Command::SetSynth {
                 param: SynthParam::Level,
@@ -1853,7 +2164,8 @@ mod tests {
                     channel: 0,
                     controller: 21,
                     value: 64,
-                }
+                },
+                0
             ),
             Some(Command::SetSynth {
                 param: SynthParam::DrumLevel,
@@ -1867,6 +2179,7 @@ mod tests {
                 controller: 23,
                 value: 64,
             },
+            0,
         ) {
             Some(Command::SetClipGain { slot, value }) => {
                 assert_eq!(slot, SEQ_CLIP_SLOT);
@@ -1889,6 +2202,7 @@ mod tests {
                     controller: 48,
                     value: 1,
                 },
+                0,
             )
             .unwrap();
         match first {
@@ -1906,6 +2220,7 @@ mod tests {
                     controller: 48,
                     value: 127,
                 },
+                0,
             )
             .unwrap();
         match back {
@@ -1998,6 +2313,27 @@ mod tests {
     fn drum_mode_rebinds_the_same_ccs() {
         let map = MidiMap::default();
         map.set_drums();
+        assert!(
+            map.interpret(MidiEvent::ControlChange {
+                channel: 0,
+                controller: CC_MORPH,
+                value: 64,
+            })
+            .is_none(),
+            "drums-mode knobs stay quiet until a pad names the target voice"
+        );
+        assert_eq!(
+            map.interpret(MidiEvent::NoteOn {
+                channel: 9,
+                note: 45,
+                velocity: 100,
+            }),
+            Some(Command::NoteOn {
+                channel: 9,
+                note: 45,
+                velocity: 100
+            })
+        );
         let command = map
             .interpret(MidiEvent::ControlChange {
                 channel: 0,
@@ -2006,46 +2342,91 @@ mod tests {
             })
             .unwrap();
         match command {
-            Command::SetSynth {
+            Command::SetDrumMacro {
+                model,
                 param: SynthParam::DrumPitch,
                 value,
-            } => assert!((value - 64.0 / 127.0).abs() < 0.001),
+            } => {
+                assert_eq!(model, drum_model_for_note(45).index() as u8);
+                assert!((value - 64.0 / 127.0).abs() < 0.001);
+            }
             other => panic!("{other:?}"),
         }
     }
 
     #[test]
-    fn fm_mode_rebinds_knobs_to_the_playground() {
+    fn drum_level_expression_hits_only_the_last_pad() {
+        let map = MidiMap::default();
+        map.set_assigns(None, Some("drum_level"), Some("drum_level"));
+        assert!(
+            map.interpret(MidiEvent::ChannelPressure {
+                channel: 9,
+                pressure: 100,
+            })
+            .is_none(),
+            "channel pressure with no prior pad must not raise the whole kit"
+        );
+        assert!(map
+            .interpret(MidiEvent::NoteOn {
+                channel: 9,
+                note: 45,
+                velocity: 110,
+            })
+            .is_some());
+        assert_eq!(
+            map.interpret(MidiEvent::ChannelPressure {
+                channel: 9,
+                pressure: 100,
+            }),
+            Some(Command::SetDrumMacro {
+                model: drum_model_for_note(45).index() as u8,
+                param: SynthParam::DrumAmp,
+                value: 100.0 / 127.0,
+            })
+        );
+        assert!(map
+            .interpret(MidiEvent::NoteOn {
+                channel: 9,
+                note: 36,
+                velocity: 40,
+            })
+            .is_some());
+        assert_eq!(
+            map.interpret(MidiEvent::ControlChange {
+                channel: 0,
+                controller: CC_MOD,
+                value: 20,
+            }),
+            Some(Command::SetDrumMacro {
+                model: 0,
+                param: SynthParam::DrumAmp,
+                value: 20.0 / 127.0,
+            }),
+            "stick Y drum-level follows the last pad (kick), not the whole kit"
+        );
+    }
+
+    #[test]
+    fn fm_mode_knobs_are_owned_by_the_kiosk() {
         let map = MidiMap::default();
         map.set_fm();
-        let command = map
-            .interpret(MidiEvent::ControlChange {
+        assert!(
+            map.interpret(MidiEvent::ControlChange {
                 channel: 0,
                 controller: CC_MORPH,
                 value: 127,
             })
-            .unwrap();
-        assert_eq!(
-            command,
-            Command::SetSynth {
-                param: SynthParam::FmBright,
-                value: 1.0
-            }
+            .is_none(),
+            "FM knobs update kiosk sliders; DSP follows kiosk synth msgs"
         );
         map.apply_knob_map("fm", None, 0);
-        let clang = map
-            .interpret(MidiEvent::ControlChange {
+        assert!(
+            map.interpret(MidiEvent::ControlChange {
                 channel: 0,
                 controller: CC_TONE,
                 value: 0,
             })
-            .unwrap();
-        assert_eq!(
-            clang,
-            Command::SetSynth {
-                param: SynthParam::FmClang,
-                value: 0.0
-            }
+            .is_none()
         );
     }
 
@@ -2053,27 +2434,288 @@ mod tests {
     fn punch_mode_eats_mpk_pads_and_knobs() {
         let map = MidiMap::default();
         map.set_punch();
+        let profile = ControllerProfile::mpk_mini();
         assert!(map
-            .interpret(MidiEvent::NoteOn {
-                channel: 9,
-                note: 40,
-                velocity: 100,
-            })
+            .interpret_with(
+                &profile,
+                MidiEvent::NoteOn {
+                    channel: midi_core::WIRE_PAD_CHANNEL,
+                    note: 40,
+                    velocity: 100,
+                },
+                midi_core::WIRE_PAD_CHANNEL
+            )
             .is_none());
         assert!(map
-            .interpret(MidiEvent::ControlChange {
-                channel: 0,
-                controller: 70,
-                value: 64,
-            })
+            .interpret_with(
+                &profile,
+                MidiEvent::ControlChange {
+                    channel: 0,
+                    controller: 70,
+                    value: 64,
+                },
+                0
+            )
             .is_none());
         assert!(map
-            .interpret(MidiEvent::NoteOn {
-                channel: 0,
-                note: 60,
-                velocity: 100,
-            })
+            .interpret_with(
+                &profile,
+                MidiEvent::NoteOn {
+                    channel: 0,
+                    note: 60,
+                    velocity: 100,
+                },
+                0
+            )
             .is_some());
+    }
+
+    #[test]
+    fn punch_mode_only_steals_wire_ch10_pads() {
+        let map = MidiMap::default();
+        map.set_punch();
+        assert!(map.pads_to_fx());
+        let mpk = ControllerProfile::mpk_mini();
+        for note in 36u8..=43 {
+            assert!(!mpk.is_punch_pad(0, note));
+            assert!(mpk.is_fx_pad_hit(9, note));
+            assert_eq!(
+                map.interpret_with(
+                    &mpk,
+                    MidiEvent::NoteOn {
+                        channel: 0,
+                        note,
+                        velocity: 100,
+                    },
+                    0
+                ),
+                Some(Command::NoteOn {
+                    channel: 0,
+                    note,
+                    velocity: 100
+                }),
+                "keys ch1 pad-number {note} must play synth"
+            );
+            assert!(
+                map.interpret_with(
+                    &mpk,
+                    MidiEvent::NoteOn {
+                        channel: 9,
+                        note,
+                        velocity: 100,
+                    },
+                    9
+                )
+                .is_none(),
+                "wire ch10 pad {note} arms FX, not the kit"
+            );
+            assert_eq!(
+                map.interpret_with(
+                    &mpk,
+                    MidiEvent::NoteOn {
+                        channel: 1,
+                        note,
+                        velocity: 100,
+                    },
+                    1
+                ),
+                Some(Command::NoteOn {
+                    channel: 1,
+                    note,
+                    velocity: 100
+                }),
+                "other channels keep pad-number pitches"
+            );
+        }
+        // SMK (and factory ch10 maps): pads on drums channel; keys ch1 keep 36–43.
+        let smk = ControllerProfile::smk_37_elite();
+        assert_eq!(smk.pad_channel_index(), 9);
+        assert_eq!(
+            map.interpret_with(
+                &smk,
+                MidiEvent::NoteOn {
+                    channel: 0,
+                    note: 40,
+                    velocity: 100,
+                },
+                0
+            ),
+            Some(Command::NoteOn {
+                channel: 0,
+                note: 40,
+                velocity: 100
+            }),
+            "keybed must keep pad-number pitches when pads live on ch10"
+        );
+        assert!(map
+            .interpret_with(
+                &smk,
+                MidiEvent::NoteOn {
+                    channel: 9,
+                    note: 40,
+                    velocity: 100,
+                },
+                9
+            )
+            .is_none());
+    }
+
+    #[test]
+    fn midi_ch1_never_reaches_drum_engine_even_when_pad_fx_off() {
+        let map = MidiMap::default();
+        map.set_punch();
+        map.set_pads_to_fx(false);
+        let mpk = ControllerProfile::mpk_mini();
+        for note in [40u8, 36, 60, 45] {
+            assert_eq!(
+                map.interpret_with(
+                    &mpk,
+                    MidiEvent::NoteOn {
+                        channel: 0,
+                        note,
+                        velocity: 100,
+                    },
+                    0,
+                ),
+                Some(Command::NoteOn {
+                    channel: 0,
+                    note,
+                    velocity: 100
+                }),
+                "wire ch1 note {note} must stay on synth channel 0"
+            );
+            assert_eq!(
+                map.interpret_with(
+                    &mpk,
+                    MidiEvent::NoteOff {
+                        channel: 0,
+                        note,
+                        velocity: 0,
+                    },
+                    0,
+                ),
+                Some(Command::NoteOff { channel: 0, note }),
+            );
+        }
+    }
+
+    #[test]
+    fn midi_ch10_plays_drums_keys_mode_and_after_pad_fx_off() {
+        let map = MidiMap::default();
+        let mpk = ControllerProfile::mpk_mini();
+        for pads_off in [false, true] {
+            map.set_pads_to_fx(pads_off);
+            map.set_keys();
+            assert_eq!(
+                map.interpret_with(
+                    &mpk,
+                    MidiEvent::NoteOn {
+                        channel: DRUM_CHANNEL,
+                        note: 36,
+                        velocity: 110,
+                    },
+                    DRUM_CHANNEL,
+                ),
+                Some(Command::NoteOn {
+                    channel: DRUM_CHANNEL,
+                    note: 36,
+                    velocity: 110
+                }),
+                "pads_to_fx={pads_off}"
+            );
+        }
+    }
+
+    #[test]
+    fn punch_pads_to_fx_round_trip_restores_steal() {
+        let map = MidiMap::default();
+        map.set_punch();
+        let mpk = ControllerProfile::mpk_mini();
+        let hit = MidiEvent::NoteOn {
+            channel: DRUM_CHANNEL,
+            note: 40,
+            velocity: 100,
+        };
+        assert!(
+            map.interpret_with(&mpk, hit, DRUM_CHANNEL).is_none(),
+            "default PAD FX must steal ch10"
+        );
+        map.set_pads_to_fx(false);
+        assert_eq!(
+            map.interpret_with(&mpk, hit, DRUM_CHANNEL),
+            Some(Command::NoteOn {
+                channel: DRUM_CHANNEL,
+                note: 40,
+                velocity: 100
+            }),
+            "DRUMS mode must play the kit"
+        );
+        map.set_pads_to_fx(true);
+        assert!(
+            map.interpret_with(&mpk, hit, DRUM_CHANNEL).is_none(),
+            "toggling PAD FX back on must steal again"
+        );
+    }
+
+    #[test]
+    fn punch_pads_steal_follows_wire_channel_not_map_fanout() {
+        let map = MidiMap::default();
+        map.set_punch();
+        map.set_pads_to_fx(true);
+        let mpk = ControllerProfile::mpk_mini();
+        // MAP remapped the event onto ch1, but the wire source was ch10.
+        assert!(
+            map.interpret_with(
+                &mpk,
+                MidiEvent::NoteOn {
+                    channel: 0,
+                    note: 40,
+                    velocity: 100,
+                },
+                DRUM_CHANNEL,
+            )
+            .is_none(),
+            "steal must key off src_channel (wire ch10), not mapped channel"
+        );
+    }
+
+    #[test]
+    fn map_fanout_ch1_to_ch10_still_plays_synth_not_drums() {
+        let map = MidiMap::default();
+        let mpk = ControllerProfile::mpk_mini();
+        let event = MidiEvent::NoteOn {
+            channel: DRUM_CHANNEL,
+            note: 40,
+            velocity: 100,
+        };
+        assert_eq!(
+            map.interpret_with(&mpk, event, 0),
+            Some(Command::NoteOn {
+                channel: 0,
+                note: 40,
+                velocity: 100
+            }),
+            "MAP onto ch10 must not arm the kit when wire source is ch1"
+        );
+    }
+
+    #[test]
+    fn map_fanout_ch10_to_ch1_still_plays_drums() {
+        let map = MidiMap::default();
+        let mpk = ControllerProfile::mpk_mini();
+        let event = MidiEvent::NoteOn {
+            channel: 0,
+            note: 36,
+            velocity: 100,
+        };
+        assert_eq!(
+            map.interpret_with(&mpk, event, DRUM_CHANNEL),
+            Some(Command::NoteOn {
+                channel: DRUM_CHANNEL,
+                note: 36,
+                velocity: 100
+            }),
+        );
     }
 
     #[test]

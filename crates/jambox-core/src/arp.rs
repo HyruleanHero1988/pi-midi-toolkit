@@ -3,6 +3,10 @@
 //! While notes are held, each new key joins the pattern in press order,
 //! measured from the lowest note. Lifting the hand does not rewrite that
 //! shape: latch keeps it playing, and a later key only moves the root.
+//!
+//! `capture` is separate from playback: when capture is off a latched pattern
+//! keeps running, but live note-ons (keys, chords, strum) do not reseed or
+//! retarget it.
 
 use crate::transport::{Transport, PPQ};
 
@@ -18,36 +22,38 @@ pub enum ArpOrder {
     #[default]
     Up,
     Down,
-    /// Lowest → highest → lowest, repeating the ends (MPK Inclusive, up first).
-    InclUp,
-    /// Highest → lowest → highest, repeating the ends.
-    InclDown,
-    /// Lowest → highest → lowest, ends played once (MPK Exclusive, up first).
-    ExclUp,
-    /// Highest → lowest → highest, ends played once.
-    ExclDown,
+    /// Lowest → highest → lowest, repeating the ends (always starts on the lowest note).
+    Incl,
+    /// Lowest → highest → lowest, ends played once (always starts on the lowest note).
+    Excl,
     Random,
     /// Authored step order, then +1 octave, +2, … (MPK Order).
     Order,
 }
 
 impl ArpOrder {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 6] = [
         Self::Up,
         Self::Down,
-        Self::InclUp,
-        Self::InclDown,
-        Self::ExclUp,
-        Self::ExclDown,
+        Self::Incl,
+        Self::Excl,
         Self::Random,
         Self::Order,
     ];
 
     pub fn from_u8(value: u8) -> Self {
-        Self::ALL
-            .get(value as usize)
-            .copied()
-            .unwrap_or(Self::Up)
+        match value {
+            0 => Self::Up,
+            1 => Self::Down,
+            2 => Self::Incl,
+            3 => Self::Excl,
+            4 => Self::Random,
+            5 => Self::Order,
+            // Legacy indices (pre INC+/INC- merge).
+            6 => Self::Random,
+            7 => Self::Order,
+            _ => Self::Up,
+        }
     }
 
     pub const fn as_u8(self) -> u8 {
@@ -58,10 +64,8 @@ impl ArpOrder {
         match self {
             Self::Up => "UP",
             Self::Down => "DOWN",
-            Self::InclUp => "INC+",
-            Self::InclDown => "INC-",
-            Self::ExclUp => "EXC+",
-            Self::ExclDown => "EXC-",
+            Self::Incl => "INC",
+            Self::Excl => "EXC",
             Self::Random => "RAND",
             Self::Order => "ORD",
         }
@@ -70,10 +74,26 @@ impl ArpOrder {
     pub fn from_name(name: &str) -> Self {
         match name.to_ascii_lowercase().as_str() {
             "down" => Self::Down,
-            "incl" | "inclusive" | "incl_up" | "in_up" | "in↑" | "inc+" => Self::InclUp,
-            "incl_down" | "in_down" | "in↓" | "inc-" => Self::InclDown,
-            "excl" | "exclusive" | "excl_up" | "ex_up" | "ex↑" | "exc+" => Self::ExclUp,
-            "excl_down" | "ex_down" | "ex↓" | "exc-" => Self::ExclDown,
+            "incl"
+            | "inclusive"
+            | "incl_up"
+            | "incl_down"
+            | "in_up"
+            | "in_down"
+            | "in↑"
+            | "in↓"
+            | "inc+"
+            | "inc-" => Self::Incl,
+            "excl"
+            | "exclusive"
+            | "excl_up"
+            | "excl_down"
+            | "ex_up"
+            | "ex_down"
+            | "ex↑"
+            | "ex↓"
+            | "exc+"
+            | "exc-" => Self::Excl,
             "rand" | "random" => Self::Random,
             "order" | "ord" | "as_played" | "as_written" => Self::Order,
             _ => Self::Up,
@@ -84,28 +104,23 @@ impl ArpOrder {
         match self {
             Self::Up => "up",
             Self::Down => "down",
-            Self::InclUp => "incl_up",
-            Self::InclDown => "incl_down",
-            Self::ExclUp => "excl_up",
-            Self::ExclDown => "excl_down",
+            Self::Incl => "incl",
+            Self::Excl => "excl",
             Self::Random => "random",
             Self::Order => "order",
         }
     }
 
     fn starts_at_top(self) -> bool {
-        matches!(self, Self::Down | Self::InclDown | Self::ExclDown)
+        matches!(self, Self::Down)
     }
 
     fn bounces(self) -> bool {
-        matches!(
-            self,
-            Self::InclUp | Self::InclDown | Self::ExclUp | Self::ExclDown
-        )
+        matches!(self, Self::Incl | Self::Excl)
     }
 
     fn inclusive(self) -> bool {
-        matches!(self, Self::InclUp | Self::InclDown)
+        matches!(self, Self::Incl)
     }
 }
 
@@ -120,10 +135,12 @@ pub enum ArpDivision {
     SixteenthTriplet,
     ThirtySecond,
     ThirtySecondTriplet,
+    /// Whole note — one 4/4 bar between steps (same grid as drum note-repeat `1`).
+    Whole,
 }
 
 impl ArpDivision {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Quarter,
         Self::QuarterTriplet,
         Self::Eighth,
@@ -132,6 +149,7 @@ impl ArpDivision {
         Self::SixteenthTriplet,
         Self::ThirtySecond,
         Self::ThirtySecondTriplet,
+        Self::Whole,
     ];
 
     pub fn from_u8(value: u8) -> Self {
@@ -155,6 +173,7 @@ impl ArpDivision {
             Self::SixteenthTriplet => "1/16T",
             Self::ThirtySecond => "1/32",
             Self::ThirtySecondTriplet => "1/32T",
+            Self::Whole => "1",
         }
     }
 
@@ -167,6 +186,7 @@ impl ArpDivision {
             "sixteenth_triplet" | "1/16t" => Self::SixteenthTriplet,
             "thirty_second" | "1/32" => Self::ThirtySecond,
             "thirty_second_triplet" | "1/32t" => Self::ThirtySecondTriplet,
+            "whole" | "1" => Self::Whole,
             _ => Self::Sixteenth,
         }
     }
@@ -181,6 +201,7 @@ impl ArpDivision {
             Self::SixteenthTriplet => "sixteenth_triplet",
             Self::ThirtySecond => "thirty_second",
             Self::ThirtySecondTriplet => "thirty_second_triplet",
+            Self::Whole => "whole",
         }
     }
 
@@ -194,6 +215,7 @@ impl ArpDivision {
             Self::SixteenthTriplet => PPQ as u64 / 6,
             Self::ThirtySecond => PPQ as u64 / 8,
             Self::ThirtySecondTriplet => PPQ as u64 / 12,
+            Self::Whole => PPQ as u64 * 4,
         }
     }
 }
@@ -216,6 +238,8 @@ struct HeldKey {
 /// Sample-clocked monophonic arp. Pattern is relative; keys only choose root.
 pub struct Arpeggiator {
     enabled: bool,
+    /// When false, live notes do not join/retarget the pattern (playback may continue).
+    capture: bool,
     latch_armed: bool,
     latched: bool,
     order: ArpOrder,
@@ -251,6 +275,7 @@ impl Arpeggiator {
     pub fn new() -> Self {
         let mut arp = Self {
             enabled: false,
+            capture: true,
             latch_armed: false,
             latched: false,
             order: ArpOrder::Up,
@@ -286,6 +311,14 @@ impl Arpeggiator {
 
     pub fn enabled(&self) -> bool {
         self.enabled
+    }
+
+    pub fn capturing(&self) -> bool {
+        self.capture
+    }
+
+    pub fn set_capture(&mut self, on: bool) {
+        self.capture = on;
     }
 
     pub fn latch_armed(&self) -> bool {
@@ -768,35 +801,60 @@ mod tests {
     }
 
     #[test]
-    fn inclusive_up_repeats_the_ends() {
+    fn inclusive_repeats_the_ends_from_low() {
         assert_eq!(
-            walk_notes(ArpOrder::InclUp, 60, &[0, 4, 7], 0, 8),
+            walk_notes(ArpOrder::Incl, 60, &[0, 4, 7], 0, 8),
             vec![60, 64, 67, 67, 64, 60, 60, 64]
         );
     }
 
     #[test]
-    fn exclusive_up_skips_the_ends() {
+    fn exclusive_skips_the_ends_from_low() {
         assert_eq!(
-            walk_notes(ArpOrder::ExclUp, 60, &[0, 4, 7], 0, 6),
+            walk_notes(ArpOrder::Excl, 60, &[0, 4, 7], 0, 6),
             vec![60, 64, 67, 64, 60, 64]
         );
     }
 
     #[test]
-    fn inclusive_down_starts_high_and_repeats_ends() {
-        assert_eq!(
-            walk_notes(ArpOrder::InclDown, 60, &[0, 4, 7], 0, 6),
-            vec![67, 64, 60, 60, 64, 67]
-        );
+    fn legacy_incl_names_parse_to_inclusive_low_start() {
+        for name in [
+            "incl_up",
+            "incl_down",
+            "inc+",
+            "inc-",
+            "in↓",
+            "inclusive",
+        ] {
+            let order = ArpOrder::from_name(name);
+            assert_eq!(order, ArpOrder::Incl, "{name}");
+            assert_eq!(
+                walk_notes(order, 60, &[0, 4, 7], 0, 4),
+                vec![60, 64, 67, 67],
+                "{name}"
+            );
+        }
     }
 
     #[test]
-    fn exclusive_down_starts_high_and_skips_ends() {
-        assert_eq!(
-            walk_notes(ArpOrder::ExclDown, 60, &[0, 4, 7], 0, 5),
-            vec![67, 64, 60, 64, 67]
-        );
+    fn legacy_excl_names_parse_to_exclusive_low_start() {
+        for name in ["excl_up", "excl_down", "exc+", "exc-", "ex↓", "exclusive"] {
+            let order = ArpOrder::from_name(name);
+            assert_eq!(order, ArpOrder::Excl, "{name}");
+            assert_eq!(
+                walk_notes(order, 60, &[0, 4, 7], 0, 4),
+                vec![60, 64, 67, 64],
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_u8_indices_map_to_merged_modes() {
+        assert_eq!(ArpOrder::from_u8(2), ArpOrder::Incl);
+        assert_eq!(ArpOrder::from_u8(3), ArpOrder::Excl);
+        assert_eq!(ArpOrder::from_u8(6), ArpOrder::Random);
+        assert_eq!(ArpOrder::from_u8(7), ArpOrder::Order);
     }
 
     #[test]
@@ -934,6 +992,15 @@ mod tests {
             events.iter().take(n).any(|e| !e.on && e.note == 60),
             "a gate-off that landed in the previous block must still be emitted, got {:?}",
             &events[..n]
+        );
+    }
+
+    #[test]
+    fn whole_step_is_one_bar() {
+        use crate::repeat::RepeatDivision;
+        assert_eq!(
+            ArpDivision::Whole.ticks(),
+            RepeatDivision::Whole.ticks()
         );
     }
 

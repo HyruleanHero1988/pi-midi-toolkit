@@ -57,6 +57,8 @@ fn main() {
         ("songs", UiMode::Songs),
         ("presets", UiMode::Presets),
         ("fm", UiMode::Fm),
+        ("fx", UiMode::Fx),
+        ("effects", UiMode::Effects),
         ("mix", UiMode::Mix),
         ("settings", UiMode::Settings),
         ("log", UiMode::Log),
@@ -79,7 +81,7 @@ fn main() {
         let mut ob = Outbox::new();
         model.set_mode(UiMode::Seq);
         model.seq.cue_beep = true;
-        model.seq.status = "BEEP on — clave marks loop start".into();
+        model.seq.status = "BEEP on — sine marks loop start".into();
         model.tick(1.0 / 60.0, &mut ob);
         dump(&model, out.join("seq_beep_on.ppm"));
     }

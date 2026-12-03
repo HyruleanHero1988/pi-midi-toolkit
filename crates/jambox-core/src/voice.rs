@@ -25,10 +25,15 @@ struct Voice {
     tone: f32,
     tone_lp: f32,
     tone_bp: f32,
+    aa_lp: f32,
     phase: f64,
     amp: f32,
     target_amp: f32,
+    /// 0..1 note-on velocity — scales filter brightness (timbre, not just loudness).
+    vel_tone: f32,
     releasing: bool,
+    /// True once attack has reached the peak (ADSR decay/sustain may run).
+    env_peaked: bool,
     age: u64,
     /// Extra semitones on this voice only (Kaoss Y bend on a recorded take,
     /// or the wheel value latched when a live note is released).
@@ -54,10 +59,13 @@ impl Voice {
             tone: 1.0,
             tone_lp: 0.0,
             tone_bp: 0.0,
+            aa_lp: 0.0,
             phase: 0.0,
             amp: 0.0,
             target_amp: 0.0,
+            vel_tone: 1.0,
             releasing: false,
+            env_peaked: false,
             age: 0,
             bend_semis: 0.0,
             bend_target_semis: 0.0,
@@ -69,6 +77,12 @@ impl Voice {
 }
 
 /// Per-block modulation shared by every voice.
+///
+/// ADSR here is **global** for the wavetable pool (all live + clip keys share
+/// one envelope). Future extension point: route by [`crate::mix::MixSource`]
+/// or a bass-vs-melody target so bass lines can keep a short envelope while
+/// pads swell — keep the stage math in [`advance_adsr`] and swap which
+/// `VoiceContext` (or per-voice override) each note samples.
 #[derive(Debug, Clone, Copy)]
 pub struct VoiceContext {
     pub sample_rate: f32,
@@ -82,6 +96,10 @@ pub struct VoiceContext {
     /// Seconds in this render span — used to slew per-voice Kaoss bend.
     pub bend_slew_dt: f32,
     pub attack_sec: f32,
+    /// Time from peak down to the sustain level while the key is held.
+    pub decay_sec: f32,
+    /// 0..1 level held after decay (1 = classic attack/release, no dip).
+    pub sustain_level: f32,
     pub release_sec: f32,
     /// Live-keys MIX trim. Clip voices use `clip_gains`.
     pub live_gain: f32,
@@ -201,7 +219,10 @@ impl VoicePool {
             return;
         }
         self.serial = self.serial.wrapping_add(1);
-        let target = (velocity as f32 / 127.0) * self.voice_amp;
+        let vel = (velocity as f32 / 127.0).clamp(0.0, 1.0);
+        let target = vel * self.voice_amp;
+        // Soft hits stay darker even with the tone knob open.
+        let vel_tone = vel;
 
         if let Some(slot) = self.find_playing(channel, note, recorded) {
             let v = &mut self.voices[slot];
@@ -213,7 +234,9 @@ impl VoicePool {
             v.phase = 0.0;
             v.amp = 0.0;
             v.target_amp = target;
+            v.vel_tone = vel_tone;
             v.releasing = false;
+            v.env_peaked = false;
             v.age = self.serial;
             v.bend_semis = 0.0;
             v.bend_target_semis = 0.0;
@@ -234,10 +257,13 @@ impl VoicePool {
             tone: tone.clamp(0.0, 1.0),
             tone_lp: 0.0,
             tone_bp: 0.0,
+            aa_lp: 0.0,
             phase: 0.0,
             amp: 0.0,
             target_amp: target,
+            vel_tone,
             releasing: false,
+            env_peaked: false,
             age: self.serial,
             bend_semis: 0.0,
             bend_target_semis: 0.0,
@@ -480,8 +506,9 @@ impl VoicePool {
         ctx: VoiceContext,
     ) -> bool {
         let mut audible = false;
-        let attack_step = linear_env_step(ctx.attack_sec, ctx.sample_rate);
-        let release_step = linear_env_step(ctx.release_sec, ctx.sample_rate);
+        let attack_coef = exp_env_coef(ctx.attack_sec, ctx.sample_rate);
+        let decay_coef = exp_env_coef(ctx.decay_sec, ctx.sample_rate);
+        let release_coef = exp_env_coef(ctx.release_sec, ctx.sample_rate);
         let n = dest_l.len().min(dest_r.len());
         if n == 0 {
             return false;
@@ -507,45 +534,50 @@ impl VoicePool {
             );
             v.release_age = release_age;
             let use_lfo = !v.recorded && ctx.tone_lfo_amount > 0.01;
+            // Recorded takes keep their baked tone; only live hits get velocity→timbre.
             let static_tone = if v.recorded {
                 v.tone
             } else {
-                ctx.live_tone
+                velocity_tone(ctx.live_tone, v.vel_tone)
             };
             let filter_tone = !use_lfo && static_tone < 0.985;
             let mut tone_lp = v.tone_lp;
             let mut tone_bp = v.tone_bp;
+            let mut aa_lp = v.aa_lp;
             let mut lfo_phase = ctx.tone_lfo_phase;
             let lfo_inc = std::f64::consts::TAU * ctx.tone_lfo_rate_hz.max(0.01) as f64
                 / ctx.sample_rate.max(8000.0) as f64;
-            let g = v.mix.gain(ctx.live_gain, &ctx.clip_gains);
+            let g = v.mix.gain(ctx.live_gain, &ctx.clip_gains)
+                * crate::mix::note_presence(v.note);
             let (gl, gr) = crate::mix::width_gains(v.note, ctx.stereo_width);
 
             for i in 0..n {
-                if v.target_amp > v.amp {
-                    v.amp = (v.amp + attack_step * v.target_amp.max(0.05)).min(v.target_amp);
-                } else {
-                    let ref_amp = if v.releasing {
-                        v.amp.max(1e-4)
-                    } else {
-                        v.amp.max(0.05)
-                    };
-                    v.amp = (v.amp - release_step * ref_amp).max(v.target_amp);
-                }
+                v.amp = advance_adsr(
+                    v.amp,
+                    v.target_amp,
+                    v.releasing,
+                    &mut v.env_peaked,
+                    attack_coef,
+                    decay_coef,
+                    release_coef,
+                    ctx.sustain_level,
+                );
 
                 let i0 = v.phase as usize & TABLE_MASK;
                 let i1 = (i0 + 1) & TABLE_MASK;
                 let frac = (v.phase - v.phase.floor()) as f32;
                 let mut s = mid[i0] * (1.0 - frac) + mid[i1] * frac;
+                s = crate::osc::wavetable_alias_smooth(s, phase_inc, ctx.sample_rate, &mut aa_lp);
                 if use_lfo {
                     lfo_phase += lfo_inc;
                     if lfo_phase > std::f64::consts::TAU {
                         lfo_phase %= std::f64::consts::TAU;
                     }
                     let lfo = 0.5 + 0.5 * lfo_phase.sin() as f32;
-                    let tone = (ctx.live_tone * (1.0 - ctx.tone_lfo_amount)
-                        + lfo * ctx.tone_lfo_amount)
-                        .clamp(0.0, 1.0);
+                    let tone = velocity_tone(
+                        ctx.live_tone * (1.0 - ctx.tone_lfo_amount) + lfo * ctx.tone_lfo_amount,
+                        v.vel_tone,
+                    );
                     s = tone_svf_sample(s, tone, &mut tone_lp, &mut tone_bp, ctx.sample_rate);
                 } else if filter_tone {
                     s = tone_svf_sample(
@@ -575,6 +607,7 @@ impl VoicePool {
             }
             v.tone_lp = tone_lp;
             v.tone_bp = tone_bp;
+            v.aa_lp = aa_lp;
 
             if v.releasing && v.amp < 0.0005 {
                 *v = Voice::silent();
@@ -596,8 +629,9 @@ impl VoicePool {
         ctx: VoiceContext,
     ) -> bool {
         let mut audible = false;
-        let attack_step = linear_env_step(ctx.attack_sec, ctx.sample_rate);
-        let release_step = linear_env_step(ctx.release_sec, ctx.sample_rate);
+        let attack_coef = exp_env_coef(ctx.attack_sec, ctx.sample_rate);
+        let decay_coef = exp_env_coef(ctx.decay_sec, ctx.sample_rate);
+        let release_coef = exp_env_coef(ctx.release_sec, ctx.sample_rate);
         let n = live.len();
 
         for v in self.voices.iter_mut() {
@@ -630,41 +664,45 @@ impl VoicePool {
             let static_tone = if v.recorded {
                 v.tone
             } else {
-                ctx.live_tone
+                velocity_tone(ctx.live_tone, v.vel_tone)
             };
             let filter_tone = !use_lfo && static_tone < 0.985;
             let mut tone_lp = v.tone_lp;
             let mut tone_bp = v.tone_bp;
+            let mut aa_lp = v.aa_lp;
             let mut lfo_phase = ctx.tone_lfo_phase;
             let lfo_inc = std::f64::consts::TAU * ctx.tone_lfo_rate_hz.max(0.01) as f64
                 / ctx.sample_rate.max(8000.0) as f64;
-            let g = v.mix.gain(ctx.live_gain, &ctx.clip_gains);
+            let g = v.mix.gain(ctx.live_gain, &ctx.clip_gains)
+                * crate::mix::note_presence(v.note);
 
             for sample in dest.iter_mut() {
-                if v.target_amp > v.amp {
-                    v.amp = (v.amp + attack_step * v.target_amp.max(0.05)).min(v.target_amp);
-                } else {
-                    let ref_amp = if v.releasing {
-                        v.amp.max(1e-4)
-                    } else {
-                        v.amp.max(0.05)
-                    };
-                    v.amp = (v.amp - release_step * ref_amp).max(v.target_amp);
-                }
+                v.amp = advance_adsr(
+                    v.amp,
+                    v.target_amp,
+                    v.releasing,
+                    &mut v.env_peaked,
+                    attack_coef,
+                    decay_coef,
+                    release_coef,
+                    ctx.sustain_level,
+                );
 
                 let i0 = v.phase as usize & TABLE_MASK;
                 let i1 = (i0 + 1) & TABLE_MASK;
                 let frac = (v.phase - v.phase.floor()) as f32;
                 let mut s = table[i0] * (1.0 - frac) + table[i1] * frac;
+                s = crate::osc::wavetable_alias_smooth(s, phase_inc, ctx.sample_rate, &mut aa_lp);
                 if use_lfo {
                     lfo_phase += lfo_inc;
                     if lfo_phase > std::f64::consts::TAU {
                         lfo_phase %= std::f64::consts::TAU;
                     }
                     let lfo = 0.5 + 0.5 * lfo_phase.sin() as f32;
-                    let tone = (ctx.live_tone * (1.0 - ctx.tone_lfo_amount)
-                        + lfo * ctx.tone_lfo_amount)
-                        .clamp(0.0, 1.0);
+                    let tone = velocity_tone(
+                        ctx.live_tone * (1.0 - ctx.tone_lfo_amount) + lfo * ctx.tone_lfo_amount,
+                        v.vel_tone,
+                    );
                     s = tone_svf_sample(s, tone, &mut tone_lp, &mut tone_bp, ctx.sample_rate);
                 } else if filter_tone {
                     s = tone_svf_sample(
@@ -685,6 +723,7 @@ impl VoicePool {
             }
             v.tone_lp = tone_lp;
             v.tone_bp = tone_bp;
+            v.aa_lp = aa_lp;
 
             if v.releasing && v.amp < 0.0005 {
                 *v = Voice::silent();
@@ -721,8 +760,9 @@ impl VoicePool {
         ctx: VoiceContext,
     ) -> bool {
         let mut audible = false;
-        let attack_step = linear_env_step(ctx.attack_sec, ctx.sample_rate);
-        let release_step = linear_env_step(ctx.release_sec, ctx.sample_rate);
+        let attack_coef = exp_env_coef(ctx.attack_sec, ctx.sample_rate);
+        let decay_coef = exp_env_coef(ctx.decay_sec, ctx.sample_rate);
+        let release_coef = exp_env_coef(ctx.release_sec, ctx.sample_rate);
         let n = live.len();
 
         for v in self.voices.iter_mut() {
@@ -751,41 +791,45 @@ impl VoicePool {
             let static_tone = if v.recorded {
                 v.tone
             } else {
-                ctx.live_tone
+                velocity_tone(ctx.live_tone, v.vel_tone)
             };
             let filter_tone = !use_lfo && static_tone < 0.985;
             let mut tone_lp = v.tone_lp;
             let mut tone_bp = v.tone_bp;
+            let mut aa_lp = v.aa_lp;
             let mut lfo_phase = ctx.tone_lfo_phase;
             let lfo_inc = std::f64::consts::TAU * ctx.tone_lfo_rate_hz.max(0.01) as f64
                 / ctx.sample_rate.max(8000.0) as f64;
-            let g = v.mix.gain(ctx.live_gain, &ctx.clip_gains);
+            let g = v.mix.gain(ctx.live_gain, &ctx.clip_gains)
+                * crate::mix::note_presence(v.note);
 
             for sample in dest.iter_mut() {
-                if v.target_amp > v.amp {
-                    v.amp = (v.amp + attack_step * v.target_amp.max(0.05)).min(v.target_amp);
-                } else {
-                    let ref_amp = if v.releasing {
-                        v.amp.max(1e-4)
-                    } else {
-                        v.amp.max(0.05)
-                    };
-                    v.amp = (v.amp - release_step * ref_amp).max(v.target_amp);
-                }
+                v.amp = advance_adsr(
+                    v.amp,
+                    v.target_amp,
+                    v.releasing,
+                    &mut v.env_peaked,
+                    attack_coef,
+                    decay_coef,
+                    release_coef,
+                    ctx.sustain_level,
+                );
 
                 let i0 = v.phase as usize & TABLE_MASK;
                 let i1 = (i0 + 1) & TABLE_MASK;
                 let frac = (v.phase - v.phase.floor()) as f32;
                 let mut s = table[i0] * (1.0 - frac) + table[i1] * frac;
+                s = crate::osc::wavetable_alias_smooth(s, phase_inc, ctx.sample_rate, &mut aa_lp);
                 if use_lfo {
                     lfo_phase += lfo_inc;
                     if lfo_phase > std::f64::consts::TAU {
                         lfo_phase %= std::f64::consts::TAU;
                     }
                     let lfo = 0.5 + 0.5 * lfo_phase.sin() as f32;
-                    let tone = (ctx.live_tone * (1.0 - ctx.tone_lfo_amount)
-                        + lfo * ctx.tone_lfo_amount)
-                        .clamp(0.0, 1.0);
+                    let tone = velocity_tone(
+                        ctx.live_tone * (1.0 - ctx.tone_lfo_amount) + lfo * ctx.tone_lfo_amount,
+                        v.vel_tone,
+                    );
                     s = tone_svf_sample(s, tone, &mut tone_lp, &mut tone_bp, ctx.sample_rate);
                 } else if filter_tone {
                     s = tone_svf_sample(
@@ -806,6 +850,7 @@ impl VoicePool {
             }
             v.tone_lp = tone_lp;
             v.tone_bp = tone_bp;
+            v.aa_lp = aa_lp;
 
             if v.releasing && v.amp < 0.0005 {
                 *v = Voice::silent();
@@ -840,9 +885,51 @@ pub(crate) fn tone_svf_sample(
     *lp
 }
 
+/// One-pole coefficient: `amp += (target - amp) * coef` reaches ~63% in `seconds`.
 #[inline]
-fn linear_env_step(seconds: f32, sample_rate: f32) -> f32 {
-    1.0 / (seconds.max(0.0005) * sample_rate).max(1.0)
+fn exp_env_coef(seconds: f32, sample_rate: f32) -> f32 {
+    let n = (seconds.max(0.0005) * sample_rate).max(1.0);
+    1.0 - (-1.0 / n).exp()
+}
+
+/// Velocity darkens the filter: soft hits stay muted even with tone fully open.
+#[inline]
+fn velocity_tone(tone: f32, vel_tone: f32) -> f32 {
+    let scale = 0.28 + 0.72 * vel_tone.clamp(0.0, 1.0);
+    (tone.clamp(0.0, 1.0) * scale).clamp(0.0, 1.0)
+}
+
+/// One sample of the global wavetable ADSR with exponential stage curves.
+///
+/// `peak` is velocity×voice amp. Sustain level 1.0 keeps the classic
+/// attack→hold→release shape (decay is a no-op).
+#[inline]
+fn advance_adsr(
+    amp: f32,
+    peak: f32,
+    releasing: bool,
+    env_peaked: &mut bool,
+    attack_coef: f32,
+    decay_coef: f32,
+    release_coef: f32,
+    sustain_level: f32,
+) -> f32 {
+    if releasing {
+        *env_peaked = false;
+        let next = amp + (0.0 - amp) * release_coef;
+        return next.max(0.0);
+    }
+    if !*env_peaked {
+        let target = peak.max(1e-4);
+        let next = amp + (target - amp) * attack_coef;
+        if next >= peak * 0.995 {
+            *env_peaked = true;
+            return peak;
+        }
+        return next.max(0.0);
+    }
+    let sus = peak * sustain_level.clamp(0.0, 1.0);
+    amp + (sus - amp) * decay_coef
 }
 
 /// Frequency ratio for a semitone offset. Unison is 1.
@@ -921,6 +1008,12 @@ fn phase_inc_span(
 
 #[inline]
 pub fn midi_to_hz(note: u8) -> f64 {
+    midi_to_hz_f(note as f32)
+}
+
+/// Continuous MIDI note → Hz (for portamento / glide).
+#[inline]
+pub fn midi_to_hz_f(note: f32) -> f64 {
     440.0 * 2f64.powf((note as f64 - 69.0) / 12.0)
 }
 
@@ -937,6 +1030,8 @@ mod tests {
             release_drift_semis: 0.0,
             bend_slew_dt: 0.0,
             attack_sec: 0.002,
+            decay_sec: 0.050,
+            sustain_level: 1.0,
             release_sec: 0.010,
             live_gain: 1.0,
             clip_gains: [1.0; MAX_CLIPS],
@@ -947,6 +1042,32 @@ mod tests {
             stereo_width: 0.0,
             morph: 0.0,
         }
+    }
+
+    #[test]
+    fn adsr_decays_to_sustain_while_held() {
+        let bank = WaveBank::with_builtins();
+        let mut pool = VoicePool::new();
+        pool.note_on(0, 60, 127, 0);
+        let mut ctx = ctx();
+        ctx.attack_sec = 0.001;
+        ctx.decay_sec = 0.050;
+        ctx.sustain_level = 0.25;
+        ctx.release_sec = 0.5;
+        let mut buf = vec![0.0f32; 256];
+        // Warm through attack into sustain.
+        for _ in 0..40 {
+            buf.iter_mut().for_each(|v| *v = 0.0);
+            pool.render_group(0, bank.table(0), &mut buf, ctx);
+        }
+        let held = pool.held_count();
+        assert_eq!(held, 1);
+        let peak = buf.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        // Full velocity peak is ~0.48; sustain 0.25 → ~0.12 before presence/gain.
+        assert!(
+            peak > 0.01 && peak < 0.22,
+            "held note should sit near sustain, peak={peak}"
+        );
     }
 
     #[test]
@@ -967,6 +1088,36 @@ mod tests {
             pool.render_group(0, bank.table(0), &mut buf, ctx());
         }
         assert_eq!(pool.active_count(), 0, "released voice should be reclaimed");
+    }
+
+    #[test]
+    fn high_notes_render_louder_than_low_notes_at_same_velocity() {
+        let bank = WaveBank::with_builtins();
+        let mut ctx = ctx();
+        ctx.attack_sec = 0.001;
+        let peak_of = |note: u8| {
+            let mut pool = VoicePool::new();
+            pool.note_on(0, note, 127, 0);
+            let mut buf = vec![0.0f32; 2048];
+            // Warm past attack so amp is at target.
+            pool.render_group(0, bank.table(0), &mut buf, ctx);
+            buf.fill(0.0);
+            pool.render_group(0, bank.table(0), &mut buf, ctx);
+            buf.iter().fold(0.0f32, |m, v| m.max(v.abs()))
+        };
+        let low = peak_of(36);
+        let mid = peak_of(60);
+        let high = peak_of(84);
+        assert!(low > 0.01 && mid > 0.01 && high > 0.01);
+        assert!(
+            high > mid && mid > low,
+            "presence tilt should rise with pitch: C2={low:.4} C4={mid:.4} C6={high:.4}"
+        );
+        assert!(
+            high / low > 1.5,
+            "C6 should be clearly louder than C2 at equal velocity, ratio={}",
+            high / low
+        );
     }
 
     #[test]
@@ -1137,6 +1288,25 @@ mod tests {
         assert!(
             z1 > z0 + z0 / 3,
             "a pad should glide on its saved drift while the slider sits at center, crossings {z0} → {z1}"
+        );
+    }
+
+    #[test]
+    fn high_note_alias_smooth_lowers_hf_energy() {
+        let bank = WaveBank::with_builtins();
+        let mut pool = VoicePool::new();
+        pool.note_on(0, 90, 127, 0);
+        let mut ctx = ctx();
+        ctx.attack_sec = 0.001;
+        let mut buf = vec![0.0f32; 8192];
+        pool.render_group(0, bank.table(1), &mut buf, ctx);
+        let sr = ctx.sample_rate;
+        let fund = crate::osc::goertzel_mag(&buf, sr, midi_to_hz(90) as f32).max(1e-8);
+        let hiss = crate::osc::goertzel_mag(&buf, sr, 10_500.0);
+        assert!(
+            hiss / fund < 0.45,
+            "SYN high-note HF/fund {}",
+            hiss / fund
         );
     }
 }

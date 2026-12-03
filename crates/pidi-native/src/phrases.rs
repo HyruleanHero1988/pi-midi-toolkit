@@ -19,6 +19,10 @@ pub struct PhrasePad {
     pub events: Vec<WireClipEvent>,
     pub gain: f32,
     pub voice_locked: bool,
+    /// Melody notes use the FM engine when true (captured at write / voice lock).
+    pub fm: bool,
+    /// Optional user label; empty falls back to the slot id (A1…B8).
+    pub name: String,
     pub morph_a: u16,
     pub morph_b: u16,
     pub morph: f32,
@@ -30,6 +34,8 @@ pub struct PhrasePad {
     pub fx_delay_mix: f32,
     pub fx_reverb_mix: f32,
     pub fx_flanger_mix: f32,
+    pub fx_chorus_mix: f32,
+    pub fx_phaser_mix: f32,
     /// DRIFT slider captured with the take. `None` follows the live slider.
     pub release_drift: Option<f32>,
 }
@@ -44,6 +50,8 @@ impl Default for PhrasePad {
             events: Vec::new(),
             gain: 1.0,
             voice_locked: false,
+            fm: false,
+            name: String::new(),
             morph_a: 0,
             morph_b: 1,
             morph: 0.5,
@@ -54,6 +62,8 @@ impl Default for PhrasePad {
             fx_delay_mix: 0.0,
             fx_reverb_mix: 0.0,
             fx_flanger_mix: 0.0,
+            fx_chorus_mix: 0.0,
+            fx_phaser_mix: 0.0,
             release_drift: None,
         }
     }
@@ -69,6 +79,12 @@ pub struct PhraseFile {
     trigger_mode: String,
     #[serde(default)]
     voice_mode: String,
+    /// Melody engine for this take. Absent in older pads → wavetable.
+    #[serde(default)]
+    fm: bool,
+    /// User-chosen pad label. Absent/empty → slot id only.
+    #[serde(default)]
+    name: String,
     #[serde(default)]
     morph_a: String,
     #[serde(default)]
@@ -91,6 +107,10 @@ pub struct PhraseFile {
     fx_reverb_mix: f32,
     #[serde(default)]
     fx_flanger_mix: f32,
+    #[serde(default)]
+    fx_chorus_mix: f32,
+    #[serde(default)]
+    fx_phaser_mix: f32,
     /// DRIFT slider captured with the take. Absent follows the live slider.
     #[serde(default)]
     release_drift: Option<f32>,
@@ -99,7 +119,7 @@ pub struct PhraseFile {
 }
 
 fn version_default() -> u32 {
-    4
+    6
 }
 fn out_channel_default() -> i8 {
     -1
@@ -178,6 +198,8 @@ pub fn pad_from_file(file: &PhraseFile, bpm: f32) -> PhrasePad {
         events,
         gain,
         voice_locked: file.voice_mode.eq_ignore_ascii_case("locked"),
+        fm: file.fm,
+        name: clean_pad_name(&file.name),
         morph_a: file.morph_a.parse().unwrap_or(0),
         morph_b: file.morph_b.parse().unwrap_or(1),
         morph: file.morph.clamp(0.0, 1.0),
@@ -188,6 +210,8 @@ pub fn pad_from_file(file: &PhraseFile, bpm: f32) -> PhrasePad {
         fx_delay_mix: file.fx_delay_mix.clamp(0.0, 1.0),
         fx_reverb_mix: file.fx_reverb_mix.clamp(0.0, 1.0),
         fx_flanger_mix: file.fx_flanger_mix.clamp(0.0, 1.0),
+        fx_chorus_mix: file.fx_chorus_mix.clamp(0.0, 1.0),
+        fx_phaser_mix: file.fx_phaser_mix.clamp(0.0, 1.0),
         release_drift: file.release_drift.map(|v| v.clamp(0.0, 1.0)),
     }
 }
@@ -207,7 +231,7 @@ pub fn file_from_pad(pad: &PhrasePad, bpm: f32) -> PhraseFile {
         })
         .collect();
     PhraseFile {
-        version: 5,
+        version: 6,
         length: if pad.length_secs > 0.0 {
             pad.length_secs
         } else {
@@ -223,6 +247,8 @@ pub fn file_from_pad(pad: &PhrasePad, bpm: f32) -> PhraseFile {
         } else {
             "follow".into()
         },
+        fm: pad.fm,
+        name: clean_pad_name(&pad.name),
         morph_a: pad.morph_a.to_string(),
         morph_b: pad.morph_b.to_string(),
         morph: pad.morph,
@@ -234,6 +260,8 @@ pub fn file_from_pad(pad: &PhrasePad, bpm: f32) -> PhraseFile {
         fx_delay_mix: pad.fx_delay_mix.clamp(0.0, 1.0),
         fx_reverb_mix: pad.fx_reverb_mix.clamp(0.0, 1.0),
         fx_flanger_mix: pad.fx_flanger_mix.clamp(0.0, 1.0),
+        fx_chorus_mix: pad.fx_chorus_mix.clamp(0.0, 1.0),
+        fx_phaser_mix: pad.fx_phaser_mix.clamp(0.0, 1.0),
         release_drift: pad.release_drift.map(|v| v.clamp(0.0, 1.0)),
         events,
     }
@@ -341,14 +369,42 @@ pub fn pad_label(cell: usize) -> String {
     format!("{}{}", bank, (c % 8) + 1)
 }
 
+/// Sanitize a user pad name. Empty is allowed (slot id is shown instead).
+pub fn clean_pad_name(raw: &str) -> String {
+    let mut out = String::new();
+    for ch in raw.chars() {
+        let c = ch.to_ascii_uppercase();
+        if c.is_ascii_alphanumeric() || c == ' ' || c == '-' {
+            if c == ' ' && (out.is_empty() || out.ends_with(' ')) {
+                continue;
+            }
+            out.push(c);
+            if out.len() >= 12 {
+                break;
+            }
+        }
+    }
+    out.trim().to_string()
+}
+
+/// Slot id, or `A1 NAME` when the pad has a user label.
+pub fn pad_title(cell: usize, pad: &PhrasePad) -> String {
+    let slot = pad_label(cell);
+    if pad.name.is_empty() {
+        slot
+    } else {
+        format!("{slot} {}", pad.name)
+    }
+}
+
 /// Factory MPK pad notes start at 36.
 pub const PHRASE_PAD_BASE: u8 = 36;
 
 /// Screen 4×4 order (top→bottom): A1–A4, A5–A8, B1–B4, B5–B8.
-/// Snare (phrase cell 5, note 37) and rimshot (phrase cell 13, note 45)
-/// trade screen slots. Every other pad stays put.
+/// Pad labels stay on these cells; A6/B6 swap only the drum *noise*
+/// via [`jambox_core::drum_model_for_note`] (notes 37↔45).
 pub const PHRASE_GRID_CELLS: [usize; 16] = [
-    0, 1, 2, 3, 4, 13, 6, 7, 8, 9, 10, 11, 12, 5, 14, 15,
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
 ];
 
 /// Phrase cell 0..15 → factory MPK note (row-swapped to match the screen).
@@ -510,6 +566,41 @@ mod tests {
         assert_eq!(loaded.morph_a, 2);
         assert!((loaded.fx_delay_mix - 0.5).abs() < 1e-6);
         assert!((loaded.fx_flanger_mix - 0.2).abs() < 1e-6);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pad_fm_and_name_round_trips_and_old_files_default() {
+        let dir = std::env::temp_dir().join(format!("pidi-phrase-fm-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mut pad = from_wire(
+            vec![WireClipEvent {
+                tick: 0,
+                on: true,
+                channel: 0,
+                note: 36,
+                velocity: 100,
+                ..Default::default()
+            }],
+            1920,
+            120.0,
+            true,
+        );
+        pad.fm = true;
+        pad.name = "BASS FM".into();
+        assert!(save_pad(&dir, 0, &pad, 120.0));
+        let loaded = load_pad(&pad_path(&dir, 0), 120.0).unwrap();
+        assert!(loaded.fm);
+        assert_eq!(loaded.name, "BASS FM");
+        assert_eq!(pad_title(0, &loaded), "A1 BASS FM");
+        let old: PhraseFile = serde_json::from_str(
+            r#"{"version":4,"length":1.0,"events":[{"t":0.0,"on":true,"channel":0,"note":60,"velocity":100}]}"#,
+        )
+        .unwrap();
+        let legacy = pad_from_file(&old, 120.0);
+        assert!(!legacy.fm);
+        assert!(legacy.name.is_empty());
         let _ = fs::remove_dir_all(&dir);
     }
 

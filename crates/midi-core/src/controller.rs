@@ -10,6 +10,15 @@ use std::sync::{Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 
+/// Incoming hardware pad grid — General MIDI drums (MIDI channel 10, index 9).
+/// Keybed / synth traffic on channel 1 must never arm pads or phrase cells.
+pub const WIRE_PAD_CHANNEL: u8 = 9;
+
+#[inline]
+pub fn is_wire_pad_channel(channel: u8) -> bool {
+    channel == WIRE_PAD_CHANNEL
+}
+
 /// How a rotary reports CC values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -68,6 +77,10 @@ pub struct ControllerProfile {
     pub fader_ccs: [u8; 8],
     #[serde(default)]
     pub fader_channel: Option<u8>,
+    /// 0-based MIDI channel for the pad grid (punch / kit). `None` → GM drums
+    /// (channel 10 / index 9). Lab MPK Global→Pad Channel 1 uses `Some(0)`.
+    #[serde(default)]
+    pub pad_channel: Option<u8>,
     /// FX punch pads, left-to-right matching the on-screen grid.
     #[serde(default = "mpk_punch_pad_notes")]
     pub punch_pad_notes: [u8; 8],
@@ -132,6 +145,7 @@ impl ControllerProfile {
             knob_channel: None,
             fader_ccs: [0; 8],
             fader_channel: None,
+            pad_channel: None,
             punch_pad_notes: mpk_punch_pad_notes(),
             phrase_notes: mpk_phrase_notes(),
             transport_notes: Vec::new(),
@@ -140,13 +154,17 @@ impl ControllerProfile {
         }
     }
 
-    /// Akai MPK mini mk3 factory MPC program (Prog Select → Pad 1).
+    /// Akai MPK mini mk3 (Prog Select → Pad 1).
+    ///
+    /// Keys on ch1, pads on GM ch10 (`WIRE_PAD_CHANNEL`). `pad_channel` in JSON
+    /// is a legacy hint only; inbound pad routing ignores it.
     pub fn mpk_mini() -> Self {
         Self {
             id: "mpk-mini".into(),
             name_hints: vec!["mpk".into()],
             keybed: true,
             full_vel_default: true,
+            pad_channel: Some(0),
             ..Self::generic()
         }
     }
@@ -179,6 +197,7 @@ impl ControllerProfile {
             knob_channel: None,
             fader_ccs: [20, 21, 22, 23, 24, 25, 26, 27],
             fader_channel: None,
+            pad_channel: Some(9),
             punch_pad_notes: [36, 37, 38, 39, 40, 41, 42, 43],
             phrase_notes: sequential_phrase_notes(),
             transport_notes: vec![76, 80, 81, 82, 83, 84, 85, 86, 87, 91, 92, 93, 94, 95],
@@ -205,6 +224,30 @@ impl ControllerProfile {
 
     pub fn punch_index_for_pad(&self, note: u8) -> Option<usize> {
         self.punch_pad_notes.iter().position(|&n| n == note)
+    }
+
+    /// Legacy / outbound hint from controller JSON (`pad_channel`). Inbound pad
+    /// routing always uses [`WIRE_PAD_CHANNEL`] regardless of this field.
+    pub fn pad_channel_index(&self) -> u8 {
+        self.pad_channel.unwrap_or(WIRE_PAD_CHANNEL)
+    }
+
+    /// Bank A punch pad: correct note **and** wire ch10.
+    pub fn is_punch_pad(&self, channel: u8, note: u8) -> bool {
+        is_wire_pad_channel(channel) && self.punch_index_for_pad(note).is_some()
+    }
+
+    /// Pads→FX steal / kiosk punch arming: punch map notes on wire ch10 only.
+    pub fn is_fx_pad_hit(&self, channel: u8, note: u8) -> bool {
+        self.is_punch_pad(channel, note)
+    }
+
+    /// Phrase / clip grid pad on the 4×4 map: wire ch10 + profile phrase note.
+    pub fn is_phrase_pad_hit(&self, channel: u8, note: u8) -> Option<usize> {
+        if !is_wire_pad_channel(channel) {
+            return None;
+        }
+        self.phrase_cell_for_note(note)
     }
 
     pub fn note_for_phrase_cell(&self, cell: usize) -> u8 {
@@ -397,6 +440,21 @@ mod tests {
         assert_eq!(p.punch_index_for_pad(40), Some(0));
         assert_eq!(p.punch_index_for_knob(70), Some(0));
         assert_eq!(p.punch_index_for_knob(1), None);
+        assert_eq!(p.pad_channel_index(), 0, "overlay field unchanged");
+        assert!(!p.is_punch_pad(0, 40), "keys ch1 never a pad");
+        assert!(p.is_punch_pad(9, 40));
+        assert!(!p.is_fx_pad_hit(0, 40));
+        assert!(p.is_fx_pad_hit(9, 40));
+        assert!(!p.is_fx_pad_hit(2, 40));
+        assert_eq!(p.is_phrase_pad_hit(9, 40), Some(0));
+        assert!(p.is_phrase_pad_hit(0, 40).is_none());
+    }
+
+    #[test]
+    fn wire_pad_channel_is_gm_drums_only() {
+        assert_eq!(WIRE_PAD_CHANNEL, 9);
+        assert!(is_wire_pad_channel(9));
+        assert!(!is_wire_pad_channel(0));
     }
 
     #[test]

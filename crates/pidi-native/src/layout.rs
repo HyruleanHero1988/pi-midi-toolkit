@@ -14,6 +14,7 @@ pub const STATUS_H: i32 = 24;
 pub const HUD_H: i32 = NAV_BAR_H + STATUS_H;
 
 /// Jam-mode tabs on the right of the top chrome (Tk order + chords + FM).
+/// BR is home-grid only — not here — so REC and the jam row stay clear on 800×480.
 pub const JAM_MODES: [UiMode; 6] = [
     UiMode::Synth,
     UiMode::Fm,
@@ -24,9 +25,12 @@ pub const JAM_MODES: [UiMode; 6] = [
 ];
 
 /// Home grid entries (5-col). LOG / PORTS live under Settings.
-pub const HOME_TILES: [(UiMode, &'static str, u32); 15] = [
+/// Shipping order is the default; users can reorder via Home EDIT.
+pub const HOME_TILES: [(UiMode, &'static str, u32); 20] = [
     (UiMode::Synth, "SYNTH", 0x458588),
     (UiMode::Fm, "FM", 0x8ec07c),
+    (UiMode::Br, "BR", 0x7c6f64),
+    (UiMode::Space, "3D SPACE", 0x076678),
     (UiMode::Drums, "DRUMS", 0x98971a),
     (UiMode::Seq, "SEQ", 0xb16286),
     (UiMode::Pads, "PADS", 0xd79921),
@@ -34,13 +38,83 @@ pub const HOME_TILES: [(UiMode, &'static str, u32); 15] = [
     (UiMode::Chords, "CHORDS", 0xcc241d),
     (UiMode::Arp, "ARP", 0xd65d0e),
     (UiMode::Songs, "SONGS", 0x689d6a),
-    (UiMode::Presets, "PRESETS", 0x83a598),
+    (UiMode::Library, "LIBRARY", 0x83a598),
+    (UiMode::Presets, "PRESETS", 0x7399a1),
     (UiMode::Fx, "FX", 0xb16286),
+    (UiMode::Effects, "EFFECTS", 0x8ec07c),
     (UiMode::Mix, "MIX", 0xfabd2f),
+    (UiMode::Env, "ENV", 0xd3869b),
     (UiMode::Map, "MAP", 0x458588),
-    (UiMode::Wave, "WAVE", 0x076678),
+    (UiMode::Wave, "WAVE", 0x5c6a5e),
     (UiMode::Settings, "SETTINGS", 0x665c54),
 ];
+
+/// Default home-tile order (shipping layout).
+pub fn default_home_tile_order() -> Vec<UiMode> {
+    HOME_TILES.iter().map(|(mode, _, _)| *mode).collect()
+}
+
+/// Title + color for a home-tile mode, if it is on the launcher.
+pub fn home_tile_meta(mode: UiMode) -> Option<(&'static str, u32)> {
+    HOME_TILES
+        .iter()
+        .find(|(m, _, _)| *m == mode)
+        .map(|(_, title, color)| (*title, *color))
+}
+
+/// Session/wire name for a home tile (`"synth"`, `"settings"`, …).
+/// Derived from the tile title so new `HOME_TILES` entries work automatically.
+pub fn home_tile_wire(mode: UiMode) -> Option<String> {
+    home_tile_meta(mode).map(|(title, _)| title.to_ascii_lowercase())
+}
+
+/// Parse a saved home-tile name back to a mode.
+pub fn parse_home_tile(raw: &str) -> Option<UiMode> {
+    let key = raw.trim().to_ascii_lowercase();
+    if key.is_empty() {
+        return None;
+    }
+    HOME_TILES
+        .iter()
+        .find(|(_, title, _)| title.eq_ignore_ascii_case(&key))
+        .map(|(mode, _, _)| *mode)
+        .or_else(|| {
+            // Short chrome labels from UiMode::label.
+            match key.as_str() {
+                "syn" => Some(UiMode::Synth),
+                "kit" => Some(UiMode::Drums),
+                "pad" => Some(UiMode::Pads),
+                "kao" => Some(UiMode::Kaoss),
+                "chd" => Some(UiMode::Chords),
+                "sng" => Some(UiMode::Songs),
+                "lib" | "library" => Some(UiMode::Library),
+                "pre" => Some(UiMode::Presets),
+                "efx" | "effects" => Some(UiMode::Effects),
+                "wav" | "viz" => Some(UiMode::Wave),
+                "set" => Some(UiMode::Settings),
+                "envelope" | "adsr" => Some(UiMode::Env),
+                _ => None,
+            }
+        })
+}
+
+/// Keep saved order for known tiles; append any new shipping tiles at the end;
+/// drop unknowns so removed modes disappear.
+pub fn merge_home_tile_order(saved: &[UiMode]) -> Vec<UiMode> {
+    let defaults = default_home_tile_order();
+    let mut out = Vec::with_capacity(defaults.len());
+    for mode in saved {
+        if defaults.contains(mode) && !out.contains(mode) {
+            out.push(*mode);
+        }
+    }
+    for mode in defaults {
+        if !out.contains(&mode) {
+            out.push(mode);
+        }
+    }
+    out
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Hit {
@@ -65,11 +139,19 @@ pub enum Hit {
     PadsVolUp,
     PadsVolDown,
     PadsVoice,
+    PadsName,
+    PadsNameOk,
+    PadsNameCancel,
+    PadsNameKey(u8),
     PadsChannel,
     PadsSynth,
     PadsOut,
     ClipQuantize,
     HomeTile(UiMode),
+    /// Toggle home-tile layout editor (EDIT / DONE).
+    HomeEdit,
+    /// Grab a home tile in editor mode to drag-reorder.
+    HomeTileReorder(usize),
     Power,
     PowerShutdown,
     PowerReboot,
@@ -98,13 +180,24 @@ pub enum Hit {
     FmRecipe(usize),
     FmOp(usize),
     FmSlider(usize),
+    BrSlider(usize),
+    BrPage(usize),
+    BrPreset(usize),
+    SpaceSlider(usize),
+    SpacePad,
     FmClear,
     FmUndo,
     FmSave,
+    /// Toggle mono (legato glide) on the FM voice.
+    FmMono,
     FmUser,
     /// Open the patch list.
     FmPatches,
     FmPatchDone,
+    /// Delete the selected saved FM patch (user slots only).
+    FmPatchDelete,
+    /// Empty area of the FM operator graph (tap a drawn wire to erase it).
+    FmGraphBg,
     FmNameOk,
     FmNameCancel,
     FmNameKey(u8),
@@ -129,6 +222,8 @@ pub enum Hit {
     MapChannelDone,
     MapChannelClear,
     KaossProg,
+    /// Instant PROG favorite slot (0..KAOSS_FAV_SLOTS-1).
+    KaossFav(u8),
     KaossScale,
     KaossKey,
     KaossOct,
@@ -136,6 +231,9 @@ pub enum Hit {
     KaossOctDown,
     KaossHold,
     KaossFxHold,
+    /// Cycle KAOSS↔Punch link (OFF → RPT → … → CRUSH). Pad stays the instrument;
+    /// Punch stays the rack — right strip sculpts the linked slot.
+    KaossPunchLink,
     KaossGate,
     KaossFull,
     KaossBpmUp,
@@ -174,6 +272,8 @@ pub enum Hit {
     KaossGridWidthDown,
     KaossPicker(usize),
     KaossPickerClose,
+    /// PROG picker filter chip (NOTE / FX / MIDI / ALL).
+    KaossProgFilter(crate::kaoss_ui::KaossProgramFilter),
     SeqRec,
     SeqPlay,
     SeqKeep,
@@ -189,6 +289,13 @@ pub enum Hit {
     SeqBpmDown,
     SeqToPad,
     SeqAllOff,
+    SeqBackboneGridMode,
+    SeqBackboneGrid {
+        step: usize,
+        model: usize,
+    },
+    /// SEQ REC capture filter segment: 0 = DRUMS, 1 = VOICE, 2 = BOTH.
+    SeqRecSource(u8),
     PresetSlot(usize),
     PresetLoad,
     PresetSave,
@@ -205,11 +312,21 @@ pub enum Hit {
     SongBpmDown,
     SongSaveSeq,
     SongOut,
+    LibraryRow(usize),
+    LibraryBtn(usize),
     SettingsPanic,
     SettingsAllOff,
     SettingsAudio,
+    SettingsAudioIn,
     FxTarget,
+    FxVoiceScope,
     FxSlider(usize),
+    /// EFFECTS page: open fine-tune sheet for insert effect `0..5`.
+    EffectEdit(usize),
+    /// EFFECTS edit sheet: close / DONE.
+    EffectEditClose,
+    /// EFFECTS edit sheet: secondary param slider index.
+    EffectDetailSlider(usize),
     PunchPad(usize),
     PunchClear,
     PunchLock,
@@ -219,8 +336,14 @@ pub enum Hit {
     PunchPrio,
     PunchRptMode,
     PunchGrid,
+    /// FX SET: pad aftertouch drives punch pad amount.
+    PunchAftertouch,
+    /// FX SET: mix pre-FX (dry) audio alongside the wet punch chain.
+    PunchDry,
     MixBus(usize),
     MixPad(usize),
+    /// ADSR fader on the ENV page (0=A, 1=D, 2=S, 3=R).
+    EnvSlider(usize),
     SettingsWifi,
     SettingsWifiUsb,
     SettingsUpdate,
@@ -233,6 +356,9 @@ pub enum Hit {
     SettingsScale,
     SettingsKaossYBend,
     SettingsKaossYVel,
+    /// Cell inside a Settings option sheet (scale / Y bend / Y vel).
+    SettingsPickerPick(usize),
+    SettingsPickerDone,
     SettingsMidi,
     MidiClose,
     MidiSource(usize),
@@ -277,6 +403,8 @@ pub enum Hit {
     ChordsOverlayClose,
     ArpOrder(usize),
     ArpLatch,
+    /// Leave-with-latch: keys/chords keep feeding the arp (vs play-over).
+    ArpFeedOutside,
     ArpDivision,
     ArpOctDown,
     ArpOctUp,
@@ -316,6 +444,28 @@ impl Rect {
         px >= self.x && py >= self.y && px < self.x + self.w && py < self.y + self.h
     }
 
+    /// Axis-aligned intersection, or `None` if the rects do not overlap.
+    pub fn intersection(self, other: Rect) -> Option<Rect> {
+        let x0 = self.x.max(other.x);
+        let y0 = self.y.max(other.y);
+        let x1 = (self.x + self.w).min(other.x + other.w);
+        let y1 = (self.y + self.h).min(other.y + other.h);
+        if x1 > x0 && y1 > y0 {
+            Some(Rect {
+                x: x0,
+                y: y0,
+                w: x1 - x0,
+                h: y1 - y0,
+            })
+        } else {
+            None
+        }
+    }
+
+    pub fn intersects(self, other: Rect) -> bool {
+        self.intersection(other).is_some()
+    }
+
     pub fn pad_xy(self, px: i32, py: i32) -> (f32, f32) {
         let x = (px - self.x) as f32 / self.w.max(1) as f32;
         let y = 1.0 - (py - self.y) as f32 / self.h.max(1) as f32;
@@ -344,6 +494,7 @@ pub struct Layout {
     pub pads_vol_down: Rect,
     pub pads_vol_up: Rect,
     pub pads_voice: Rect,
+    pub pads_name: Rect,
     pub pads_channel: Rect,
     pub pads_synth: Rect,
     pub pads_qnt: Rect,
@@ -377,6 +528,8 @@ pub struct Layout {
     pub map_out: Rect,
     pub map_test: Rect,
     pub kaoss_prog: Rect,
+    /// Strip of instant PROG favorite slots between pad and footer.
+    pub kaoss_favs: Rect,
     pub kaoss_scale: Rect,
     pub kaoss_key: Rect,
     pub kaoss_oct: Rect,
@@ -384,6 +537,8 @@ pub struct Layout {
     pub kaoss_oct_up: Rect,
     pub kaoss_hold: Rect,
     pub kaoss_fx_hold: Rect,
+    /// Footer: link a Punch rack slot for the pad's right-edge strip.
+    pub kaoss_punch_link: Rect,
     pub kaoss_gate: Rect,
     pub kaoss_full: Rect,
     /// Single footer control that opens the tempo sheet.
@@ -420,6 +575,9 @@ pub struct Layout {
     pub seq_bpm_down: Rect,
     pub seq_drums: Rect,
     pub seq_qnt: Rect,
+    pub seq_grid_mode: Rect,
+    /// Three-segment DRUMS | VOICE | BOTH capture filter (full bar).
+    pub seq_rec_source: Rect,
     pub preset_grid: Rect,
     pub preset_load: Rect,
     pub preset_save: Rect,
@@ -438,7 +596,9 @@ pub struct Layout {
     pub settings_panic: Rect,
     pub settings_all_off: Rect,
     pub settings_audio: Rect,
+    pub settings_audio_in: Rect,
     pub settings_fx_target: Rect,
+    pub settings_fx_voice_scope: Rect,
     pub settings_fx: Rect,
     pub settings_wifi: Rect,
     pub settings_wifi_usb: Rect,
@@ -563,12 +723,14 @@ impl Layout {
             },
             // Full-width Kaoss pad like Tk (drums live on SEQ / kit, not here).
             // Leave headroom above footer chrome so axis labels (drawn after
-            // button fills) never sit on PROG/KEY/GATE controls.
+            // button fills) never sit on PROG/KEY/GATE controls. Default play
+            // pad grows to the Scale/Key row; fav strip only appears while the
+            // program picker is open (`apply_kaoss_prog_favs`).
             kaoss: Rect {
                 x: 8,
                 y: HUD_H + 8,
                 w: SCREEN_W - 16,
-                h: content_h - 128,
+                h: content_h - 120,
             },
             drums: Rect {
                 x: 0,
@@ -589,6 +751,12 @@ impl Layout {
                 y: HUD_H + content_h - 100,
                 w: 124,
                 h: 44,
+            },
+            kaoss_favs: Rect {
+                x: 0,
+                y: 0,
+                w: 0,
+                h: 0,
             },
             kaoss_scale: Rect {
                 x: 136,
@@ -632,16 +800,17 @@ impl Layout {
                 w: 104,
                 h: 44,
             },
+            // Bottom row: GATE · BPM · FULL · SET · PUNCH-link (rack, not PROG).
             kaoss_gate: Rect {
                 x: 8,
                 y: HUD_H + content_h - 52,
-                w: 168,
+                w: 148,
                 h: 44,
             },
             kaoss_bpm: Rect {
-                x: 184,
+                x: 164,
                 y: HUD_H + content_h - 52,
-                w: 168,
+                w: 140,
                 h: 44,
             },
             kaoss_show_all: Rect {
@@ -675,15 +844,21 @@ impl Layout {
                 h: 0,
             },
             kaoss_full: Rect {
-                x: 360,
+                x: 312,
                 y: HUD_H + content_h - 52,
-                w: 200,
+                w: 148,
                 h: 44,
             },
             kaoss_settings_btn: Rect {
-                x: 568,
+                x: 468,
                 y: HUD_H + content_h - 52,
-                w: 224,
+                w: 180,
+                h: 44,
+            },
+            kaoss_punch_link: Rect {
+                x: 656,
+                y: HUD_H + content_h - 52,
+                w: 136,
                 h: 44,
             },
             phrase_grid: Rect {
@@ -732,6 +907,12 @@ impl Layout {
                 x: 304,
                 y: HUD_H + content_h - 56,
                 w: 72,
+                h: 48,
+            },
+            pads_name: Rect {
+                x: 0,
+                y: HUD_H + content_h - 56,
+                w: 0,
                 h: 48,
             },
             pads_channel: Rect {
@@ -1042,15 +1223,27 @@ impl Layout {
                 h: 44,
             },
             seq_drums: Rect {
-                x: 0,
-                y: 0,
-                w: 0,
-                h: 0,
+                x: 12,
+                y: HUD_H + 198,
+                w: SCREEN_W - 24,
+                h: SCREEN_H - (HUD_H + 198) - 20,
             },
             seq_qnt: Rect {
                 x: 12,
                 y: HUD_H + 306,
                 w: 160,
+                h: 44,
+            },
+            seq_grid_mode: Rect {
+                x: 180,
+                y: HUD_H + 306,
+                w: 120,
+                h: 44,
+            },
+            seq_rec_source: Rect {
+                x: 308,
+                y: HUD_H + 306,
+                w: 480,
                 h: 44,
             },
             preset_grid: Rect {
@@ -1158,7 +1351,13 @@ impl Layout {
             settings_audio: Rect {
                 x: 536,
                 y: HUD_H + 24,
-                w: 240,
+                w: 116,
+                h: 72,
+            },
+            settings_audio_in: Rect {
+                x: 660,
+                y: HUD_H + 24,
+                w: 116,
                 h: 72,
             },
             settings_midi: Rect {
@@ -1191,18 +1390,24 @@ impl Layout {
                 w: 180,
                 h: 80,
             },
-            // FX mode owns these rects (not Settings).
-            // Target + insert sliders sit left; punch pads take the right half.
+            // EFFECTS mode owns these rects (insert rack).
+            // Full content width; FX (punch) uses the punch_* helpers separately.
             settings_fx_target: Rect {
                 x: 16,
                 y: HUD_H + 10,
-                w: 268,
+                w: 130,
+                h: 44,
+            },
+            settings_fx_voice_scope: Rect {
+                x: 154,
+                y: HUD_H + 10,
+                w: 130,
                 h: 44,
             },
             settings_fx: Rect {
                 x: 16,
                 y: HUD_H + 60,
-                w: 268,
+                w: SCREEN_W - 32,
                 h: 340,
             },
             settings_wifi: Rect {
@@ -1559,6 +1764,44 @@ impl Layout {
         Hit::None
     }
 
+    /// Instant PROG favorites between pad and footer — only while the program
+    /// picker is open. When hidden, the pad expands down to the Scale/Key row
+    /// with the same 12px clearance used by `layout_audit_kaoss_pad_clears_footer`.
+    pub fn apply_kaoss_prog_favs(&mut self, show: bool) {
+        // Fullscreen (or any layout with chrome cleared) owns these rects.
+        if self.kaoss_prog.w == 0 {
+            return;
+        }
+        let content_h = SCREEN_H - HUD_H - NAV_H;
+        if show {
+            self.kaoss = Rect {
+                x: 8,
+                y: HUD_H + 8,
+                w: SCREEN_W - 16,
+                h: content_h - 168,
+            };
+            self.kaoss_favs = Rect {
+                x: 8,
+                y: HUD_H + content_h - 156,
+                w: SCREEN_W - 16,
+                h: 36,
+            };
+        } else {
+            self.kaoss = Rect {
+                x: 8,
+                y: HUD_H + 8,
+                w: SCREEN_W - 16,
+                h: content_h - 120,
+            };
+            self.kaoss_favs = Rect {
+                x: 0,
+                y: 0,
+                w: 0,
+                h: 0,
+            };
+        }
+    }
+
     /// Performance layout when FULL PAD hides the drum chrome.
     pub fn apply_kaoss_full(&mut self, full: bool) {
         let content_h = SCREEN_H - HUD_H - NAV_H;
@@ -1583,6 +1826,12 @@ impl Layout {
                 h: 0,
             };
             self.kaoss_prog = Rect {
+                x: 0,
+                y: 0,
+                w: 0,
+                h: 0,
+            };
+            self.kaoss_favs = Rect {
                 x: 0,
                 y: 0,
                 w: 0,
@@ -1625,6 +1874,12 @@ impl Layout {
                 h: 0,
             };
             self.kaoss_fx_hold = Rect {
+                x: 0,
+                y: 0,
+                w: 0,
+                h: 0,
+            };
+            self.kaoss_punch_link = Rect {
                 x: 0,
                 y: 0,
                 w: 0,
@@ -1746,20 +2001,34 @@ impl Layout {
     }
 
     pub fn home_grid(&self) -> crate::scroll::GridScroll {
+        self.home_grid_for(HOME_TILES.len())
+    }
+
+    /// Home title + EDIT row height (scrolls with the tile grid).
+    pub const HOME_HEADER_H: i32 = 36;
+
+    pub fn home_grid_for(&self, item_count: usize) -> crate::scroll::GridScroll {
         const COLS: usize = 5;
         const VISIBLE_ROWS: i32 = 3;
         let gh = (self.content.h - 40) / VISIBLE_ROWS;
         crate::scroll::GridScroll {
             cols: COLS,
             cell_h: gh,
-            item_count: HOME_TILES.len(),
+            item_count,
+            // Full content viewport so tiles remain hittable after the header scrolls away.
             viewport: Rect {
                 x: self.content.x + 12,
-                y: self.content.y + 36,
+                y: self.content.y,
                 w: self.content.w - 24,
-                h: self.content.h - 36,
+                h: self.content.h,
             },
+            top_inset: Self::HOME_HEADER_H,
         }
+    }
+
+    /// Max scroll so the header can leave the viewport and tiles fill the top.
+    pub fn home_max_scroll(&self, item_count: usize) -> i32 {
+        self.home_grid_for(item_count).max_scroll()
     }
 
     pub fn home_row_h(&self) -> i32 {
@@ -1768,6 +2037,21 @@ impl Layout {
 
     pub fn home_tile(&self, index: usize, scroll_y: i32) -> Rect {
         self.home_grid().cell_rect(index, scroll_y)
+    }
+
+    /// EDIT / DONE control on the home header (moves with scroll).
+    pub fn home_edit_btn(&self, scroll_y: i32) -> Rect {
+        Rect {
+            x: self.content.x + self.content.w - 148,
+            y: self.content.y + 4 - scroll_y,
+            w: 136,
+            h: 28,
+        }
+    }
+
+    /// Title baseline for the home header (moves with scroll).
+    pub fn home_title_y(&self, scroll_y: i32) -> i32 {
+        self.content.y + 10 - scroll_y
     }
 
     /// Scrollable KAOSS settings panel (Tk ⚙ overlay).
@@ -1877,7 +2161,57 @@ impl Layout {
         Hit::KaossColorDone
     }
 
-    pub fn hit_kaoss_settings(&self, px: i32, py: i32, scroll: i32) -> Hit {
+    /// Shared DONE bar for Settings option sheets (scale / Y bend / Y vel).
+    pub fn settings_picker_done(&self) -> Rect {
+        Rect {
+            x: self.content.x + 8,
+            y: self.content.y + self.content.h - 56,
+            w: self.content.w - 16,
+            h: 48,
+        }
+    }
+
+    pub fn settings_picker_grid(&self, item_count: usize) -> crate::scroll::GridScroll {
+        crate::scroll::GridScroll {
+            cols: 4,
+            cell_h: 64,
+            item_count,
+            viewport: Rect {
+                x: self.content.x + 8,
+                y: self.content.y + 44,
+                w: self.content.w - 16,
+                h: self.content.h - 44 - 64,
+            },
+            top_inset: 0,
+        }
+    }
+
+    pub fn hit_settings_picker(&self, px: i32, py: i32, item_count: usize) -> Hit {
+        if self.settings_picker_done().contains(px, py) {
+            return Hit::SettingsPickerDone;
+        }
+        let grid = self.settings_picker_grid(item_count);
+        if grid.viewport.contains(px, py) {
+            return Hit::ScrollArea(crate::scroll::ScrollKind::SettingsPicker);
+        }
+        Hit::SettingsPickerDone
+    }
+
+    /// Press target for the KAOSS settings sheet: always a scroll area so a
+    /// drag that starts on a button can steal into scroll (smartphone-like).
+    pub fn hit_kaoss_settings(&self, px: i32, py: i32, _scroll: i32) -> Hit {
+        if self.content.contains(px, py) {
+            Hit::ScrollArea(crate::scroll::ScrollKind::KaossSettings)
+        } else {
+            Hit::None
+        }
+    }
+
+    /// Control under `(px, py)` once a scroll gesture resolves as a tap.
+    pub fn kaoss_settings_control_at(&self, px: i32, py: i32, scroll: i32) -> Hit {
+        if !self.content.contains(px, py) {
+            return Hit::None;
+        }
         if self
             .kaoss_settings_row(Self::KAOSS_SET_WIPE_Y, scroll, 48)
             .contains(px, py)
@@ -1968,9 +2302,6 @@ impl Layout {
                 return Hit::KaossChannelPick(ch as u8);
             }
         }
-        if self.content.contains(px, py) {
-            return Hit::ScrollArea(crate::scroll::ScrollKind::KaossSettings);
-        }
         Hit::None
     }
 
@@ -2024,7 +2355,9 @@ impl Layout {
         }
     }
 
-    pub const SYNTH_SLIDER_COUNT: usize = 9;
+    /// On-screen rows only (attack/release live on ENV; flange mix on FX).
+    pub const SYNTH_SLIDER_COUNT: usize = 6;
+    pub const SPACE_SLIDER_COUNT: usize = jambox_core::SPACE_SLIDER_COUNT;
 
     fn synth_play_bottom(&self) -> i32 {
         self.synth_keys.y + self.synth_keys.h
@@ -2058,17 +2391,9 @@ impl Layout {
         }
     }
 
-    /// Horizontal track under the label, spanning the slider column.
-    /// The name is drawn just above `y`.
+    /// Full row hit target and bar geometry (label drawn inside the fill).
     pub fn synth_slider(&self, index: usize) -> Rect {
-        let cell = self.synth_slider_cell(index);
-        let label_h = 16;
-        Rect {
-            x: cell.x,
-            y: cell.y + label_h,
-            w: cell.w,
-            h: (cell.h - label_h - 2).max(8),
-        }
+        self.synth_slider_cell(index)
     }
 
     /// Opens the patch list. The label is the current patch name.
@@ -2084,7 +2409,7 @@ impl Layout {
     fn fm_tool(&self, slot: i32, w: i32) -> Rect {
         let gap = 8;
         let mut x = 316;
-        let widths = [72, 72, 80, 64, 64];
+        let widths = [72, 72, 80, 64, 64, 64];
         for i in 0..slot {
             x += widths[i as usize] + gap;
         }
@@ -2116,11 +2441,31 @@ impl Layout {
         self.fm_tool(4, 64)
     }
 
+    pub fn fm_mono(&self) -> Rect {
+        self.fm_tool(5, 64)
+    }
+
     pub fn fm_patch_done(&self) -> Rect {
+        let gap = 12;
+        let total = self.content.w - 32;
+        let del_w = 140;
         Rect {
             x: 16,
             y: self.content.y + self.content.h - 56,
-            w: self.content.w - 32,
+            w: total - del_w - gap,
+            h: 48,
+        }
+    }
+
+    /// Red destructive control — same role as song/preset DEL.
+    pub fn fm_patch_delete(&self) -> Rect {
+        let gap = 12;
+        let total = self.content.w - 32;
+        let del_w = 140;
+        Rect {
+            x: 16 + (total - del_w - gap) + gap,
+            y: self.content.y + self.content.h - 56,
+            w: del_w,
             h: 48,
         }
     }
@@ -2136,6 +2481,7 @@ impl Layout {
                 w: self.content.w - 32,
                 h: self.content.h - 44 - 64,
             },
+            top_inset: 0,
         }
     }
 
@@ -2255,7 +2601,30 @@ impl Layout {
         best
     }
 
-    pub const FM_SCOPE_W: i32 = 140;
+    /// Stroke radius of a feedback ring — must match `stroke_disc` in `draw_fm_graph`.
+    pub fn fm_feedback_ring_radius(&self, amount: f32) -> f32 {
+        let r = Self::FM_OP_RADIUS as f32;
+        (r + 6.0 + amount.clamp(0.0, 1.0) * 10.0).min(self.fm_op_extent())
+    }
+
+    /// True when a touch lands on (or near) the feedback halo around `op`.
+    ///
+    /// The ring sits just outside the disc, inside the fat `fm_op_hit` pad — so
+    /// without this check, taps on the ring become `FmOp` and never erase.
+    pub fn fm_on_feedback_ring(&self, px: i32, py: i32, op: usize, amount: f32) -> bool {
+        if amount < 0.04 {
+            return false;
+        }
+        const BAND: f32 = 14.0;
+        let (cx, cy) = self.fm_op_center(op);
+        let ring = self.fm_feedback_ring_radius(amount);
+        let dist = ((px - cx) as f32).hypot((py - cy) as f32);
+        // Keep the solid disc body for select/draw; only the outer halo deletes.
+        let inner = (Self::FM_OP_RADIUS as f32) + 2.0;
+        dist >= inner && (dist - ring).abs() <= BAND
+    }
+
+    pub const FM_SCOPE_W: i32 = 96;
     /// Slider column: starts after the scope with an 12px gutter, ends 12px
     /// short of the screen edge.
     const FM_SLIDER_AREA_X: i32 = 420 + Self::FM_SCOPE_W + 12;
@@ -2271,10 +2640,10 @@ impl Layout {
         }
     }
 
-    /// RATIO, OUT, FOLD, ENV (selected op) + WIDTH (whole FM voice).
-    pub const FM_SLIDER_COUNT: usize = 5;
+    /// RATIO, OUT, FOLD, ENV (selected op) + WIDE, GLIDE (whole FM voice).
+    pub const FM_SLIDER_COUNT: usize = 6;
 
-    pub fn fm_slider(&self, index: usize) -> Rect {
+    fn fm_slider_track(&self, index: usize) -> Rect {
         let n = Self::FM_SLIDER_COUNT as i32;
         let w = Self::FM_SLIDER_AREA_W / n;
         let area_x = Self::FM_SLIDER_AREA_X;
@@ -2282,35 +2651,166 @@ impl Layout {
         // Room for the clang-ratio label under the tracks when keys are gone.
         let pad = if self.show_on_screen_keys { 0 } else { 22 };
         Rect {
-            x: area_x + (index as i32) * w + 6,
+            x: area_x + (index as i32) * w + 2,
             y,
-            w: w - 12,
+            w: w - 4,
             h: self.fm_expanded_h(y, 132, pad),
         }
     }
 
-    /// Name strip above a FM slider: the full column cell, so a label can use
-    /// the whole cell width (the track is inset 6px each side) and never
-    /// reaches a neighbour's label.
+    /// Full FM column (label inside the fader).
+    pub fn fm_slider(&self, index: usize) -> Rect {
+        self.fm_slider_track(index)
+    }
+
+    /// Label band at the top of the FM fader column.
     pub fn fm_slider_label(&self, index: usize) -> Rect {
-        let track = self.fm_slider(index);
+        let track = self.fm_slider_track(index);
+        let label_h = 20.min((track.h / 3).max(16));
         Rect {
-            x: track.x - 6,
-            y: track.y - 18,
-            w: track.w + 12,
-            h: 16,
+            x: track.x,
+            y: track.y + 2,
+            w: track.w,
+            h: label_h,
         }
     }
 
     /// Clang-ratio readout under the RATIO track, one column wide.
     pub fn fm_ratio_readout(&self) -> Rect {
-        let track = self.fm_slider(0);
+        let track = self.fm_slider_track(0);
         Rect {
-            x: track.x - 6,
+            x: track.x,
             y: track.y + track.h + 4,
-            w: track.w + 12,
+            w: track.w,
             h: 16,
         }
+    }
+
+    pub const BR_SLIDER_COUNT: usize = jambox_core::BR_SLIDERS_PER_PAGE;
+    pub const BR_PAGE_COUNT: usize = 3;
+
+    pub fn br_preset_button(&self, index: usize) -> Rect {
+        let w = 118;
+        let gap = 8;
+        Rect {
+            x: 12 + (index as i32) * (w + gap),
+            y: self.content.y + 8,
+            w,
+            h: 40,
+        }
+    }
+
+    pub fn br_page_button(&self, index: usize) -> Rect {
+        let w = 72;
+        let gap = 6;
+        Rect {
+            x: 392 + (index as i32) * (w + gap),
+            y: self.content.y + 8,
+            w,
+            h: 40,
+        }
+    }
+
+    pub fn br_slider_area_top(&self) -> i32 {
+        self.content.y + 56
+    }
+
+    fn br_slider_cell(&self, index: usize) -> Rect {
+        let index = (index % Self::BR_SLIDER_COUNT) as i32;
+        let rows = Self::BR_SLIDER_COUNT as i32;
+        let top = self.br_slider_area_top();
+        let bottom = self.synth_keys.y;
+        let h = ((bottom - top) / rows).max(28);
+        Rect {
+            x: self.synth_sliders.x,
+            y: top + index * h,
+            w: self.synth_sliders.w,
+            h,
+        }
+    }
+
+    pub fn br_slider(&self, index: usize) -> Rect {
+        self.br_slider_cell(index)
+    }
+
+    pub fn br_scope_rect(&self) -> Rect {
+        let mut r = self.synth_scope;
+        let top = self.br_slider_area_top();
+        r.y = top;
+        r.h = (self.synth_keys.y - top).max(120);
+        r
+    }
+
+    pub fn space_pad_rect(&self) -> Rect {
+        self.synth_scope_rect()
+    }
+
+    fn space_slider_cell(&self, index: usize) -> Rect {
+        let index = (index % Self::SPACE_SLIDER_COUNT) as i32;
+        let rows = Self::SPACE_SLIDER_COUNT as i32;
+        let h = self.synth_play_h() / rows;
+        Rect {
+            x: self.synth_sliders.x,
+            y: self.synth_sliders.y + index * h,
+            w: self.synth_sliders.w,
+            h,
+        }
+    }
+
+    pub fn space_slider(&self, index: usize) -> Rect {
+        self.space_slider_cell(index)
+    }
+
+    fn hit_space(&self, px: i32, py: i32) -> Hit {
+        if self.synth_oct_down.contains(px, py) {
+            return Hit::SynthOctDown;
+        }
+        if self.synth_oct_up.contains(px, py) {
+            return Hit::SynthOctUp;
+        }
+        for index in 0..Self::SPACE_SLIDER_COUNT {
+            if self.space_slider_cell(index).contains(px, py) {
+                return Hit::SpaceSlider(index);
+            }
+        }
+        if self.space_pad_rect().contains(px, py) {
+            return Hit::SpacePad;
+        }
+        if let Some(note) = self.synth_keyboard_note_at(px, py) {
+            return Hit::SynthKey { note };
+        }
+        Hit::None
+    }
+
+    fn hit_br(&self, px: i32, py: i32) -> Hit {
+        for i in 0..jambox_core::BR_PRESET_COUNT {
+            if self.br_preset_button(i).contains(px, py) {
+                return Hit::BrPreset(i);
+            }
+        }
+        for i in 0..Self::BR_PAGE_COUNT {
+            if self.br_page_button(i).contains(px, py) {
+                return Hit::BrPage(i);
+            }
+        }
+        if self.synth_oct_down.contains(px, py) {
+            return Hit::SynthOctDown;
+        }
+        if self.synth_oct_up.contains(px, py) {
+            return Hit::SynthOctUp;
+        }
+        for index in 0..Self::BR_SLIDER_COUNT {
+            if self.br_slider_cell(index).contains(px, py) {
+                return Hit::BrSlider(index);
+            }
+        }
+        if let Some(note) = self.synth_keyboard_note_at(px, py) {
+            return Hit::SynthKey { note };
+        }
+        if self.br_scope_rect().contains(px, py) {
+            return Hit::ScopeMode;
+        }
+        Hit::None
     }
 
     pub fn synth_macro_cell(&self, index: usize) -> Rect {
@@ -2341,10 +2841,10 @@ impl Layout {
         let n = 5i32;
         let w = self.kit_macros.w / n;
         Rect {
-            x: self.kit_macros.x + (index as i32) * w + 8,
-            y: self.kit_macros.y + 22,
-            w: w - 16,
-            h: self.kit_macros.h - 28,
+            x: self.kit_macros.x + (index as i32) * w,
+            y: self.kit_macros.y,
+            w,
+            h: self.kit_macros.h,
         }
     }
 
@@ -2378,13 +2878,62 @@ impl Layout {
     }
 
     /// One-octave piano keyboard inside `synth_keys`.
-    /// FX page: four insert sliders + KEYS / DRUMS / MIC mix levels.
-    pub const FX_INSERT_COUNT: usize = 4;
-    pub const FX_SLIDER_COUNT: usize = 7;
-    pub const FX_KEYS_LEVEL: usize = 4;
-    pub const FX_DRUMS_LEVEL: usize = 5;
-    pub const FX_MIC_LEVEL: usize = 6;
+    /// EFFECTS page: six insert wet sliders (mix trims live on MIX).
+    pub const FX_INSERT_COUNT: usize = 6;
+    pub const FX_SLIDER_COUNT: usize = Self::FX_INSERT_COUNT;
+    /// Width reserved for the per-row EDIT button on EFFECTS.
+    pub const EFFECTS_EDIT_W: i32 = 72;
     pub const PUNCH_PAD_COUNT: usize = 8;
+    /// Right-edge width (px) of the KAOSS↔Punch sculpt strip when a slot is linked.
+    pub const KAOSS_PUNCH_STRIP_W: i32 = 56;
+
+    /// Width reserved for the Punch sculpt strip (same as the live hit strip).
+    pub fn kaoss_punch_strip_w(&self) -> i32 {
+        Self::KAOSS_PUNCH_STRIP_W.min(self.kaoss.w.max(1) / 4)
+    }
+
+    /// Right strip of the Kaoss pad used to modulate a linked Punch rack slot.
+    pub fn kaoss_punch_strip(&self) -> Rect {
+        let w = self.kaoss_punch_strip_w();
+        Rect {
+            x: self.kaoss.x + self.kaoss.w - w,
+            y: self.kaoss.y,
+            w,
+            h: self.kaoss.h,
+        }
+    }
+
+    /// Pad area for HUD overlays (note readout, etc.). Always insets the Punch
+    /// strip width so content never sits under the right-edge rack strip when
+    /// linked — hit-testing for the strip stays on the full pad edge.
+    pub fn kaoss_overlay_rect(&self, punch_linked: bool) -> Rect {
+        let inset = if punch_linked {
+            self.kaoss_punch_strip_w()
+        } else {
+            0
+        };
+        Rect {
+            x: self.kaoss.x,
+            y: self.kaoss.y,
+            w: (self.kaoss.w - inset).max(0),
+            h: self.kaoss.h,
+        }
+    }
+
+    /// True when `(px, py)` falls in the Punch sculpt strip of the Kaoss pad.
+    pub fn in_kaoss_punch_strip(&self, px: i32, py: i32) -> bool {
+        self.kaoss.w > 0 && self.kaoss_punch_strip().contains(px, py)
+    }
+
+    /// Map strip Y to Punch amount (bottom = 0, top = 1), matching FX pads.
+    pub fn kaoss_punch_strip_amount(&self, py: i32) -> f32 {
+        let strip = self.kaoss_punch_strip();
+        if strip.h <= 1 {
+            return 0.0;
+        }
+        let t = (py - strip.y) as f32 / strip.h as f32;
+        (1.0 - t).clamp(0.0, 1.0)
+    }
 
     /// MIX page: LIVE / KIT / SEQ DRM / SEQ KEY / SEQ KSS / MIC, then 16 pad faders.
     pub const MIX_BUS_COUNT: usize = 6;
@@ -2471,6 +3020,100 @@ impl Layout {
         self.kit_pad_cell(index)
     }
 
+    /// SeqGrid page content under top chrome (800×404). Own page — not an overlay.
+    pub fn seq_backbone_grid_page(&self) -> Rect {
+        Rect {
+            x: 0,
+            y: HUD_H,
+            w: SCREEN_W,
+            h: SCREEN_H - HUD_H,
+        }
+    }
+
+    /// Large DONE tap target on the SeqGrid header (returns to SEQ).
+    pub fn seq_backbone_grid_exit(&self) -> Rect {
+        let o = self.seq_backbone_grid_page();
+        Rect {
+            x: o.w - 132,
+            y: o.y + 6,
+            w: 124,
+            h: 30,
+        }
+    }
+
+    /// PLAY / STOP on the SeqGrid header (left of DONE).
+    pub fn seq_backbone_grid_transport(&self) -> Rect {
+        let o = self.seq_backbone_grid_page();
+        Rect {
+            x: o.w - 268,
+            y: o.y + 6,
+            w: 124,
+            h: 30,
+        }
+    }
+
+    pub fn seq_backbone_grid(&self) -> Rect {
+        let o = self.seq_backbone_grid_page();
+        const HEADER: i32 = 40;
+        Rect {
+            x: 6,
+            y: o.y + HEADER,
+            w: o.w - 12,
+            h: o.h - HEADER - 6,
+        }
+    }
+
+    fn seq_backbone_grid_metrics(&self) -> (Rect, i32, i32, i32, i32) {
+        let grid = self.seq_backbone_grid();
+        let label_w = 40;
+        let header_h = 14;
+        let steps = crate::seq::BACKBONE_GRID_STEPS as i32;
+        let rows = crate::seq::BACKBONE_GRID_MAX_ROWS as i32;
+        let step_w = (grid.w - label_w) / steps;
+        let row_h = (grid.h - header_h) / rows;
+        (grid, label_w, header_h, step_w, row_h)
+    }
+
+    pub fn seq_backbone_grid_cell(&self, step: usize, row: usize) -> Rect {
+        let (grid, label_w, header_h, step_w, row_h) = self.seq_backbone_grid_metrics();
+        let x0 = grid.x + label_w + step as i32 * step_w;
+        let y0 = grid.y + header_h + row as i32 * row_h;
+        let x1 = if step + 1 >= crate::seq::BACKBONE_GRID_STEPS {
+            grid.x + grid.w
+        } else {
+            grid.x + label_w + (step as i32 + 1) * step_w
+        };
+        let y1 = if row + 1 >= crate::seq::BACKBONE_GRID_MAX_ROWS {
+            grid.y + grid.h
+        } else {
+            grid.y + header_h + (row as i32 + 1) * row_h
+        };
+        Rect {
+            x: x0,
+            y: y0,
+            w: (x1 - x0).max(1),
+            h: (y1 - y0).max(1),
+        }
+    }
+
+    /// Map a touch inside the drum grid to (step, row). Uses the same floor
+    /// division as the drawn cells so column gaps and the right margin still hit.
+    pub fn seq_backbone_grid_step_row_at(&self, px: i32, py: i32) -> Option<(usize, usize)> {
+        let (grid, label_w, header_h, step_w, row_h) = self.seq_backbone_grid_metrics();
+        if !grid.contains(px, py) || px < grid.x + label_w || py < grid.y + header_h {
+            return None;
+        }
+        let x_in = px - grid.x - label_w;
+        let y_in = py - grid.y - header_h;
+        let step = (x_in / step_w.max(1)).clamp(0, crate::seq::BACKBONE_GRID_STEPS as i32 - 1) as usize;
+        let row = (y_in / row_h.max(1)).clamp(0, crate::seq::BACKBONE_GRID_MAX_ROWS as i32 - 1) as usize;
+        Some((step, row))
+    }
+
+    pub fn hit_seq_backbone_grid(&self, px: i32, py: i32) -> Option<(usize, usize)> {
+        self.seq_backbone_grid_step_row_at(px, py)
+    }
+
     pub fn arp_banner(&self) -> Rect {
         Rect {
             x: self.content.x + 8,
@@ -2481,7 +3124,7 @@ impl Layout {
     }
 
     pub fn arp_order(&self, index: usize) -> Rect {
-        let n = 8i32;
+        let n = 6i32;
         let w = (self.content.w - 16) / n;
         Rect {
             x: self.content.x + 8 + (index as i32).min(n - 1) * w,
@@ -2492,7 +3135,7 @@ impl Layout {
     }
 
     pub fn arp_tool(&self, index: usize) -> Rect {
-        let n = 7i32;
+        let n = 8i32;
         let w = (self.content.w - 16) / n;
         Rect {
             x: self.content.x + 8 + (index as i32).min(n - 1) * w,
@@ -2515,8 +3158,17 @@ impl Layout {
         }
     }
 
+    /// Edit row: − + ADD DEL, plus KEY− KEY+ only when the on-screen keyboard is shown.
+    pub fn arp_edit_count(&self) -> usize {
+        if self.show_on_screen_keys {
+            6
+        } else {
+            4
+        }
+    }
+
     pub fn arp_edit(&self, index: usize) -> Rect {
-        let n = 6i32;
+        let n = self.arp_edit_count() as i32;
         let y = self.arp_step(0, 1).y + self.arp_step(0, 1).h + 6;
         let w = (self.content.w - 16) / n;
         Rect {
@@ -2733,13 +3385,19 @@ impl Layout {
             UiMode::Home => self.hit_home(px, py, 0),
             UiMode::Synth => self.hit_synth(px, py),
             UiMode::Fm => self.hit_fm(px, py),
+            UiMode::Br => self.hit_br(px, py),
+            UiMode::Space => self.hit_space(px, py),
             UiMode::Drums => self.hit_drums(px, py),
-            UiMode::Seq => self.hit_seq(px, py),
+            UiMode::Seq => self.hit_seq(px, py, false),
+            UiMode::SeqGrid => self.hit_seq_grid(px, py),
             UiMode::Presets => self.hit_presets(px, py),
             UiMode::Songs => self.hit_songs(px, py),
+            UiMode::Library => self.hit_library(px, py),
             UiMode::Settings => self.hit_settings(px, py),
             UiMode::Fx => self.hit_fx(px, py),
+            UiMode::Effects => self.hit_effects(px, py),
             UiMode::Mix => self.hit_mix(px, py),
+            UiMode::Env => self.hit_env(px, py),
             UiMode::Log => self.hit_log(px, py),
             UiMode::Map => self.hit_map_channels(px, py),
             UiMode::Ports => self.hit_map(px, py),
@@ -2866,9 +3524,30 @@ impl Layout {
         Hit::None
     }
 
+    /// One of the six instant PROG favorite cells.
+    pub fn kaoss_fav_cell(&self, index: usize) -> Rect {
+        let n = crate::kaoss_ui::KAOSS_FAV_SLOTS.max(1) as i32;
+        let gap = 4;
+        let cell_w = (self.kaoss_favs.w - gap * (n - 1)).max(1) / n;
+        let i = (index as i32) % n;
+        Rect {
+            x: self.kaoss_favs.x + i * (cell_w + gap),
+            y: self.kaoss_favs.y,
+            w: cell_w,
+            h: self.kaoss_favs.h,
+        }
+    }
+
     fn hit_kaoss(&self, px: i32, py: i32) -> Hit {
         if self.kaoss_prog.contains(px, py) {
             return Hit::KaossProg;
+        }
+        if self.kaoss_favs.w > 0 {
+            for i in 0..crate::kaoss_ui::KAOSS_FAV_SLOTS {
+                if self.kaoss_fav_cell(i).contains(px, py) {
+                    return Hit::KaossFav(i as u8);
+                }
+            }
         }
         if self.kaoss_scale.contains(px, py) {
             return Hit::KaossScale;
@@ -2899,6 +3578,9 @@ impl Layout {
         }
         if self.kaoss_settings_btn.w > 0 && self.kaoss_settings_btn.contains(px, py) {
             return Hit::KaossSettings;
+        }
+        if self.kaoss_punch_link.w > 0 && self.kaoss_punch_link.contains(px, py) {
+            return Hit::KaossPunchLink;
         }
         if self.kaoss_full.contains(px, py) {
             return Hit::KaossFull;
@@ -2935,15 +3617,63 @@ impl Layout {
         px: i32,
         py: i32,
         show_all: bool,
+        filter: crate::kaoss_ui::KaossProgramFilter,
     ) -> Hit {
-        let n = crate::kaoss_ui::picker_count(kind, show_all);
+        if matches!(kind, crate::kaoss_ui::KaossPicker::Program) {
+            if let Some(hit) = self.hit_kaoss_prog_filter(px, py) {
+                return hit;
+            }
+        }
+        let n = crate::kaoss_ui::picker_count(kind, show_all, filter);
         for index in 0..n {
-            if crate::kaoss_ui::picker_cell(self.kaoss, kind, index, show_all).contains(px, py) {
+            if crate::kaoss_ui::picker_cell(self.kaoss, kind, index, show_all, filter)
+                .contains(px, py)
+            {
                 return Hit::KaossPicker(index);
             }
         }
         // Tap outside the pad closes the picker.
         Hit::KaossPickerClose
+    }
+
+    /// Height of the NOTE/FX/MIDI/ALL chip row on the PROG picker.
+    pub const KAOSS_PROG_FILTER_H: i32 = 36;
+    /// Hint line under the chips (or alone for non-program pickers).
+    pub const KAOSS_PICKER_HINT_H: i32 = 18;
+
+    /// Filter chip strip across the top of the pad when PROG picker is open.
+    pub fn kaoss_prog_filter_bar(&self) -> Rect {
+        Rect {
+            x: self.kaoss.x + 4,
+            y: self.kaoss.y + 2,
+            w: (self.kaoss.w - 8).max(1),
+            h: Self::KAOSS_PROG_FILTER_H,
+        }
+    }
+
+    pub fn kaoss_prog_filter_chip(&self, index: usize) -> Rect {
+        let bar = self.kaoss_prog_filter_bar();
+        let n = crate::kaoss_ui::KaossProgramFilter::ALL.len() as i32;
+        let cw = (bar.w / n).max(1);
+        let i = (index as i32).clamp(0, n - 1);
+        Rect {
+            x: bar.x + i * cw + 1,
+            y: bar.y + 2,
+            w: cw - 2,
+            h: bar.h - 4,
+        }
+    }
+
+    pub fn hit_kaoss_prog_filter(&self, px: i32, py: i32) -> Option<Hit> {
+        if !self.kaoss_prog_filter_bar().contains(px, py) {
+            return None;
+        }
+        for (i, filter) in crate::kaoss_ui::KaossProgramFilter::ALL.iter().enumerate() {
+            if self.kaoss_prog_filter_chip(i).contains(px, py) {
+                return Some(Hit::KaossProgFilter(*filter));
+            }
+        }
+        None
     }
 
     fn hit_pads(&self, px: i32, py: i32) -> Hit {
@@ -2974,6 +3704,9 @@ impl Layout {
         if self.pads_voice.w > 0 && self.pads_voice.contains(px, py) {
             return Hit::PadsVoice;
         }
+        if self.pads_name.w > 0 && self.pads_name.contains(px, py) {
+            return Hit::PadsName;
+        }
         if self.pads_channel.w > 0 && self.pads_channel.contains(px, py) {
             return Hit::PadsChannel;
         }
@@ -2998,9 +3731,18 @@ impl Layout {
     }
 
     fn hit_home(&self, px: i32, py: i32, scroll_y: i32) -> Hit {
-        let grid = self.home_grid();
-        if let Some(index) = grid.index_at(px, py, scroll_y) {
-            return Hit::HomeTile(HOME_TILES[index].0);
+        // Press is owned by the scroll engine (including over EDIT / tiles);
+        // this path remains for layout.hit callers that pass scroll.
+        if self.content.contains(px, py) {
+            let edit = self.home_edit_btn(scroll_y);
+            if edit.intersects(self.content) && edit.contains(px, py) {
+                return Hit::HomeEdit;
+            }
+            let grid = self.home_grid();
+            if let Some(index) = grid.index_at(px, py, scroll_y) {
+                return Hit::HomeTile(HOME_TILES[index].0);
+            }
+            return Hit::ScrollArea(crate::scroll::ScrollKind::Home);
         }
         Hit::None
     }
@@ -3060,8 +3802,14 @@ impl Layout {
         if self.fm_oct_up().contains(px, py) {
             return Hit::SynthOctUp;
         }
+        if self.fm_mono().contains(px, py) {
+            return Hit::FmMono;
+        }
         if let Some(index) = self.fm_op_hit(px, py) {
             return Hit::FmOp(index);
+        }
+        if self.fm_graph().contains(px, py) {
+            return Hit::FmGraphBg;
         }
         for index in 0..Self::FM_SLIDER_COUNT {
             if self.fm_slider(index).contains(px, py) {
@@ -3081,12 +3829,92 @@ impl Layout {
         if self.fm_patch_done().contains(px, py) {
             return Hit::FmPatchDone;
         }
+        if self.fm_patch_delete().contains(px, py) {
+            return Hit::FmPatchDelete;
+        }
         let grid = self.fm_patch_grid(item_count);
         if grid.viewport.contains(px, py) {
             return Hit::ScrollArea(crate::scroll::ScrollKind::FmPatches);
         }
         let _ = scroll_y;
         Hit::None
+    }
+
+    /// Nearest drawn FM connection under a touch, if any.
+    ///
+    /// Connections are the operator→operator modulation wires on the FM graph
+    /// (same matrix `CLEAR` wipes). Feedback rings use distance from the op
+    /// center; directed links sample the same quadratic used when stroking.
+    pub fn fm_link_hit(
+        &self,
+        px: i32,
+        py: i32,
+        matrix: &[[f32; jambox_core::FM_OP_COUNT]; jambox_core::FM_OP_COUNT],
+    ) -> Option<(usize, usize)> {
+        const THRESH: f32 = 18.0;
+        let r = Self::FM_OP_RADIUS as f32;
+        let mut best: Option<(usize, usize)> = None;
+        let mut best_d = THRESH * THRESH;
+        for src in 0..jambox_core::FM_OP_COUNT {
+            for dst in 0..jambox_core::FM_OP_COUNT {
+                let amount = matrix[src][dst];
+                if amount < 0.04 {
+                    continue;
+                }
+                let d2 = if src == dst {
+                    let (cx, cy) = self.fm_op_center(src);
+                    let ring = self.fm_feedback_ring_radius(amount);
+                    let dx = px as f32 - cx as f32;
+                    let dy = py as f32 - cy as f32;
+                    let dist = dx.hypot(dy);
+                    // Prefer the outer halo — ignore taps on the solid disc body.
+                    let inner = r + 2.0;
+                    if dist < inner {
+                        f32::MAX
+                    } else {
+                        let gap = (dist - ring).abs();
+                        gap * gap
+                    }
+                } else {
+                    let (x0, y0) = self.fm_op_center(src);
+                    let (x1, y1) = self.fm_op_center(dst);
+                    Self::fm_link_min_dist2(
+                        px as f32, py as f32, x0 as f32, y0 as f32, x1 as f32, y1 as f32, r,
+                    )
+                };
+                if d2 < best_d {
+                    best_d = d2;
+                    best = Some((src, dst));
+                }
+            }
+        }
+        best
+    }
+
+    fn fm_link_min_dist2(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32, radius: f32) -> f32 {
+        let dx = x1 - x0;
+        let dy = y1 - y0;
+        let len = dx.hypot(dy).max(1.0);
+        let ux = dx / len;
+        let uy = dy / len;
+        let sx = x0 + ux * (radius + 2.0);
+        let sy = y0 + uy * (radius + 2.0);
+        let ex = x1 - ux * (radius + 4.0);
+        let ey = y1 - uy * (radius + 4.0);
+        let mx = (sx + ex) * 0.5 - uy * 28.0;
+        let my = (sy + ey) * 0.5 + ux * 28.0;
+        let steps = ((len * 0.7) as i32).clamp(12, 48);
+        let mut best = f32::MAX;
+        for i in 0..=steps {
+            let t = i as f32 / steps as f32;
+            let u = 1.0 - t;
+            let x = u * u * sx + 2.0 * u * t * mx + t * t * ex;
+            let y = u * u * sy + 2.0 * u * t * my + t * t * ey;
+            let ddx = px - x;
+            let ddy = py - y;
+            best = best.min(ddx * ddx + ddy * ddy);
+        }
+        best
     }
 
     pub fn hit_fm_name(&self, px: i32, py: i32) -> Hit {
@@ -3275,6 +4103,7 @@ impl Layout {
             cell_h: 52,
             item_count,
             viewport: self.synth_pick_grid,
+            top_inset: 0,
         }
     }
 
@@ -3293,14 +4122,20 @@ impl Layout {
         };
         let _ = show_all;
         let mut viewport = self.kaoss;
-        // Leave a strip for the picker hint so it does not sit on the first row.
-        viewport.y += 22;
-        viewport.h = (viewport.h - 22).max(1);
+        // Program picker: filter chips + hint. Other pickers: hint only.
+        let top = if matches!(kind, crate::kaoss_ui::KaossPicker::Program) {
+            Self::KAOSS_PROG_FILTER_H + Self::KAOSS_PICKER_HINT_H + 4
+        } else {
+            22
+        };
+        viewport.y += top;
+        viewport.h = (viewport.h - top).max(1);
         crate::scroll::GridScroll {
             cols,
             cell_h: 52,
             item_count,
             viewport,
+            top_inset: 0,
         }
     }
 
@@ -3485,6 +4320,79 @@ impl Layout {
             w: self.song_list.w - 8,
             h: step - 4,
         }
+    }
+
+    pub const LIBRARY_GRID_H: i32 = 112;
+
+    pub fn library_list_rect(&self) -> Rect {
+        let content_h = SCREEN_H - HUD_H - NAV_H;
+        let grid_block = Self::LIBRARY_GRID_H + 16;
+        Rect {
+            x: 16,
+            y: HUD_H + 8,
+            w: SCREEN_W - 32,
+            h: (content_h - grid_block - 16).max(120),
+        }
+    }
+
+    pub fn library_row_step(&self) -> i32 {
+        52
+    }
+
+    pub fn library_visible_rows(&self) -> usize {
+        let list = self.library_list_rect();
+        let inner = (list.h - 8).max(self.library_row_step());
+        (inner / self.library_row_step()).max(1) as usize
+    }
+
+    pub fn library_list_scroll(&self, item_count: usize) -> crate::scroll::ListScroll {
+        crate::scroll::ListScroll {
+            row_h: self.library_row_step(),
+            item_count,
+            visible_rows: self.library_visible_rows(),
+        }
+    }
+
+    pub fn library_row(&self, index: usize) -> Rect {
+        let list = self.library_list_rect();
+        let step = self.library_row_step();
+        Rect {
+            x: list.x + 4,
+            y: list.y + 4 + (index as i32) * step,
+            w: list.w - 8,
+            h: step - 4,
+        }
+    }
+
+    /// 2×4 grid, index 0–3 top row (MPK pads 5–8 / notes 40–43), 4–7 bottom (pads 1–4 / 36–39).
+    pub fn library_btn_cell(&self, index: usize) -> Rect {
+        let list = self.library_list_rect();
+        let grid_y = list.y + list.h + 8;
+        let grid_w = SCREEN_W - 32;
+        let col = (index % 4) as i32;
+        let row = (index / 4) as i32;
+        let cw = grid_w / 4;
+        let rh = Self::LIBRARY_GRID_H / 2;
+        Rect {
+            x: 16 + col * cw + 4,
+            y: grid_y + row * rh + 4,
+            w: cw - 8,
+            h: rh - 8,
+        }
+    }
+
+    pub fn hit_library(&self, px: i32, py: i32) -> Hit {
+        for index in 0..8 {
+            if self.library_btn_cell(index).contains(px, py) {
+                return Hit::LibraryBtn(index);
+            }
+        }
+        for row in 0..self.library_visible_rows() {
+            if self.library_row(row).contains(px, py) {
+                return Hit::LibraryRow(row);
+            }
+        }
+        Hit::None
     }
 
     fn hit_presets(&self, px: i32, py: i32) -> Hit {
@@ -3707,7 +4615,7 @@ impl Layout {
     }
 
     fn hit_arp(&self, px: i32, py: i32) -> Hit {
-        for i in 0..8 {
+        for i in 0..6 {
             if self.arp_order(i).contains(px, py) {
                 return Hit::ArpOrder(i);
             }
@@ -3716,21 +4624,24 @@ impl Layout {
             return Hit::ArpLatch;
         }
         if self.arp_tool(1).contains(px, py) {
-            return Hit::ArpDivision;
+            return Hit::ArpFeedOutside;
         }
         if self.arp_tool(2).contains(px, py) {
-            return Hit::ArpOctDown;
+            return Hit::ArpDivision;
         }
         if self.arp_tool(3).contains(px, py) {
-            return Hit::ArpOctUp;
+            return Hit::ArpOctDown;
         }
         if self.arp_tool(4).contains(px, py) {
             return Hit::ArpOctUp;
         }
         if self.arp_tool(5).contains(px, py) {
-            return Hit::ArpGate;
+            return Hit::ArpOctUp;
         }
         if self.arp_tool(6).contains(px, py) {
+            return Hit::ArpGate;
+        }
+        if self.arp_tool(7).contains(px, py) {
             return Hit::ArpOut;
         }
         for i in 0..16 {
@@ -3750,38 +4661,88 @@ impl Layout {
         if self.arp_edit(3).contains(px, py) {
             return Hit::ArpDel;
         }
-        if self.arp_edit(4).contains(px, py) {
-            return Hit::ArpKeyOctDown;
-        }
-        if self.arp_edit(5).contains(px, py) {
-            return Hit::ArpKeyOctUp;
-        }
-        if let Some(note) = self.arp_keyboard_note_at(px, py) {
-            return Hit::SynthKey { note };
+        if self.show_on_screen_keys {
+            if self.arp_edit(4).contains(px, py) {
+                return Hit::ArpKeyOctDown;
+            }
+            if self.arp_edit(5).contains(px, py) {
+                return Hit::ArpKeyOctUp;
+            }
+            if let Some(note) = self.arp_keyboard_note_at(px, py) {
+                return Hit::SynthKey { note };
+            }
         }
         Hit::None
     }
 
-    pub fn settings_fx_slider(&self, index: usize) -> Rect {
-        // Three rows of three so MIC can sit under LEVEL / DRUMS.
-        let i = (index % Self::FX_SLIDER_COUNT) as i32;
-        let col = i % 3;
-        let row = i / 3;
-        let w = self.settings_fx.w / 3;
-        let h = (self.settings_fx.h - 16) / 3;
+    /// Height of the stacked insert rows (mix trims live on MIX, not here).
+    fn settings_fx_insert_block_h(&self) -> i32 {
+        self.settings_fx.h - 8
+    }
+
+    fn settings_fx_insert_cell(&self, index: usize) -> Rect {
+        let index = (index % Self::FX_INSERT_COUNT) as i32;
+        let area = self.settings_fx;
+        let rows = Self::FX_INSERT_COUNT as i32;
+        let block_h = self.settings_fx_insert_block_h();
+        let row_h = block_h / rows;
         Rect {
-            x: self.settings_fx.x + col * w + 6,
-            y: self.settings_fx.y + 22 + row * h,
-            w: w - 12,
-            h: h - 26,
+            x: area.x,
+            y: area.y + 4 + index * row_h,
+            w: area.w,
+            h: row_h,
+        }
+    }
+
+    /// Thick insert row (DRIVE … PHASER). Leaves a right gutter for EDIT.
+    pub fn settings_fx_slider(&self, index: usize) -> Rect {
+        let cell = self.settings_fx_insert_cell(index % Self::FX_INSERT_COUNT);
+        Rect {
+            x: cell.x,
+            y: cell.y + 2,
+            w: (cell.w - Self::EFFECTS_EDIT_W - 8).max(40),
+            h: (cell.h - 4).max(8),
+        }
+    }
+
+    /// Per-insert EDIT button to the right of the wet slider.
+    pub fn effects_edit_btn(&self, index: usize) -> Rect {
+        let cell = self.settings_fx_insert_cell(index % Self::FX_INSERT_COUNT);
+        Rect {
+            x: cell.x + cell.w - Self::EFFECTS_EDIT_W,
+            y: cell.y + 2,
+            w: Self::EFFECTS_EDIT_W - 4,
+            h: (cell.h - 4).max(8),
+        }
+    }
+
+    /// Secondary-param track inside the EFFECTS edit sheet (`param_index` 0..n).
+    pub fn effects_detail_slider(&self, param_index: usize) -> Rect {
+        let top = HUD_H + 72;
+        let row_h = 64;
+        Rect {
+            x: 24,
+            y: top + (param_index as i32) * row_h,
+            w: SCREEN_W - 48,
+            h: 48,
+        }
+    }
+
+    pub fn effects_edit_close(&self) -> Rect {
+        Rect {
+            x: SCREEN_W - 24 - 160,
+            y: SCREEN_H - 64,
+            w: 160,
+            h: 48,
         }
     }
 
     pub fn punch_tool(&self, index: i32) -> Rect {
         let w = 92;
         let gap = 5;
+        // FX page is punch-only — tools span the full content width.
         Rect {
-            x: 300 + index * (w + gap),
+            x: 16 + index * (w + gap),
             y: HUD_H + 8,
             w,
             h: 40,
@@ -3835,9 +4796,27 @@ impl Layout {
         }
     }
 
-    pub fn punch_settings_close(&self) -> Rect {
+    pub fn punch_aftertouch(&self) -> Rect {
         Rect {
             x: 40,
+            y: HUD_H + 230,
+            w: 220,
+            h: 56,
+        }
+    }
+
+    pub fn punch_dry(&self) -> Rect {
+        Rect {
+            x: 280,
+            y: HUD_H + 230,
+            w: 160,
+            h: 56,
+        }
+    }
+
+    pub fn punch_settings_close(&self) -> Rect {
+        Rect {
+            x: 460,
             y: HUD_H + 230,
             w: 160,
             h: 56,
@@ -3848,7 +4827,8 @@ impl Layout {
         let i = (index % Self::PUNCH_PAD_COUNT) as i32;
         let col = i % 4;
         let row = i / 4;
-        let left = 300;
+        // Full-width punch grid (insert rack lives on EFFECTS now).
+        let left = 16;
         let top = HUD_H + 60;
         let area_w = SCREEN_W - 16 - left;
         let area_h = 340;
@@ -3898,6 +4878,9 @@ impl Layout {
         if self.settings_audio.contains(px, py) {
             return Hit::SettingsAudio;
         }
+        if self.settings_audio_in.contains(px, py) {
+            return Hit::SettingsAudioIn;
+        }
         if self.settings_midi.contains(px, py) {
             return Hit::SettingsMidi;
         }
@@ -3941,9 +4924,6 @@ impl Layout {
     }
 
     fn hit_fx(&self, px: i32, py: i32) -> Hit {
-        if self.settings_fx_target.contains(px, py) {
-            return Hit::FxTarget;
-        }
         if self.punch_lock().contains(px, py) {
             return Hit::PunchLock;
         }
@@ -3959,14 +4939,41 @@ impl Layout {
         if self.punch_clear().contains(px, py) {
             return Hit::PunchClear;
         }
+        for index in 0..Self::PUNCH_PAD_COUNT {
+            if self.punch_pad_cell(index).contains(px, py) {
+                return Hit::PunchPad(index);
+            }
+        }
+        Hit::None
+    }
+
+    fn hit_effects(&self, px: i32, py: i32) -> Hit {
+        if self.settings_fx_target.contains(px, py) {
+            return Hit::FxTarget;
+        }
+        if self.settings_fx_voice_scope.contains(px, py) {
+            return Hit::FxVoiceScope;
+        }
+        for index in 0..Self::FX_INSERT_COUNT {
+            if self.effects_edit_btn(index).contains(px, py) {
+                return Hit::EffectEdit(index);
+            }
+        }
         for index in 0..Self::FX_SLIDER_COUNT {
             if self.settings_fx_slider(index).contains(px, py) {
                 return Hit::FxSlider(index);
             }
         }
-        for index in 0..Self::PUNCH_PAD_COUNT {
-            if self.punch_pad_cell(index).contains(px, py) {
-                return Hit::PunchPad(index);
+        Hit::None
+    }
+
+    pub fn hit_effects_edit(&self, px: i32, py: i32, param_count: usize) -> Hit {
+        if self.effects_edit_close().contains(px, py) {
+            return Hit::EffectEditClose;
+        }
+        for index in 0..param_count.min(6) {
+            if self.effects_detail_slider(index).contains(px, py) {
+                return Hit::EffectDetailSlider(index);
             }
         }
         Hit::None
@@ -3981,6 +4988,12 @@ impl Layout {
         }
         if self.punch_grid_mode().contains(px, py) {
             return Hit::PunchGrid;
+        }
+        if self.punch_aftertouch().contains(px, py) {
+            return Hit::PunchAftertouch;
+        }
+        if self.punch_dry().contains(px, py) {
+            return Hit::PunchDry;
         }
         if self.punch_settings_close().contains(px, py) || self.punch_set().contains(px, py) {
             return Hit::PunchSet;
@@ -4033,7 +5046,46 @@ impl Layout {
         Hit::None
     }
 
-    fn hit_seq(&self, px: i32, py: i32) -> Hit {
+    pub const ENV_SLIDER_COUNT: usize = 4;
+
+    /// Live ADSR shape across the top of the ENV page.
+    pub fn env_plot(&self) -> Rect {
+        Rect {
+            x: self.content.x + 16,
+            y: self.content.y + 40,
+            w: self.content.w - 32,
+            h: 168,
+        }
+    }
+
+    /// Four ADSR faders under the curve plot (full column, label inside).
+    pub fn env_slider(&self, index: usize) -> Rect {
+        let i = (index % Self::ENV_SLIDER_COUNT) as i32;
+        let w = 72;
+        let gap = 18;
+        let total = Self::ENV_SLIDER_COUNT as i32 * w + (Self::ENV_SLIDER_COUNT as i32 - 1) * gap;
+        let left = self.content.x + (self.content.w - total) / 2;
+        let plot = self.env_plot();
+        let top = plot.y + plot.h + 20;
+        Rect {
+            x: left + i * (w + gap),
+            y: top,
+            w,
+            h: (self.content.y + self.content.h - 12 - top).max(80),
+        }
+    }
+
+    fn hit_env(&self, px: i32, py: i32) -> Hit {
+        for index in 0..Self::ENV_SLIDER_COUNT {
+            if self.env_slider(index).contains(px, py) {
+                return Hit::EnvSlider(index);
+            }
+        }
+        Hit::None
+    }
+
+    /// SEQ page hits only. GRID is a link into [`UiMode::SeqGrid`] — never an overlay.
+    pub fn hit_seq(&self, px: i32, py: i32, grid_offer: bool) -> Hit {
         if self.seq_rec.contains(px, py) {
             return Hit::SeqRec;
         }
@@ -4082,7 +5134,50 @@ impl Layout {
         if self.seq_qnt.contains(px, py) {
             return Hit::ClipQuantize;
         }
+        if grid_offer && self.seq_grid_mode.contains(px, py) {
+            return Hit::SeqBackboneGridMode;
+        }
+        if let Some(seg) = self.hit_seq_rec_source(px, py) {
+            return Hit::SeqRecSource(seg);
+        }
         Hit::None
+    }
+
+    /// SeqGrid page hits — only this page’s controls (no SEQ chrome underneath).
+    pub fn hit_seq_grid(&self, px: i32, py: i32) -> Hit {
+        if self.seq_backbone_grid_exit().contains(px, py) {
+            return Hit::SeqBackboneGridMode;
+        }
+        if self.seq_backbone_grid_transport().contains(px, py) {
+            return Hit::SeqPlay;
+        }
+        if let Some((step, row)) = self.hit_seq_backbone_grid(px, py) {
+            return Hit::SeqBackboneGrid { step, model: row };
+        }
+        Hit::None
+    }
+
+    /// One third of the SEQ DRUMS | VOICE | BOTH capture bar.
+    pub fn seq_rec_source_seg(&self, index: usize) -> Rect {
+        let gap = 4;
+        let n = 3usize;
+        let total_gap = gap * (n as i32 - 1);
+        let seg_w = ((self.seq_rec_source.w - total_gap) / n as i32).max(40);
+        Rect {
+            x: self.seq_rec_source.x + index as i32 * (seg_w + gap),
+            y: self.seq_rec_source.y,
+            w: seg_w,
+            h: self.seq_rec_source.h,
+        }
+    }
+
+    fn hit_seq_rec_source(&self, px: i32, py: i32) -> Option<u8> {
+        for i in 0..3u8 {
+            if self.seq_rec_source_seg(i as usize).contains(px, py) {
+                return Some(i);
+            }
+        }
+        None
     }
 
     fn hit_log(&self, px: i32, py: i32) -> Hit {
@@ -4123,6 +5218,11 @@ pub fn fm_name_key_label(index: usize) -> &'static str {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Surface {
     Kaoss,
+    /// Right-edge strip on the Kaoss pad while a Punch slot is linked.
+    /// Product rule: pad = gesture instrument; Punch = rack (not a PROG clone).
+    KaossPunchStrip {
+        index: usize,
+    },
     Drum {
         note: u8,
         repeat: bool,
@@ -4139,13 +5239,25 @@ pub enum Surface {
     FmSlider {
         index: usize,
     },
+    BrSlider {
+        index: usize,
+    },
+    SpaceSlider {
+        index: usize,
+    },
+    SpacePad,
     FmGraph {
         from: usize,
     },
     KitSlider {
         index: usize,
+        /// Model locked at finger-down. `None` means the gesture is ALL DRUMS.
+        drum: Option<u8>,
     },
     FxSlider {
+        index: usize,
+    },
+    EffectDetailSlider {
         index: usize,
     },
     PunchPad {
@@ -4163,6 +5275,9 @@ pub enum Surface {
     MixPad {
         index: usize,
     },
+    EnvSlider {
+        index: usize,
+    },
     ChordsButton {
         col: usize,
         row: usize,
@@ -4171,10 +5286,12 @@ pub enum Surface {
     ChordsPalette {
         slot: usize,
     },
-    ScrollDrag {
-        kind: crate::scroll::ScrollKind,
+    ScrollDrag(crate::scroll::ScrollGesture),
+    /// Home editor: drag a tile to a new grid slot.
+    HomeTileDrag {
+        index: usize,
+        start_px: i32,
         start_py: i32,
-        scroll_at_start: i32,
         dragging: bool,
     },
     UiTap,
@@ -4188,6 +5305,34 @@ pub enum Surface {
 mod tests {
     use super::*;
     use crate::chords;
+
+    #[test]
+    fn merge_home_tile_order_keeps_saved_and_appends_new() {
+        let saved = vec![UiMode::Kaoss, UiMode::Synth, UiMode::Settings];
+        let merged = merge_home_tile_order(&saved);
+        assert_eq!(&merged[..3], &[UiMode::Kaoss, UiMode::Synth, UiMode::Settings]);
+        assert_eq!(merged.len(), HOME_TILES.len());
+        assert!(merged.contains(&UiMode::Fm));
+        assert_eq!(
+            merge_home_tile_order(&[]),
+            default_home_tile_order()
+        );
+        // Unknown / removed modes are dropped.
+        let with_junk = merge_home_tile_order(&[UiMode::Home, UiMode::Kaoss]);
+        assert!(!with_junk.contains(&UiMode::Home));
+        assert_eq!(with_junk[0], UiMode::Kaoss);
+    }
+
+    #[test]
+    fn home_tile_wire_round_trips_shipping_tiles() {
+        for (mode, title, _) in HOME_TILES {
+            let wire = home_tile_wire(mode).expect(title);
+            assert_eq!(parse_home_tile(&wire), Some(mode));
+            assert_eq!(parse_home_tile(title), Some(mode));
+        }
+        assert_eq!(parse_home_tile("kit"), Some(UiMode::Drums));
+        assert_eq!(parse_home_tile("nope"), None);
+    }
 
     #[test]
     fn six_fm_ops_sit_inside_the_graph_without_overlap() {
@@ -4218,6 +5363,51 @@ mod tests {
         assert!(
             r.x >= 0 && r.y >= 0 && bottom(r) <= SCREEN_H && r.x + r.w <= SCREEN_W,
             "{label} off-screen: {r:?}"
+        );
+    }
+
+    #[test]
+    fn jam_modes_exclude_br_from_top_nav() {
+        assert!(
+            !JAM_MODES.contains(&UiMode::Br),
+            "BR is HOME-tile only; jam row must not include it: {:?}",
+            JAM_MODES
+                .iter()
+                .map(|m| m.label())
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(JAM_MODES.len(), 6);
+        assert!(
+            HOME_TILES.iter().any(|(mode, _, _)| *mode == UiMode::Br),
+            "BR must remain on the HOME grid"
+        );
+    }
+
+    #[test]
+    fn layout_audit_rec_clears_jam_tabs_on_800x480() {
+        let layout = Layout::new();
+        assert_eq!(layout.nav.w, SCREEN_W);
+        let rec = layout.nav_chrome_rec();
+        let power = layout.nav_power();
+        assert!(
+            rec.x >= power.x + power.w,
+            "REC should sit to the right of POWER"
+        );
+        for (i, mode) in JAM_MODES.iter().enumerate() {
+            let jam = layout.nav_jam(i);
+            assert_on_screen(&mode.label(), jam);
+            assert!(
+                jam.x >= rec.x + rec.w,
+                "{:?} jam tab {:?} overlaps REC {:?}",
+                mode.label(),
+                jam,
+                rec
+            );
+        }
+        let last = layout.nav_jam(JAM_MODES.len() - 1);
+        assert!(
+            last.x + last.w <= SCREEN_W,
+            "rightmost jam tab should fit on screen"
         );
     }
 
@@ -4253,14 +5443,77 @@ mod tests {
     }
 
     #[test]
-    fn layout_audit_home_fits_three_rows() {
+    fn layout_audit_home_scrolls_header_with_tiles() {
         let layout = Layout::new();
-        let settings_idx = HOME_TILES.len() - 1;
-        let settings = layout.home_tile(settings_idx, 0);
-        assert_on_screen("home settings", settings);
+        let n = HOME_TILES.len();
+        let max = layout.home_max_scroll(n);
         assert!(
-            layout.home_grid().max_scroll() == 0,
-            "twelve home tiles should fit without scrolling"
+            max > Layout::HOME_HEADER_H,
+            "16 home tiles need scroll past the header"
+        );
+        // Bottom-row tiles are reachable once scrolled.
+        let settings = layout.home_tile(n - 1, max);
+        assert!(
+            settings.intersects(layout.content),
+            "last home tile must enter the viewport at max scroll"
+        );
+        let edit0 = layout.home_edit_btn(0);
+        let edit_scrolled = layout.home_edit_btn(Layout::HOME_HEADER_H);
+        assert_eq!(edit0.y - edit_scrolled.y, Layout::HOME_HEADER_H);
+        assert_eq!(
+            layout.home_title_y(0) - layout.home_title_y(20),
+            20,
+            "title tracks scroll with the tiles"
+        );
+        // After scrolling the header away, top-row tiles sit at the content top.
+        let top = layout.home_grid_for(n).cell_rect(0, Layout::HOME_HEADER_H);
+        assert!(
+            (top.y - layout.content.y).abs() <= 8,
+            "tiles fill the top once the header has scrolled off"
+        );
+        assert!(
+            layout
+                .home_grid_for(n)
+                .index_at(top.x + 4, top.y + 4, Layout::HOME_HEADER_H)
+                .is_some(),
+            "scrolled tiles stay hittable in the former header band"
+        );
+    }
+
+    #[test]
+    fn layout_audit_kaoss_favs_between_pad_and_footer() {
+        let mut layout = Layout::new();
+        assert_eq!(layout.kaoss_favs.w, 0, "favs hidden in normal play");
+        layout.apply_kaoss_prog_favs(true);
+        assert!(layout.kaoss_favs.w > 0 && layout.kaoss_favs.h >= 32);
+        assert!(
+            gap_below(layout.kaoss, layout.kaoss_favs) >= 0,
+            "favs must sit below the pad"
+        );
+        assert!(
+            gap_below(layout.kaoss_favs, layout.kaoss_prog) >= 8,
+            "favs must clear PROG footer"
+        );
+        assert_on_screen("kaoss favs", layout.kaoss_favs);
+        let f0 = layout.kaoss_fav_cell(0);
+        let f5 = layout.kaoss_fav_cell(5);
+        assert!(f0.w > 0 && f5.w > 0);
+        assert!(f0.x + f0.w <= f5.x || f0.x < f5.x);
+        assert_eq!(
+            layout.hit(crate::mode::UiMode::Kaoss, f0.x + 4, f0.y + 4),
+            Hit::KaossFav(0)
+        );
+        layout.apply_kaoss_prog_favs(false);
+        assert_eq!(layout.kaoss_favs.w, 0);
+        assert!(
+            gap_below(layout.kaoss, layout.kaoss_prog) >= 12,
+            "play pad expands to Scale/Key row when favs hide"
+        );
+        let (x, y) = layout.kaoss.pad_xy(f0.x + 4, f0.y + 4);
+        assert_eq!(
+            layout.hit(crate::mode::UiMode::Kaoss, f0.x + 4, f0.y + 4),
+            Hit::Kaoss { x, y },
+            "former fav band becomes pad hit area"
         );
     }
 
@@ -4345,10 +5598,27 @@ mod tests {
         let layout = Layout::new();
         let grid = layout.kaoss_picker_grid(crate::kaoss_ui::KaossPicker::Program, 9, false);
         let cell = grid.cell_rect(0, 0);
+        let top = Layout::KAOSS_PROG_FILTER_H + Layout::KAOSS_PICKER_HINT_H + 4;
         assert!(
-            cell.y >= layout.kaoss.y + 22,
-            "picker tiles must start below the hint line"
+            cell.y >= layout.kaoss.y + top,
+            "picker tiles must start below filter chips + hint"
         );
+        let note = layout.kaoss_prog_filter_chip(0);
+        let all = layout.kaoss_prog_filter_chip(3);
+        assert!(note.w > 20 && note.h > 20);
+        assert!(all.x > note.x);
+        assert_eq!(
+            layout.hit_kaoss_prog_filter(note.x + 2, note.y + 2),
+            Some(Hit::KaossProgFilter(crate::kaoss_ui::KaossProgramFilter::Note))
+        );
+        assert_eq!(
+            layout.hit_kaoss_prog_filter(all.x + 2, all.y + 2),
+            Some(Hit::KaossProgFilter(crate::kaoss_ui::KaossProgramFilter::All))
+        );
+        // Scale picker still uses the short hint inset.
+        let scale = layout.kaoss_picker_grid(crate::kaoss_ui::KaossPicker::Scale, 8, false);
+        assert!(scale.cell_rect(0, 0).y >= layout.kaoss.y + 22);
+        assert!(scale.cell_rect(0, 0).y < layout.kaoss.y + top);
     }
 
     #[test]
@@ -4369,9 +5639,8 @@ mod tests {
             layout.hit(UiMode::Synth, scope.x + scope.w / 2, scope.y + scope.h / 2),
             Hit::ScopeMode
         );
-        const LABELS: [&str; Layout::SYNTH_SLIDER_COUNT] = [
-            "MORPH", "TONE", "LEVEL", "ATTACK", "RELEASE", "DRIFT", "FLANGE", "RATE", "WIDTH",
-        ];
+        const LABELS: [&str; Layout::SYNTH_SLIDER_COUNT] =
+            ["MORPH", "TONE", "LEVEL", "DRIFT", "RATE", "WIDTH"];
         for (index, label) in LABELS.iter().enumerate() {
             let track = layout.synth_slider(index);
             let label_w = label.len() as i32 * 12;
@@ -4380,10 +5649,6 @@ mod tests {
                 "{label} is {label_w}px and the bar is {}px",
                 track.w
             );
-            assert!(
-                track.y >= layout.synth_sliders.y + 16,
-                "{label} covers its name"
-            );
             assert_eq!(
                 track.x, layout.synth_sliders.x,
                 "{label} should span the column"
@@ -4391,10 +5656,7 @@ mod tests {
             assert_eq!(track.w, layout.synth_sliders.w);
             if index > 0 {
                 let prev = layout.synth_slider(index - 1);
-                assert!(
-                    prev.y + prev.h <= track.y,
-                    "{label} overlaps the bar above it"
-                );
+                assert!(prev.y + prev.h <= track.y, "{label} overlaps the row above");
             }
         }
         assert!(
@@ -4429,28 +5691,33 @@ mod tests {
     }
 
     #[test]
-    fn snare_and_rimshot_trade_screen_cells() {
+    fn a6_and_b6_keep_positions_but_swap_noise() {
         let layout = Layout::new();
-        let snare = layout.kit_pad_cell(13);
-        let rimshot = layout.kit_pad_cell(5);
-        match layout.hit(UiMode::Drums, snare.x + 4, snare.y + 4) {
+        let a6 = layout.kit_pad_cell(5);
+        let b6 = layout.kit_pad_cell(13);
+        assert_eq!(crate::phrases::pad_label(crate::phrases::PHRASE_GRID_CELLS[5]), "A6");
+        assert_eq!(crate::phrases::pad_label(crate::phrases::PHRASE_GRID_CELLS[13]), "B6");
+        match layout.hit(UiMode::Drums, a6.x + 4, a6.y + 4) {
             Hit::Drum {
-                index: 13,
+                index: 5,
                 note: 37,
             } => {}
-            other => panic!("snare should sit on the old rimshot cell, got {other:?}"),
+            other => panic!("A6 should stay on note 37, got {other:?}"),
         }
-        match layout.hit(UiMode::Drums, rimshot.x + 4, rimshot.y + 4) {
-            Hit::Drum { index: 5, note: 45 } => {}
-            other => panic!("rimshot should sit on the old snare cell, got {other:?}"),
+        match layout.hit(UiMode::Drums, b6.x + 4, b6.y + 4) {
+            Hit::Drum {
+                index: 13,
+                note: 45,
+            } => {}
+            other => panic!("B6 should stay on note 45, got {other:?}"),
         }
         assert_eq!(
             jambox_core::drum_model_for_note(37),
-            jambox_core::DrumModel::Snare
+            jambox_core::DrumModel::Rimshot
         );
         assert_eq!(
             jambox_core::drum_model_for_note(45),
-            jambox_core::DrumModel::Rimshot
+            jambox_core::DrumModel::Snare
         );
     }
 
@@ -4486,9 +5753,9 @@ mod tests {
             layout.hit_kit_repeat(none.x + 4, none.y + 4),
             Hit::Division(0)
         );
-        let triple = layout.kit_repeat_choice_cell(5);
+        let half = layout.kit_repeat_choice_cell(5);
         assert_eq!(
-            layout.hit_kit_repeat(triple.x + 4, triple.y + 4),
+            layout.hit_kit_repeat(half.x + 4, half.y + 4),
             Hit::Division(5)
         );
     }
@@ -4505,6 +5772,20 @@ mod tests {
         };
         assert!(x < 0.1);
         assert!(y < 0.1);
+    }
+
+    #[test]
+    fn kaoss_overlay_insets_punch_strip_when_linked() {
+        let layout = Layout::new();
+        let full = layout.kaoss_overlay_rect(false);
+        let inset = layout.kaoss_overlay_rect(true);
+        let strip = layout.kaoss_punch_strip();
+        assert_eq!(full, layout.kaoss);
+        assert_eq!(inset.w, layout.kaoss.w - strip.w);
+        assert_eq!(strip.w, Layout::KAOSS_PUNCH_STRIP_W);
+        assert_eq!(inset.x + inset.w, strip.x);
+        // Strip hit area stays on the full pad edge.
+        assert!(layout.in_kaoss_punch_strip(strip.x + 2, strip.y + 2));
     }
 
     #[test]
@@ -4601,15 +5882,27 @@ mod tests {
     }
 
     #[test]
-    fn home_settings_visible_without_scroll() {
+    fn home_settings_reachable_with_scroll() {
         let layout = Layout::new();
         let settings_idx = HOME_TILES.len() - 1;
-        let settings = layout.home_tile(settings_idx, 0);
         let grid = layout.home_grid();
+        let scroll = grid.max_scroll();
+        let settings = layout.home_tile(settings_idx, scroll);
         assert!(
             grid.viewport
                 .contains(settings.x + 4, settings.y + settings.h / 2),
-            "settings tile should be reachable at scroll 0"
+            "settings tile should be reachable after scrolling (17 home tiles)"
+        );
+        // First three rows stay on-screen at scroll 0 (EFFECTS is still above the fold).
+        let effects_idx = HOME_TILES
+            .iter()
+            .position(|(m, _, _)| *m == UiMode::Effects)
+            .expect("EFFECTS tile");
+        let effects = layout.home_tile(effects_idx, 0);
+        assert!(
+            grid.viewport
+                .contains(effects.x + 4, effects.y + effects.h / 2),
+            "EFFECTS should be visible without scrolling"
         );
     }
 
@@ -4648,7 +5941,12 @@ mod tests {
     #[test]
     fn arp_oct_up_and_minus_are_real_buttons() {
         let layout = Layout::new();
-        let oct_plus = layout.arp_tool(4);
+        let feed = layout.arp_tool(1);
+        assert_eq!(
+            layout.hit(UiMode::Arp, feed.x + 4, feed.y + 4),
+            Hit::ArpFeedOutside
+        );
+        let oct_plus = layout.arp_tool(5);
         assert_eq!(
             layout.hit(UiMode::Arp, oct_plus.x + 4, oct_plus.y + 4),
             Hit::ArpOctUp
@@ -4663,6 +5961,52 @@ mod tests {
             layout.hit(UiMode::Arp, plus.x + 4, plus.y + 4),
             Hit::ArpIntervalUp
         );
+    }
+
+    #[test]
+    fn arp_key_octave_buttons_follow_on_screen_keyboard() {
+        let mut layout = Layout::new();
+        assert!(layout.show_on_screen_keys);
+        assert_eq!(layout.arp_edit_count(), 6);
+        let key_down = layout.arp_edit(4);
+        let key_up = layout.arp_edit(5);
+        assert_eq!(
+            layout.hit(UiMode::Arp, key_down.x + 4, key_down.y + 4),
+            Hit::ArpKeyOctDown
+        );
+        assert_eq!(
+            layout.hit(UiMode::Arp, key_up.x + 4, key_up.y + 4),
+            Hit::ArpKeyOctUp
+        );
+        let six_col_w = key_down.w;
+
+        layout.show_on_screen_keys = false;
+        assert_eq!(layout.arp_edit_count(), 4);
+        let row = layout.arp_edit(0);
+        let del = layout.arp_edit(3);
+        assert_eq!(
+            layout.hit(UiMode::Arp, del.x + 4, del.y + 4),
+            Hit::ArpDel,
+            "DEL should still hit when KEY buttons are hidden"
+        );
+        // Entire reflowed edit row: − + ADD DEL only — never KEY octave hits.
+        let right = layout.content.x + layout.content.w - 8;
+        let mut x = row.x;
+        while x < right {
+            let hit = layout.hit(UiMode::Arp, x, row.y + 4);
+            assert!(
+                !matches!(hit, Hit::ArpKeyOctDown | Hit::ArpKeyOctUp),
+                "KEY−/KEY+ must not hit-test when keyboard is hidden (x={x}, hit={hit:?})"
+            );
+            x += 4;
+        }
+        assert!(
+            del.w > six_col_w,
+            "edit row should reflow wider without KEY−/KEY+, del.w={} six_col_w={six_col_w}",
+            del.w
+        );
+        let keys = layout.arp_keys();
+        assert_eq!(layout.arp_keyboard_note_at(keys.x + 8, keys.y + 8), None);
     }
 
     #[test]
@@ -4701,6 +6045,25 @@ mod tests {
             Hit::ChordsStrum { .. } => {}
             other => panic!("expected strum on octave label, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn settings_picker_done_and_grid_hit() {
+        let layout = Layout::new();
+        let n = jambox_core::KAOSS_SCALES.len();
+        let done = layout.settings_picker_done();
+        assert_eq!(
+            layout.hit_settings_picker(done.x + 4, done.y + 4, n),
+            Hit::SettingsPickerDone
+        );
+        let grid = layout.settings_picker_grid(n);
+        let cell = grid.cell_rect(0, 0);
+        assert_eq!(
+            layout.hit_settings_picker(cell.x + 4, cell.y + 4, n),
+            Hit::ScrollArea(crate::scroll::ScrollKind::SettingsPicker)
+        );
+        assert!(grid.viewport.h > 0);
+        assert!(done.y + done.h <= layout.content.y + layout.content.h);
     }
 
     #[test]
@@ -4788,6 +6151,40 @@ mod tests {
     }
 
     #[test]
+    fn seq_record_source_segments_hit_drums_voice_both() {
+        let layout = Layout::new();
+        assert_on_screen("seq rec source", layout.seq_rec_source);
+        assert!(
+            layout.seq_grid_mode.x + layout.seq_grid_mode.w <= layout.seq_rec_source.x,
+            "GRID and SRC bar must not overlap"
+        );
+        assert_eq!(
+            layout.hit(
+                UiMode::Seq,
+                layout.seq_rec_source_seg(0).x + 4,
+                layout.seq_rec_source_seg(0).y + 4
+            ),
+            Hit::SeqRecSource(0)
+        );
+        assert_eq!(
+            layout.hit(
+                UiMode::Seq,
+                layout.seq_rec_source_seg(1).x + 4,
+                layout.seq_rec_source_seg(1).y + 4
+            ),
+            Hit::SeqRecSource(1)
+        );
+        assert_eq!(
+            layout.hit(
+                UiMode::Seq,
+                layout.seq_rec_source_seg(2).x + 4,
+                layout.seq_rec_source_seg(2).y + 4
+            ),
+            Hit::SeqRecSource(2)
+        );
+    }
+
+    #[test]
     fn chords_omnichord_strumpad_swaps_with_palette() {
         let layout = Layout::new();
         assert!(
@@ -4850,31 +6247,67 @@ mod tests {
         }
     }
 
+    /// Touch slider rows per page for the >8 audit in the thick-slider PR.
     #[test]
-    fn layout_audit_fx_mix_sliders_fit() {
+    fn touch_slider_counts_per_page() {
+        assert_eq!(Layout::SYNTH_SLIDER_COUNT, 6);
+        assert_eq!(Layout::FX_SLIDER_COUNT, 6);
+        assert_eq!(Layout::FM_SLIDER_COUNT, 6);
+        assert_eq!(Layout::ENV_SLIDER_COUNT, 4);
+        assert_eq!(Layout::BR_SLIDER_COUNT, 8);
+        assert!(Layout::SYNTH_SLIDER_COUNT <= 8);
+        assert!(Layout::FX_SLIDER_COUNT <= 8);
+        assert!(Layout::FM_SLIDER_COUNT <= 8);
+        assert!(Layout::ENV_SLIDER_COUNT <= 8);
+        assert!(Layout::BR_SLIDER_COUNT <= 8);
+        // Documented exceptions (not redesigned in thick-slider work):
+        const MIX_TOUCH_SLIDERS: usize = Layout::MIX_BUS_COUNT + 16;
+        const WAVE_SETUP_ROWS: usize = 3 * 6 + 1;
+        assert!(MIX_TOUCH_SLIDERS > 8, "MIX: {MIX_TOUCH_SLIDERS} faders");
+        assert!(WAVE_SETUP_ROWS > 8, "WAVE setup: {WAVE_SETUP_ROWS} rows");
+    }
+
+    #[test]
+    fn layout_audit_effects_insert_sliders_fit() {
         let layout = Layout::new();
         let first = layout.settings_fx_slider(0);
-        let last = layout.settings_fx_slider(Layout::FX_SLIDER_COUNT - 1);
+        let flange = layout.settings_fx_slider(Layout::FX_INSERT_COUNT - 1);
+        let edit0 = layout.effects_edit_btn(0);
         assert!(first.x >= layout.settings_fx.x);
-        assert!(last.x + last.w <= layout.settings_fx.x + layout.settings_fx.w);
-        assert!(
-            last.y > first.y,
-            "MIC / DRUMS should sit below the first insert row"
+        assert!(flange.x + flange.w <= edit0.x);
+        assert!(edit0.x + edit0.w <= layout.settings_fx.x + layout.settings_fx.w);
+        assert!(first.y < flange.y, "insert FX stack in separate rows");
+        assert!(flange.y + flange.h <= layout.settings_fx.y + layout.settings_fx.h);
+        for index in 0..Layout::FX_INSERT_COUNT {
+            let track = layout.settings_fx_slider(index);
+            match layout.hit(UiMode::Effects, track.x + 4, track.y + track.h / 2) {
+                Hit::FxSlider(i) if i == index => {}
+                other => panic!("expected insert slider {index}, got {other:?}"),
+            }
+            let edit = layout.effects_edit_btn(index);
+            assert_eq!(
+                layout.hit(UiMode::Effects, edit.x + 4, edit.y + edit.h / 2),
+                Hit::EffectEdit(index)
+            );
+        }
+        assert_eq!(
+            layout.hit(
+                UiMode::Effects,
+                layout.settings_fx_target.x + 4,
+                layout.settings_fx_target.y + 4
+            ),
+            Hit::FxTarget
         );
-        match layout.hit(UiMode::Fx, last.x + 4, last.y + last.h / 2) {
-            Hit::FxSlider(i) if i == Layout::FX_MIC_LEVEL => {}
-            other => panic!("expected mic level slider, got {other:?}"),
-        }
-        let drums = layout.settings_fx_slider(Layout::FX_DRUMS_LEVEL);
-        match layout.hit(UiMode::Fx, drums.x + 4, drums.y + drums.h / 2) {
-            Hit::FxSlider(i) if i == Layout::FX_DRUMS_LEVEL => {}
-            other => panic!("expected drums level slider, got {other:?}"),
-        }
+    }
+
+    #[test]
+    fn layout_audit_fx_punch_full_width() {
+        let layout = Layout::new();
         let rpt = layout.punch_pad_cell(0);
         let crush = layout.punch_pad_cell(7);
         assert_on_screen("punch rpt", rpt);
         assert_on_screen("punch crush", crush);
-        assert!(rpt.x > last.x + last.w, "punch pads sit right of inserts");
+        assert!(rpt.x < 40, "punch pads start at left content edge");
         assert_eq!(
             layout.hit(UiMode::Fx, rpt.x + 8, rpt.y + 8),
             Hit::PunchPad(0)
@@ -4901,8 +6334,64 @@ mod tests {
             layout.hit_fx_settings(prio.x + 8, prio.y + 8),
             Hit::PunchPrio
         );
+        let after = layout.punch_aftertouch();
+        assert_on_screen("punch aftertouch", after);
+        assert_eq!(
+            layout.hit_fx_settings(after.x + 8, after.y + 8),
+            Hit::PunchAftertouch
+        );
+        let dry = layout.punch_dry();
+        assert_on_screen("punch dry", dry);
+        assert_eq!(
+            layout.hit_fx_settings(dry.x + 8, dry.y + 8),
+            Hit::PunchDry
+        );
+        let close = layout.punch_settings_close();
+        assert_on_screen("punch settings close", close);
+        assert_eq!(
+            layout.hit_fx_settings(close.x + 8, close.y + 8),
+            Hit::PunchSet
+        );
         let set = layout.punch_set();
         assert_eq!(layout.hit(UiMode::Fx, set.x + 8, set.y + 8), Hit::PunchSet);
+        // Insert rack lives on EFFECTS; FX at that pixel is punch (full-width grid).
+        let insert = layout.settings_fx_slider(0);
+        assert!(
+            !matches!(
+                layout.hit(UiMode::Fx, insert.x + 4, insert.y + insert.h / 2),
+                Hit::FxSlider(_)
+            ),
+            "FX page must not hit insert sliders"
+        );
+        assert!(
+            matches!(
+                layout.hit(UiMode::Effects, insert.x + 4, insert.y + insert.h / 2),
+                Hit::FxSlider(0)
+            ),
+            "EFFECTS page owns the insert rack"
+        );
+    }
+
+    #[test]
+    fn layout_audit_env_sliders_on_screen() {
+        let layout = Layout::new();
+        let plot = layout.env_plot();
+        assert_on_screen("env plot", plot);
+        assert!(plot.h >= 120, "curve needs vertical room on 480p");
+        for i in 0..Layout::ENV_SLIDER_COUNT {
+            let r = layout.env_slider(i);
+            assert_on_screen(&format!("env slider {i}"), r);
+            assert!(
+                r.y >= plot.y + plot.h,
+                "fader {i} must sit under the ADSR plot"
+            );
+            assert_eq!(
+                layout.hit(UiMode::Env, r.x + r.w / 2, r.y + r.h / 2),
+                Hit::EnvSlider(i)
+            );
+        }
+        assert!(home_tile_meta(UiMode::Env).is_some());
+        assert!(default_home_tile_order().contains(&UiMode::Env));
     }
 
     #[test]
@@ -4932,6 +6421,96 @@ mod tests {
         assert!(
             a1.x >= last_bus.x + last_bus.w,
             "pad grid must sit right of the MIC bus fader"
+        );
+    }
+
+    #[test]
+    fn seq_grid_page_hits_only_grid_controls() {
+        let layout = Layout::new();
+        let play = layout.seq_play;
+        assert_eq!(
+            layout.hit_seq(play.x + play.w / 2, play.y + play.h / 2, true),
+            Hit::SeqPlay,
+            "SEQ page PLAY still works on the SEQ page"
+        );
+
+        // Beat-4 columns geometrically overlap SEQ PLAY on the SEQ page layout,
+        // but SeqGrid is its own page — hit_seq_grid never sees SEQ chrome.
+        let beat4 = 12usize;
+        for row in 0..4usize {
+            let c = layout.seq_backbone_grid_cell(beat4, row);
+            let x = c.x + c.w / 2;
+            let y = c.y + c.h / 2;
+            assert!(
+                play.contains(x, y),
+                "precondition: row {row} beat-4 center overlaps SEQ PLAY rect"
+            );
+            assert_eq!(
+                layout.hit(UiMode::SeqGrid, x, y),
+                Hit::SeqBackboneGrid {
+                    step: beat4,
+                    model: row
+                },
+                "SeqGrid page must place the cell, never SeqPlay (row {row})"
+            );
+        }
+
+        let snare_row = 13usize;
+        let cell = layout.seq_backbone_grid_cell(beat4, snare_row);
+        assert_eq!(
+            layout.hit(
+                UiMode::SeqGrid,
+                cell.x + cell.w / 2,
+                cell.y + cell.h / 2
+            ),
+            Hit::SeqBackboneGrid {
+                step: beat4,
+                model: snare_row
+            },
+            "snare @ beat 4 on SeqGrid toggles the cell"
+        );
+
+        // SEQ PLAY center is not the SeqGrid transport button.
+        assert_ne!(
+            layout.hit(UiMode::SeqGrid, play.x + play.w / 2, play.y + play.h / 2),
+            Hit::SeqPlay,
+            "SEQ page PLAY rect must not start/stop from SeqGrid"
+        );
+    }
+
+    #[test]
+    fn seq_backbone_grid_cell_centers_map_to_step_row() {
+        let layout = Layout::new();
+        let kick_row = 4usize;
+        for row in 0..crate::seq::BACKBONE_GRID_MAX_ROWS {
+            for step in 0..crate::seq::BACKBONE_GRID_STEPS {
+                let cell = layout.seq_backbone_grid_cell(step, row);
+                let cx = cell.x + cell.w / 2;
+                let cy = cell.y + cell.h / 2;
+                assert_eq!(
+                    layout.seq_backbone_grid_step_row_at(cx, cy),
+                    Some((step, row)),
+                    "cell center ({cx},{cy}) row {row} step {step}"
+                );
+                assert_eq!(
+                    layout.hit(UiMode::SeqGrid, cx, cy),
+                    Hit::SeqBackboneGrid { step, model: row }
+                );
+            }
+        }
+        let beat4 = 12usize;
+        let cell = layout.seq_backbone_grid_cell(beat4, kick_row);
+        let grid = layout.seq_backbone_grid();
+        assert_eq!(
+            layout.seq_backbone_grid_step_row_at(grid.x + 2, cell.y + cell.h / 2),
+            None,
+            "row labels must not steal grid toggles"
+        );
+        let right_px = grid.x + grid.w - 1;
+        assert_eq!(
+            layout.seq_backbone_grid_step_row_at(right_px, cell.y + cell.h / 2),
+            Some((crate::seq::BACKBONE_GRID_STEPS - 1, kick_row)),
+            "right grid margin must hit last step"
         );
     }
 }

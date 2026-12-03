@@ -135,6 +135,8 @@ Channels are **0–15** (MIDI channels 1–16). Example forces everything to cha
 ```bash
 # After scp'ing this repo's deploy/ folder, or cloning:
 sudo bash deploy/setup-pi.sh
+# Pi 4 + HiFiBerry: setup-pi enables the HAT on aarch64; reboot once after.
+# Manual / repair: sudo bash deploy/enable-hifiberry.sh && sudo reboot
 ```
 
 ### From the PC (daily)
@@ -146,35 +148,41 @@ python deploy_master.py          # deploy master
 python deploy/deploy-branch.py   # deploy the current checkout
 ```
 
-These overlay the repo, install committed `dist/armv7` engines, and restart
-`jambox-engine` + `pidi-native`. Rebuild bins first with
-`.\deploy\build-pi-bins.ps1` when crates changed.
+These overlay the repo, install committed engines (default **`dist/aarch64`**),
+and restart `jambox-engine` + `pidi-native`. Rebuild bins first with
+`.\deploy\build-pi-bins.ps1` when crates changed. See
+[docs/AARCH64.md](docs/AARCH64.md). Pass `--arch armv7` only for a legacy
+32-bit Pi.
 
-Cross-compile is preferred for Pi 2. **SET→UPDATE** installs committed
-`dist/armv7/{midi-engine,jambox-engine,pidi-native}` onto `bin/`. A green
+Cross-compile defaults to **aarch64** (Pi 4B). **SET→UPDATE** installs the
+stage dir matching the device (`dist/aarch64` or legacy `dist/armv7`). A green
 push to `master` that touches crates runs
 [`.github/workflows/build-pi-bins.yml`](.github/workflows/build-pi-bins.yml),
-which rebuilds those ELFs and commits them back so cloud-agent merges are
-OTA-ready. Manual rebuild is still useful for LAN SSH deploys:
+which rebuilds `dist/aarch64` and commits it back so cloud-agent merges are
+OTA-ready. Manual rebuild:
 
 ```bash
-./deploy/build-pi-bins.sh          # stages dist/armv7/{midi-engine,jambox-engine,pidi-native}
-git add dist/armv7 && git commit   # optional when CI commit-back will run
+./deploy/build-pi-bins.sh                 # aarch64 (default)
+ARCHES=armv7 ./deploy/build-pi-bins.sh    # legacy Pi 2
+git add dist/aarch64 && git commit        # optional when CI commit-back will run
 ```
 
-SSH deploy still works the same way. Easiest linker path is often Debian/WSL
-`gcc-arm-linux-gnueabihf` (the script installs it when sudo is available) or
-[cross](https://github.com/cross-rs/cross) — see [`.cargo/config.toml.example`](.cargo/config.toml.example).
+SSH deploy still works the same way. Easiest linker path is Debian/WSL
+`gcc-aarch64-linux-gnu` (the script installs it when sudo is available) or
+[cross](https://github.com/cross-rs/cross) — see
+[`.cargo/config.toml.example`](.cargo/config.toml.example).
 
 ```bash
-# Bash (Git Bash / WSL / Linux) — also stages dist/armv7 when TARGET is armv7
-TARGET=armv7-unknown-linux-gnueabihf ./deploy/deploy.sh pi@<pi-ip>
+# Bash (Git Bash / WSL / Linux)
+TARGET=aarch64-unknown-linux-gnu ./deploy/deploy.sh pi@<pi-ip>
+TARGET=armv7-unknown-linux-gnueabihf PI_DIST_ARCH=armv7 ./deploy/deploy.sh pi@<pi-ip>
 
 # Or scp already-committed engines (no cargo):
 USE_STAGED=1 WITH_JAMBOX=1 ./deploy/deploy.sh pi@<pi-ip>
 
 # PowerShell
-.\deploy\deploy.ps1 -PiHost pi@<pi-ip> -Target armv7-unknown-linux-gnueabihf
+.\deploy\deploy.ps1 -PiHost pi@<pi-ip> -Target aarch64-unknown-linux-gnu
+.\deploy\deploy.ps1 -PiHost pi@<pi-ip> -Target armv7-unknown-linux-gnueabihf -Arch armv7
 ```
 
 If you cannot cross-compile yet, build **on the Pi** (slow) or copy a host-built binary only for same-arch testing.
@@ -192,7 +200,7 @@ Edit `presets/active.json` on the device for the live map (port name changes nee
 - [x] Linux `SCHED_FIFO` + `mlockall` hints (`--rt`)
 - [x] systemd + setup/deploy scripts
 - [ ] Real hardware smoke (MPK → Pi → DIN synth) — needs your devices
-- [ ] Working armv7 cross linker on the dev machine
+- [ ] Working aarch64 cross linker on the dev machine
 
 ## Roadmap
 
