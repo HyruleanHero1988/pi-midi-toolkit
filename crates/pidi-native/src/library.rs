@@ -79,17 +79,16 @@ impl LibraryState {
                 self.rescan();
             }
         }
-        if let UsbVolumeState::Present { mount, label, .. } = &self.usb {
+        if let UsbVolumeState::Present { mount, .. } = self.usb.clone() {
             self.last_mount = Some(mount.clone());
             if self.source == LibrarySource::Usb
-                && !pidi_tracks::volume_still_mounted(mount)
+                && !pidi_tracks::volume_still_mounted(&mount)
             {
                 self.handle_unplug();
             } else if self.source == LibrarySource::Usb {
-                self.browse_dir = mount.clone();
+                self.browse_dir = mount;
                 self.rescan();
             }
-            let _ = label;
         }
     }
 
