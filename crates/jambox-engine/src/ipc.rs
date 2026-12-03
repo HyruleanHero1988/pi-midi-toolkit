@@ -106,6 +106,7 @@ pub struct StatusCache {
     last: Option<crate::bus::StatusPacket>,
     dropped_commands: u64,
     emergency_releases: u64,
+    pub dj: crate::dj_loader::DjState,
 }
 
 impl StatusCache {
@@ -135,7 +136,36 @@ impl StatusCache {
             arp_steps: s.arp_steps,
             br_pre_limit_peak: s.br_pre_limit_peak,
             br_out_peak: s.br_out_peak,
+            dj: dj_status_reply(&s.dj, self.dj.gen()),
         }
+    }
+}
+
+fn dj_status_reply(s: &jambox_core::DjStatus, info_gen: u32) -> jambox_protocol::DjStatusReply {
+    let deck = |d: &jambox_core::DjDeckStatus| jambox_protocol::DjDeckStatusReply {
+        loaded: d.loaded,
+        playing: d.playing,
+        position_sec: d.position_sec,
+        duration_sec: d.duration_sec,
+        cue_sec: d.cue_sec,
+        bpm: if d.has_grid { d.effective_bpm } else { 0.0 },
+        beat: d.beat,
+        tempo_pct: d.tempo_pct,
+        level: d.level,
+        filter: d.filter,
+        tempo: d.tempo,
+        synced: d.synced,
+        loop_active: d.loop_active,
+        loop_rolling: d.loop_rolling,
+        loop_exp: d.loop_exp,
+        loop_start_sec: d.loop_start_sec,
+        loop_end_sec: d.loop_end_sec,
+    };
+    jambox_protocol::DjStatusReply {
+        info_gen,
+        crossfader: s.crossfader,
+        master: s.master,
+        decks: [deck(&s.decks[0]), deck(&s.decks[1])],
     }
 }
 
@@ -448,6 +478,13 @@ pub fn handle_line(
                 Err(message) => Response::Error { message },
             }
         }
+        Ok(Decoded::DjLoad { deck, path, title }) => {
+            match cache.dj.request(control, deck as usize, path, title) {
+                Ok(()) => Response::Ok,
+                Err(message) => Response::Error { message },
+            }
+        }
+        Ok(Decoded::DjInfo) => Response::DjInfo(cache.dj.info()),
         Ok(Decoded::TrackPreviewStop) => {
             let _ = control.send_preview(crate::bus::PreviewUpdate::Stop);
             Response::Ok
@@ -667,6 +704,7 @@ pub fn serve(
     running: Arc<AtomicBool>,
 ) {
     let shared: Shared = Arc::new(Mutex::new((control, StatusCache::default())));
+    crate::dj_loader::spawn(Arc::clone(&shared), |cache| &mut cache.dj, Arc::clone(&health));
     info!(endpoint = %endpoint.describe(), "control: listening");
 
     match endpoint {

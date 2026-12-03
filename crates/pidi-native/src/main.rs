@@ -202,6 +202,9 @@ fn main() {
         }
         model.note_engine_link(client.connected, &mut client.outbox);
         model.status = client.last_status;
+        if let Some(info) = client.last_dj_info.take() {
+            model.dj.set_info(info);
+        }
         copy_scope(&client.last_scope.min, &mut model.scope_min);
         copy_scope(&client.last_scope.max, &mut model.scope_max);
         copy_wave(&client.last_scope.left, &mut model.wave_left);

@@ -20,6 +20,8 @@ mod br_audit;
 mod space;
 mod clip;
 mod command;
+mod dj;
+mod dj_analysis;
 mod drums;
 mod engine;
 mod fm;
@@ -75,6 +77,13 @@ pub use punch::{
     punch_svf_lowpass_sample, PUNCH_LPF, PUNCH_PAD_COUNT, PUNCH_PAD_NOTES, PUNCH_RPT, PUNCH_SEND,
     PUNCH_SLICE, PUNCH_TAPE,
 };
+pub use dj::{
+    crossfader_gains, dj_grid_cell, dj_pad_for_note, loop_beats, loop_label, master_gain,
+    tempo_ratio, DjButton, DjCommand, DjDeckStatus, DjFilter, DjMixer, DjParam, DjStatus, DjTrack,
+    DJ_DECKS, DJ_DEFAULT_LEVEL, DJ_DEFAULT_MASTER, DJ_KNOB_PARAMS, DJ_LOOP_EXP_DEFAULT,
+    DJ_LOOP_EXP_MAX, DJ_LOOP_EXP_MIN, DJ_ROLL_HOLD_SEC, DJ_TEMPO_RANGE,
+};
+pub use dj_analysis::{detect_beat_grid, overview, BeatGrid, DJ_BPM_MAX, DJ_BPM_MIN, DJ_OVERVIEW_BINS};
 pub use drums::{
     drum_model_for_note, live_tone, preview_drum, DrumKit, DrumMacros, DrumModel, DRUM_MODEL_COUNT,
     DRUM_PREVIEW_SAMPLES, DRUM_PREVIEW_SEC, DRUM_PREVIEW_SR,

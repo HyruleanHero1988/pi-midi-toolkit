@@ -531,6 +531,7 @@ pub struct NativeModel {
     /// Frames of on-screen button highlight after MPK/touch press.
     pub library_btn_flash: [u8; 8],
     pub library: crate::library::LibraryState,
+    pub dj: crate::dj::DjUi,
     pub song_playing: bool,
     pub song_loop: bool,
     pub song_viz_open: bool,
@@ -999,6 +1000,7 @@ impl NativeModel {
             library_knob_unit: 0.5,
             library_btn_flash: [0; 8],
             library: crate::library::LibraryState::new(crate::paths::track_library_dir()),
+            dj: crate::dj::DjUi::default(),
             song_playing: false,
             song_loop: false,
             song_viz_open: false,
@@ -1344,6 +1346,8 @@ impl NativeModel {
             outbox.knob_map("drums");
         } else if self.mode == UiMode::Fx {
             outbox.knob_map("punch");
+        } else if self.mode == UiMode::Dj {
+            outbox.knob_map("dj");
         } else {
             outbox.knob_map("keys");
         }
@@ -1424,6 +1428,10 @@ impl NativeModel {
             }
             self.status_line = self.library.status_line.clone();
         }
+        if mode == UiMode::Dj {
+            self.dj.close_picker();
+            self.status_line = "DJ: LOAD a track on each deck".into();
+        }
         if mode == UiMode::Presets {
             let dir = presets::presets_dir_from_env();
             self.preset_occupied = presets::list_occupied(&dir);
@@ -1458,6 +1466,7 @@ impl NativeModel {
                 | UiMode::Arp
                 | UiMode::Songs
                 | UiMode::Library
+                | UiMode::Dj
                 | UiMode::Presets
                 | UiMode::Fx
                 | UiMode::Effects
@@ -2517,6 +2526,7 @@ impl NativeModel {
             "arp" => UiMode::Arp,
             "sng" | "songs" => UiMode::Songs,
             "lib" | "library" => UiMode::Library,
+            "dj" => UiMode::Dj,
             "pre" | "presets" => UiMode::Presets,
             "fx" => UiMode::Fx,
             "efx" | "effects" => UiMode::Effects,
@@ -2659,6 +2669,9 @@ impl NativeModel {
             self.tick_kaoss_full_exit();
         }
         self.tick_song_playhead(dt);
+        if self.mode == UiMode::Dj {
+            self.dj.tick(&self.status.dj, outbox);
+        }
         if self.mode == UiMode::Library {
             for line in self.library.tick_usb() {
                 self.push_log(line);
@@ -4088,6 +4101,79 @@ impl NativeModel {
         self.mark_dirty();
     }
 
+    /// DJ page: the engine already routed pads/knobs to the decks. Flash the
+    /// mirrored grid cell and keep every pad-channel note and knob away from
+    /// the other UI handlers (kit focus, phrase pads, synth sliders).
+    fn apply_dj_midi(&mut self, notice: &MidiNotice) -> bool {
+        if self.mode != UiMode::Dj {
+            return false;
+        }
+        let kind = notice.kind.to_ascii_lowercase();
+        let profile = self.profile_for_notice(notice);
+        let pad_channel = midi_core::is_wire_pad_channel(notice.channel);
+        if kind.contains("note") {
+            if !pad_channel {
+                return false;
+            }
+            let on = (kind == "note_on" || kind == "noteon") && notice.velocity.unwrap_or(0) > 0;
+            if on {
+                if let Some(index) = notice.note.and_then(|n| profile.punch_index_for_pad(n)) {
+                    self.dj.flash_pad(index);
+                    self.mark_dirty();
+                }
+            }
+            return true;
+        }
+        if kind.contains("pressure") {
+            return pad_channel;
+        }
+        if kind == "control_change" || kind == "cc" {
+            return profile.knobs_on_channel(notice.channel)
+                && notice
+                    .control
+                    .and_then(|cc| profile.knob_index(cc))
+                    .is_some();
+        }
+        false
+    }
+
+    fn open_dj_picker(&mut self, deck: u8) {
+        self.library.rescan();
+        self.dj.open_picker(deck);
+        self.status_line = if self.library.entries.is_empty() {
+            format!("no tracks in {}", self.library.browse_dir.display())
+        } else {
+            format!(
+                "load deck {}: {} tracks",
+                crate::dj::deck_letter(deck as usize),
+                self.library.entries.len()
+            )
+        };
+        self.mark_dirty();
+    }
+
+    fn load_dj_picker_row(&mut self, row: usize, outbox: &mut Outbox) {
+        let Some(deck) = self.dj.picker else {
+            return;
+        };
+        let index = self.dj.picker_scroll + row;
+        let Some(entry) = self.library.entries.get(index) else {
+            return;
+        };
+        let title = self.library.row_label(index);
+        outbox.dj_load(deck, &entry.path, &title);
+        self.status_line = format!("deck {} ← {}", crate::dj::deck_letter(deck as usize), title);
+        self.dj.close_picker();
+        self.mark_dirty();
+    }
+
+    fn apply_dj_slider(&mut self, index: usize, px: i32, outbox: &mut Outbox) {
+        let track = self.layout.dj_slider(index);
+        let t = (px - track.x) as f32 / track.w.max(1) as f32;
+        self.dj.set_slider(index, t.clamp(0.0, 1.0), outbox);
+        self.mark_dirty();
+    }
+
     pub fn fire_library_button(&mut self, index: usize, outbox: &mut Outbox) {
         if index < self.library_btn_flash.len() {
             self.library_btn_flash[index] = 14;
@@ -4103,6 +4189,9 @@ impl NativeModel {
         if self.profile_for_notice(notice).is_transport_note(note)
             && (kind.contains("note") || kind.contains("pressure"))
         {
+            return;
+        }
+        if self.apply_dj_midi(notice) {
             return;
         }
         let vel = self.maybe_full_vel(notice.channel, notice.velocity.unwrap_or(0) as u8);
@@ -4763,6 +4852,8 @@ impl NativeModel {
             }
         } else if self.mode == UiMode::Songs && self.song_viz_open {
             Layout::hit_song_viz(px, py)
+        } else if self.mode == UiMode::Dj && self.dj.picker.is_some() {
+            self.layout.hit_dj_picker(px, py)
         } else if self.mode == UiMode::Library
             && self.layout.library_list_rect().contains(px, py)
         {
@@ -6092,6 +6183,81 @@ impl NativeModel {
                 self.tap_ui(slot, id, gesture, px, py);
                 self.fire_library_button(index, outbox);
             }
+            Hit::DjPad(index) => {
+                self.fingers[slot] = Finger {
+                    active: true,
+                    id,
+                    gesture,
+                    x: 0.0,
+                    y: 0.0,
+                    px,
+                    py,
+                    surface: Surface::DjPad { index },
+                    gate_on: false,
+                };
+                self.dj.pad(index, true, outbox);
+                self.mark_dirty();
+            }
+            Hit::DjSlider(index) => {
+                let now = Instant::now();
+                let double = matches!(
+                    self.dj.slider_tap,
+                    Some((prev, at)) if prev == index && now.duration_since(at) <= Self::SLIDER_DOUBLE_TAP
+                );
+                if double {
+                    self.dj.slider_tap = None;
+                    self.tap_ui(slot, id, gesture, px, py);
+                    self.dj.reset_slider(index, outbox);
+                    self.mark_dirty();
+                } else {
+                    self.dj.slider_tap = Some((index, now));
+                    self.fingers[slot] = Finger {
+                        active: true,
+                        id,
+                        gesture,
+                        x: 0.0,
+                        y: 0.0,
+                        px,
+                        py,
+                        surface: Surface::DjSlider { index },
+                        gate_on: false,
+                    };
+                    self.apply_dj_slider(index, px, outbox);
+                }
+            }
+            Hit::DjLoad(deck) => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.open_dj_picker(deck);
+            }
+            Hit::DjLoopChip(deck) => {
+                self.tap_ui(slot, id, gesture, px, py);
+                let status = self.status.dj;
+                let exp = self.dj.cycle_loop_base(&status, deck as usize, outbox);
+                self.status_line = format!(
+                    "deck {} loop {} beats",
+                    crate::dj::deck_letter(deck as usize),
+                    jambox_core::loop_label(exp)
+                );
+                self.mark_dirty();
+            }
+            Hit::DjPickerRow(row) => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.load_dj_picker_row(row, outbox);
+            }
+            Hit::DjPickerUp | Hit::DjPickerDown => {
+                self.tap_ui(slot, id, gesture, px, py);
+                let visible = self.layout.dj_picker_visible_rows();
+                let step = visible as isize;
+                let delta = if hit == Hit::DjPickerUp { -step } else { step };
+                self.dj
+                    .scroll_picker(delta, visible, self.library.entries.len());
+                self.mark_dirty();
+            }
+            Hit::DjPickerCancel => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.dj.close_picker();
+                self.mark_dirty();
+            }
             Hit::SongRow(row) => {
                 self.fingers[slot] = Finger {
                     active: true,
@@ -6991,6 +7157,10 @@ impl NativeModel {
                 self.apply_space_pad(px, py, outbox);
             }
             Surface::FmGraph { .. } => {}
+            Surface::DjSlider { index } => {
+                self.apply_dj_slider(index, px, outbox);
+            }
+            Surface::DjPad { .. } => {}
             Surface::KitSlider { index, drum } => {
                 self.apply_kit_slider(index, py, true, drum, outbox);
             }
@@ -7153,6 +7323,10 @@ impl NativeModel {
             Surface::FmGraph { from } => {
                 self.finish_fm_draw(from, finger.px, finger.py, outbox);
             }
+            Surface::DjPad { index } => {
+                self.dj.pad(index, false, outbox);
+                self.mark_dirty();
+            }
             Surface::ChordsButton { col, row } => {
                 if let Some(qrow) = QualityRow::from_index(row) {
                     self.chords_release_button(finger.gesture, col, qrow, outbox);
@@ -7219,6 +7393,7 @@ impl NativeModel {
             | Surface::HomeTileDrag { .. }
             | Surface::MixPad { .. }
             | Surface::WaveSlider { .. }
+            | Surface::DjSlider { .. }
             | Surface::UiTap => {}
         }
     }
@@ -17512,6 +17687,131 @@ mod tests {
             value,
             controller: None,
         }
+    }
+
+    #[test]
+    fn entering_dj_sends_dj_knob_map() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        model.switch_mode(UiMode::Dj, &mut out);
+        let batch = out.take();
+        assert!(
+            batch
+                .iter()
+                .any(|r| matches!(r, Request::KnobMap { mode, .. } if mode == "dj")),
+            "DJ page hands MPK pads/knobs to the engine's DJ map, got {batch:?}"
+        );
+    }
+
+    #[test]
+    fn dj_hardware_pads_flash_the_grid_and_reach_no_other_handler() {
+        let mut model = NativeModel::new();
+        model.set_mode(UiMode::Dj);
+        let mut out = Outbox::new();
+        let pad = |note: u8, kind: &str| MidiNotice {
+            kind: kind.into(),
+            channel: DRUM_CHANNEL,
+            note: Some(note),
+            velocity: Some(100),
+            control: None,
+            value: None,
+            controller: None,
+        };
+        model.on_midi_notice(&pad(36, "note_on"), &mut out);
+        assert!(model.dj.pad_flash[4] > 0, "pad 1 (note 36) is the bottom-left cell");
+        model.on_midi_notice(&pad(43, "note_on"), &mut out);
+        assert!(model.dj.pad_flash[3] > 0, "pad 8 (note 43) is the top-right cell");
+        model.on_midi_notice(&pad(36, "note_off"), &mut out);
+        model.on_midi_notice(
+            &MidiNotice {
+                kind: "control_change".into(),
+                channel: 0,
+                note: None,
+                velocity: None,
+                control: Some(70),
+                value: Some(127),
+                controller: None,
+            },
+            &mut out,
+        );
+        let batch = out.take();
+        assert!(
+            batch.is_empty(),
+            "the engine already applied DJ pads/knobs; the UI must not echo, got {batch:?}"
+        );
+    }
+
+    #[test]
+    fn dj_touch_pads_send_press_and_release() {
+        let mut model = NativeModel::new();
+        model.set_mode(UiMode::Dj);
+        let mut out = Outbox::new();
+        let cell = model.layout.dj_pad_cell(6);
+        model.finger_down(1, cell.x + 10, cell.y + 10, &mut out);
+        model.finger_up(1, &mut out);
+        let pads: Vec<_> = out
+            .take()
+            .into_iter()
+            .filter_map(|r| match r {
+                Request::DjPad { deck, button, down } => Some((deck, button, down)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            pads,
+            vec![(0, "sync".to_string(), true), (0, "sync".to_string(), false)]
+        );
+    }
+
+    #[test]
+    fn dj_picker_loads_the_tapped_library_track() {
+        let mut model = NativeModel::new();
+        model.set_mode(UiMode::Dj);
+        let mut out = Outbox::new();
+        model.dj.open_picker(1);
+        model.library.entries = (0..3)
+            .map(|i| pidi_tracks::BrowseEntry {
+                kind: pidi_tracks::BrowseKind::Track,
+                path: PathBuf::from(format!("/music/t{i}.mp3")),
+                name: format!("t{i}.mp3"),
+                meta: None,
+            })
+            .collect();
+        let row = model.layout.dj_picker_row(2);
+        model.finger_down(1, row.x + 10, row.y + 10, &mut out);
+        model.finger_up(1, &mut out);
+        assert!(model.dj.picker.is_none(), "picker closes after a pick");
+        assert!(out.take().iter().any(|r| matches!(
+            r,
+            Request::DjLoad { deck: 1, path, title } if path == "/music/t2.mp3" && title == "t2.mp3"
+        )));
+    }
+
+    #[test]
+    fn dj_slider_drag_follows_the_finger_and_double_tap_resets() {
+        let mut model = NativeModel::new();
+        model.set_mode(UiMode::Dj);
+        let mut out = Outbox::new();
+        let track = model.layout.dj_slider(5);
+        model.finger_down(1, track.x + track.w / 4, track.y + 10, &mut out);
+        // Leaving the row vertically keeps the drag.
+        model.finger_move(1, track.x + track.w, track.y - 40, &mut out);
+        model.finger_up(1, &mut out);
+        let values: Vec<f32> = out
+            .take()
+            .into_iter()
+            .filter_map(|r| match r {
+                Request::DjParam { param, deck: 0, value } if param == "tempo" => Some(value),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(values.len(), 2);
+        assert!((values[0] - 0.25).abs() < 0.02 && values[1] > 0.99);
+        model.finger_down(2, track.x + 4, track.y + 10, &mut out);
+        model.finger_up(2, &mut out);
+        assert!(out.take().iter().any(
+            |r| matches!(r, Request::DjParam { param, value, .. } if param == "tempo" && *value == 0.5)
+        ));
     }
 
     #[test]

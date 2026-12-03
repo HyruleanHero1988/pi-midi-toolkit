@@ -26,7 +26,7 @@ pub const JAM_MODES: [UiMode; 6] = [
 
 /// Home grid entries (5-col). LOG / PORTS live under Settings.
 /// Shipping order is the default; users can reorder via Home EDIT.
-pub const HOME_TILES: [(UiMode, &'static str, u32); 20] = [
+pub const HOME_TILES: [(UiMode, &'static str, u32); 21] = [
     (UiMode::Synth, "SYNTH", 0x458588),
     (UiMode::Fm, "FM", 0x8ec07c),
     (UiMode::Br, "BR", 0x7c6f64),
@@ -46,6 +46,7 @@ pub const HOME_TILES: [(UiMode, &'static str, u32); 20] = [
     (UiMode::Env, "ENV", 0xd3869b),
     (UiMode::Map, "MAP", 0x458588),
     (UiMode::Wave, "WAVE", 0x5c6a5e),
+    (UiMode::Dj, "DJ", 0xaf3a03),
     (UiMode::Settings, "SETTINGS", 0x665c54),
 ];
 
@@ -318,6 +319,17 @@ pub enum Hit {
     LibraryPagePrev,
     /// LIBRARY page strip under the list (`[>]`).
     LibraryPageNext,
+    /// DJ: open the track picker for deck 0 (A) / 1 (B).
+    DjLoad(u8),
+    /// DJ: cycle the next loop's length.
+    DjLoopChip(u8),
+    DjSlider(usize),
+    /// DJ 2×4 grid, same cell order as the MPK Bank A pads.
+    DjPad(usize),
+    DjPickerRow(usize),
+    DjPickerUp,
+    DjPickerDown,
+    DjPickerCancel,
     SettingsPanic,
     SettingsAllOff,
     SettingsAudio,
@@ -3428,6 +3440,7 @@ impl Layout {
             UiMode::Presets => self.hit_presets(px, py),
             UiMode::Songs => self.hit_songs(px, py),
             UiMode::Library => self.hit_library(px, py),
+            UiMode::Dj => self.hit_dj(px, py),
             UiMode::Settings => self.hit_settings(px, py),
             UiMode::Fx => self.hit_fx(px, py),
             UiMode::Effects => self.hit_effects(px, py),
@@ -4460,6 +4473,272 @@ impl Layout {
         Hit::None
     }
 
+    pub const DJ_SLIDER_COUNT: usize = 8;
+    pub const DJ_GRID_H: i32 = 112;
+    const DJ_TOP: i32 = HUD_H + 4;
+    const DJ_DECK_H: i32 = 84;
+    const DJ_LOAD_W: i32 = 84;
+    const DJ_SLIDER_H: i32 = 44;
+
+    fn dj_grid_top() -> i32 {
+        SCREEN_H - 8 - Self::DJ_GRID_H
+    }
+
+    fn dj_slider_top() -> i32 {
+        Self::dj_grid_top() - 8 - 2 * Self::DJ_SLIDER_H - 4
+    }
+
+    /// Deck strip: 0 = A on top, 1 = B below it.
+    pub fn dj_deck_strip(&self, deck: usize) -> Rect {
+        Rect {
+            x: 16,
+            y: Self::DJ_TOP + deck.min(1) as i32 * (Self::DJ_DECK_H + 4),
+            w: SCREEN_W - 32,
+            h: Self::DJ_DECK_H,
+        }
+    }
+
+    pub fn dj_load_btn(&self, deck: usize) -> Rect {
+        let strip = self.dj_deck_strip(deck);
+        Rect {
+            w: Self::DJ_LOAD_W,
+            ..strip
+        }
+    }
+
+    fn dj_info_area(&self, deck: usize) -> Rect {
+        let strip = self.dj_deck_strip(deck);
+        let x = strip.x + Self::DJ_LOAD_W + 8;
+        Rect {
+            x,
+            y: strip.y,
+            w: strip.x + strip.w - x,
+            h: strip.h,
+        }
+    }
+
+    pub fn dj_title_rect(&self, deck: usize) -> Rect {
+        let area = self.dj_info_area(deck);
+        Rect {
+            x: area.x,
+            y: area.y + 2,
+            w: area.w - Self::dj_bpm_w() - 8,
+            h: 20,
+        }
+    }
+
+    const fn dj_bpm_w() -> i32 {
+        176
+    }
+
+    pub fn dj_bpm_rect(&self, deck: usize) -> Rect {
+        let area = self.dj_info_area(deck);
+        Rect {
+            x: area.x + area.w - Self::dj_bpm_w(),
+            y: area.y + 2,
+            w: Self::dj_bpm_w(),
+            h: 20,
+        }
+    }
+
+    pub fn dj_overview_rect(&self, deck: usize) -> Rect {
+        let area = self.dj_info_area(deck);
+        Rect {
+            x: area.x,
+            y: area.y + 26,
+            w: area.w,
+            h: 30,
+        }
+    }
+
+    fn dj_bottom_line(&self, deck: usize) -> Rect {
+        let area = self.dj_info_area(deck);
+        Rect {
+            x: area.x,
+            y: area.y + 60,
+            w: area.w,
+            h: 22,
+        }
+    }
+
+    /// Phase display: one box per beat of the bar.
+    pub fn dj_beat_cell(&self, deck: usize, beat: usize) -> Rect {
+        let line = self.dj_bottom_line(deck);
+        Rect {
+            x: line.x + beat as i32 * 26,
+            y: line.y + 2,
+            w: 22,
+            h: line.h - 4,
+        }
+    }
+
+    pub fn dj_time_rect(&self, deck: usize) -> Rect {
+        let line = self.dj_bottom_line(deck);
+        let x = self.dj_beat_cell(deck, 3).x + 22 + 12;
+        Rect {
+            x,
+            y: line.y,
+            w: self.dj_loop_chip(deck).x - 8 - x,
+            h: line.h,
+        }
+    }
+
+    pub fn dj_loop_chip(&self, deck: usize) -> Rect {
+        let line = self.dj_bottom_line(deck);
+        Rect {
+            x: line.x + line.w - 128,
+            y: line.y,
+            w: 128,
+            h: line.h,
+        }
+    }
+
+    /// 2 rows × 4, in MPK knob order (K1–K4 top, K5–K8 bottom).
+    pub fn dj_slider(&self, index: usize) -> Rect {
+        let col = (index % 4) as i32;
+        let row = (index / 4).min(1) as i32;
+        let cw = (SCREEN_W - 32) / 4;
+        Rect {
+            x: 16 + col * cw + 2,
+            y: Self::dj_slider_top() + row * (Self::DJ_SLIDER_H + 4),
+            w: cw - 4,
+            h: Self::DJ_SLIDER_H,
+        }
+    }
+
+    /// Same geometry and order as [`Self::library_btn_cell`]: 0–3 top row
+    /// (pads 5–8, deck B), 4–7 bottom row (pads 1–4, deck A).
+    pub fn dj_pad_cell(&self, index: usize) -> Rect {
+        let col = (index % 4) as i32;
+        let row = (index / 4).min(1) as i32;
+        let cw = (SCREEN_W - 32) / 4;
+        let rh = Self::DJ_GRID_H / 2;
+        Rect {
+            x: 16 + col * cw + 4,
+            y: Self::dj_grid_top() + row * rh + 4,
+            w: cw - 8,
+            h: rh - 8,
+        }
+    }
+
+    /// Track picker: covers both decks and the sliders; the pad grid stays live.
+    pub fn dj_picker_rect(&self) -> Rect {
+        let top = Self::DJ_TOP;
+        Rect {
+            x: 16,
+            y: top,
+            w: SCREEN_W - 32,
+            h: Self::dj_grid_top() - 4 - top,
+        }
+    }
+
+    pub fn dj_picker_title(&self) -> Rect {
+        let r = self.dj_picker_rect();
+        Rect {
+            x: r.x + 8,
+            y: r.y + 4,
+            w: self.dj_picker_cancel().x - 8 - (r.x + 8),
+            h: 32,
+        }
+    }
+
+    pub fn dj_picker_cancel(&self) -> Rect {
+        let r = self.dj_picker_rect();
+        Rect {
+            x: r.x + r.w - 4 - 132,
+            y: r.y + 4,
+            w: 132,
+            h: 32,
+        }
+    }
+
+    const DJ_PICKER_ROW_STEP: i32 = 46;
+    const DJ_PICKER_SIDE_W: i32 = 96;
+
+    fn dj_picker_list_top(&self) -> i32 {
+        self.dj_picker_rect().y + 40
+    }
+
+    pub fn dj_picker_visible_rows(&self) -> usize {
+        let r = self.dj_picker_rect();
+        let h = r.y + r.h - 4 - self.dj_picker_list_top();
+        (h / Self::DJ_PICKER_ROW_STEP).max(1) as usize
+    }
+
+    pub fn dj_picker_row(&self, row: usize) -> Rect {
+        let r = self.dj_picker_rect();
+        Rect {
+            x: r.x + 4,
+            y: self.dj_picker_list_top() + row as i32 * Self::DJ_PICKER_ROW_STEP,
+            w: r.w - 12 - Self::DJ_PICKER_SIDE_W,
+            h: Self::DJ_PICKER_ROW_STEP - 4,
+        }
+    }
+
+    fn dj_picker_side(&self, lower: bool) -> Rect {
+        let r = self.dj_picker_rect();
+        let top = self.dj_picker_list_top();
+        let h = (r.y + r.h - 4 - top - 4) / 2;
+        Rect {
+            x: r.x + r.w - 4 - Self::DJ_PICKER_SIDE_W,
+            y: top + if lower { h + 4 } else { 0 },
+            w: Self::DJ_PICKER_SIDE_W,
+            h,
+        }
+    }
+
+    pub fn dj_picker_up(&self) -> Rect {
+        self.dj_picker_side(false)
+    }
+
+    pub fn dj_picker_down(&self) -> Rect {
+        self.dj_picker_side(true)
+    }
+
+    pub fn hit_dj(&self, px: i32, py: i32) -> Hit {
+        for index in 0..8 {
+            if self.dj_pad_cell(index).contains(px, py) {
+                return Hit::DjPad(index);
+            }
+        }
+        for index in 0..Self::DJ_SLIDER_COUNT {
+            if self.dj_slider(index).contains(px, py) {
+                return Hit::DjSlider(index);
+            }
+        }
+        for deck in 0..2 {
+            if self.dj_load_btn(deck).contains(px, py) {
+                return Hit::DjLoad(deck as u8);
+            }
+            if self.dj_loop_chip(deck).contains(px, py) {
+                return Hit::DjLoopChip(deck as u8);
+            }
+        }
+        Hit::None
+    }
+
+    /// Hits while the picker is open: list controls, else the live pad grid.
+    pub fn hit_dj_picker(&self, px: i32, py: i32) -> Hit {
+        if self.dj_picker_cancel().contains(px, py) {
+            return Hit::DjPickerCancel;
+        }
+        if self.dj_picker_up().contains(px, py) {
+            return Hit::DjPickerUp;
+        }
+        if self.dj_picker_down().contains(px, py) {
+            return Hit::DjPickerDown;
+        }
+        for row in 0..self.dj_picker_visible_rows() {
+            if self.dj_picker_row(row).contains(px, py) {
+                return Hit::DjPickerRow(row);
+            }
+        }
+        if self.dj_picker_rect().contains(px, py) {
+            return Hit::None;
+        }
+        self.hit_dj(px, py)
+    }
+
     fn hit_presets(&self, px: i32, py: i32) -> Hit {
         if self.preset_save.contains(px, py) {
             return Hit::PresetSave;
@@ -5360,6 +5639,12 @@ pub enum Surface {
         dragging: bool,
     },
     UiTap,
+    DjPad {
+        index: usize,
+    },
+    DjSlider {
+        index: usize,
+    },
     WaveSlider {
         signal: usize,
         param: u8,
@@ -5429,6 +5714,112 @@ mod tests {
             r.x >= 0 && r.y >= 0 && bottom(r) <= SCREEN_H && r.x + r.w <= SCREEN_W,
             "{label} off-screen: {r:?}"
         );
+    }
+
+    fn dj_controls(layout: &Layout) -> Vec<(String, Rect)> {
+        let mut out = Vec::new();
+        for deck in 0..2 {
+            out.push((format!("load {deck}"), layout.dj_load_btn(deck)));
+            out.push((format!("title {deck}"), layout.dj_title_rect(deck)));
+            out.push((format!("bpm {deck}"), layout.dj_bpm_rect(deck)));
+            out.push((format!("overview {deck}"), layout.dj_overview_rect(deck)));
+            for beat in 0..4 {
+                out.push((format!("beat {deck}.{beat}"), layout.dj_beat_cell(deck, beat)));
+            }
+            out.push((format!("time {deck}"), layout.dj_time_rect(deck)));
+            out.push((format!("loop chip {deck}"), layout.dj_loop_chip(deck)));
+        }
+        for index in 0..Layout::DJ_SLIDER_COUNT {
+            out.push((format!("slider {index}"), layout.dj_slider(index)));
+        }
+        for index in 0..8 {
+            out.push((format!("pad {index}"), layout.dj_pad_cell(index)));
+        }
+        out
+    }
+
+    #[test]
+    fn dj_layout_fits_and_nothing_overlaps() {
+        let layout = Layout::new();
+        let controls = dj_controls(&layout);
+        for (label, rect) in &controls {
+            assert_on_screen(label, *rect);
+            assert!(rect.y >= HUD_H, "{label} under the top chrome: {rect:?}");
+            assert!(rect.w > 0 && rect.h > 0, "{label} is empty");
+        }
+        for (i, (a_label, a)) in controls.iter().enumerate() {
+            for (b_label, b) in &controls[i + 1..] {
+                assert!(!a.intersects(*b), "{a_label} {a:?} overlaps {b_label} {b:?}");
+            }
+        }
+        for deck in 0..2 {
+            let strip = layout.dj_deck_strip(deck);
+            assert!(strip.y + strip.h <= layout.dj_slider(0).y, "deck {deck} runs into sliders");
+        }
+        assert!(layout.dj_slider(7).y + layout.dj_slider(7).h <= layout.dj_pad_cell(0).y);
+        // Slider / pad geometry: knob order left-to-right, top row first.
+        assert!(layout.dj_slider(0).x < layout.dj_slider(3).x);
+        assert!(layout.dj_slider(0).y < layout.dj_slider(4).y);
+        assert!(layout.dj_slider(0).h >= 40, "thick sliders");
+    }
+
+    #[test]
+    fn dj_hits_map_one_to_one() {
+        let layout = Layout::new();
+        let centre = |r: Rect| (r.x + r.w / 2, r.y + r.h / 2);
+        for index in 0..8 {
+            let (x, y) = centre(layout.dj_pad_cell(index));
+            assert_eq!(layout.hit(UiMode::Dj, x, y), Hit::DjPad(index));
+            // The grid stays live under an open picker.
+            assert_eq!(layout.hit_dj_picker(x, y), Hit::DjPad(index));
+        }
+        for index in 0..Layout::DJ_SLIDER_COUNT {
+            let r = layout.dj_slider(index);
+            assert_eq!(layout.hit(UiMode::Dj, r.x + 2, r.y + 2), Hit::DjSlider(index));
+            assert_eq!(layout.hit(UiMode::Dj, r.x + r.w - 2, r.y + r.h - 2), Hit::DjSlider(index));
+        }
+        for deck in 0..2u8 {
+            let (x, y) = centre(layout.dj_load_btn(deck as usize));
+            assert_eq!(layout.hit(UiMode::Dj, x, y), Hit::DjLoad(deck));
+            let (x, y) = centre(layout.dj_loop_chip(deck as usize));
+            assert_eq!(layout.hit(UiMode::Dj, x, y), Hit::DjLoopChip(deck));
+        }
+    }
+
+    #[test]
+    fn dj_picker_fits_above_the_grid() {
+        let layout = Layout::new();
+        let picker = layout.dj_picker_rect();
+        assert_on_screen("picker", picker);
+        assert!(picker.y + picker.h <= layout.dj_pad_cell(0).y);
+        assert!(layout.dj_picker_visible_rows() >= 5);
+        let mut parts = vec![
+            ("title", layout.dj_picker_title()),
+            ("cancel", layout.dj_picker_cancel()),
+            ("up", layout.dj_picker_up()),
+            ("down", layout.dj_picker_down()),
+        ];
+        for row in 0..layout.dj_picker_visible_rows() {
+            parts.push(("row", layout.dj_picker_row(row)));
+        }
+        for (i, (a_label, a)) in parts.iter().enumerate() {
+            let inner = a.intersection(picker) == Some(*a);
+            assert!(inner, "{a_label} {a:?} outside picker {picker:?}");
+            for (b_label, b) in &parts[i + 1..] {
+                assert!(!a.intersects(*b), "{a_label} {a:?} overlaps {b_label} {b:?}");
+            }
+        }
+        let centre = |r: Rect| (r.x + r.w / 2, r.y + r.h / 2);
+        let (x, y) = centre(layout.dj_picker_row(2));
+        assert_eq!(layout.hit_dj_picker(x, y), Hit::DjPickerRow(2));
+        let (x, y) = centre(layout.dj_picker_cancel());
+        assert_eq!(layout.hit_dj_picker(x, y), Hit::DjPickerCancel);
+    }
+
+    #[test]
+    fn dj_home_tile_is_named_dj() {
+        assert_eq!(home_tile_meta(UiMode::Dj).map(|m| m.0), Some("DJ"));
+        assert_eq!(parse_home_tile("dj"), Some(UiMode::Dj));
     }
 
     #[test]
@@ -6320,6 +6711,8 @@ mod tests {
         assert_eq!(Layout::FM_SLIDER_COUNT, 6);
         assert_eq!(Layout::ENV_SLIDER_COUNT, 4);
         assert_eq!(Layout::BR_SLIDER_COUNT, 8);
+        assert_eq!(Layout::DJ_SLIDER_COUNT, 8);
+        assert!(Layout::DJ_SLIDER_COUNT <= 8);
         assert!(Layout::SYNTH_SLIDER_COUNT <= 8);
         assert!(Layout::FX_SLIDER_COUNT <= 8);
         assert!(Layout::FM_SLIDER_COUNT <= 8);

@@ -346,6 +346,8 @@ pub enum Command {
         velocity: u8,
         on: bool,
     },
+    /// DJ deck transport, loops, sync, and mixer controls.
+    Dj(crate::dj::DjCommand),
     /// Push raw MIDI bytes onto the engine USB/DIN out sink (no local voice).
     MidiEmit {
         status: u8,

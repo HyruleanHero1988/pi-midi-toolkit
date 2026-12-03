@@ -11,7 +11,7 @@
 
 use std::sync::Arc;
 
-use jambox_core::{Clip, Command, EngineStatus, LaunchMode};
+use jambox_core::{Clip, Command, DjTrack, EngineStatus, LaunchMode};
 use midi_core::MidiEvent;
 use rtrb::{Consumer, Producer, RingBuffer};
 
@@ -23,6 +23,8 @@ const COMMAND_CAPACITY: usize = 1024;
 const CLIP_CAPACITY: usize = 64;
 /// Library / deck PCM previews.
 const PREVIEW_CAPACITY: usize = 4;
+/// DJ deck swaps in flight, and replaced tracks coming back to be freed.
+const DJ_TRACK_CAPACITY: usize = 8;
 /// Status snapshots (the reader keeps the newest).
 const STATUS_CAPACITY: usize = 8;
 /// MIDI events waiting for the sender thread.
@@ -34,6 +36,14 @@ const MIDI_OUT_CAPACITY: usize = 1024;
 pub enum PreviewUpdate {
     Play(Arc<Vec<f32>>),
     Stop,
+}
+
+/// A decoded DJ track for one deck, or `None` to eject. Freed off the audio
+/// thread: the replaced track comes back through `dj_garbage`.
+pub struct DjTrackSwap {
+    pub deck: u8,
+    pub track: Option<Arc<DjTrack>>,
+    pub id: u32,
 }
 
 pub struct ClipUpdate {
@@ -62,8 +72,10 @@ pub struct ControlSide {
     pub commands: Producer<Command>,
     pub clips: Producer<ClipUpdate>,
     pub previews: Producer<PreviewUpdate>,
+    pub dj_tracks: Producer<DjTrackSwap>,
     pub status: Consumer<StatusPacket>,
     pub garbage: Consumer<Box<Clip>>,
+    pub dj_garbage: Consumer<Arc<DjTrack>>,
     pub latest: Arc<LatestMailbox>,
 }
 
@@ -81,6 +93,10 @@ impl ControlSide {
         self.previews.push(update).is_ok()
     }
 
+    pub fn send_dj_track(&mut self, swap: DjTrackSwap) -> bool {
+        self.dj_tracks.push(swap).is_ok()
+    }
+
     /// Newest status the audio thread published, if any.
     pub fn latest_status(&mut self) -> Option<StatusPacket> {
         let mut latest = None;
@@ -93,6 +109,7 @@ impl ControlSide {
     /// Drop clips the audio thread replaced. Frees happen here, not in audio.
     pub fn collect_garbage(&mut self) {
         while self.garbage.pop().is_ok() {}
+        while self.dj_garbage.pop().is_ok() {}
     }
 }
 
@@ -118,8 +135,10 @@ pub struct AudioSide {
     pub midi_commands: Consumer<Command>,
     pub clips: Consumer<ClipUpdate>,
     pub previews: Consumer<PreviewUpdate>,
+    pub dj_tracks: Consumer<DjTrackSwap>,
     pub status: Producer<StatusPacket>,
     pub garbage: Producer<Box<Clip>>,
+    pub dj_garbage: Producer<Arc<DjTrack>>,
     pub midi_out: Producer<MidiEvent>,
     pub latest: Arc<LatestMailbox>,
 }
@@ -130,6 +149,8 @@ pub fn channel() -> (ControlSide, MidiInSide, MidiOutSide, AudioSide) {
     let (midi_tx, midi_rx) = RingBuffer::<Command>::new(COMMAND_CAPACITY);
     let (clip_tx, clip_rx) = RingBuffer::<ClipUpdate>::new(CLIP_CAPACITY);
     let (preview_tx, preview_rx) = RingBuffer::<PreviewUpdate>::new(PREVIEW_CAPACITY);
+    let (dj_track_tx, dj_track_rx) = RingBuffer::<DjTrackSwap>::new(DJ_TRACK_CAPACITY);
+    let (dj_garbage_tx, dj_garbage_rx) = RingBuffer::<Arc<DjTrack>>::new(DJ_TRACK_CAPACITY);
     let (status_tx, status_rx) = RingBuffer::<StatusPacket>::new(STATUS_CAPACITY);
     let (garbage_tx, garbage_rx) = RingBuffer::<Box<Clip>>::new(CLIP_CAPACITY);
     let (midi_out_tx, midi_out_rx) = RingBuffer::<MidiEvent>::new(MIDI_OUT_CAPACITY);
@@ -140,8 +161,10 @@ pub fn channel() -> (ControlSide, MidiInSide, MidiOutSide, AudioSide) {
             commands: control_tx,
             clips: clip_tx,
             previews: preview_tx,
+            dj_tracks: dj_track_tx,
             status: status_rx,
             garbage: garbage_rx,
+            dj_garbage: dj_garbage_rx,
             latest: Arc::clone(&latest),
         },
         MidiInSide { commands: midi_tx },
@@ -153,8 +176,10 @@ pub fn channel() -> (ControlSide, MidiInSide, MidiOutSide, AudioSide) {
             midi_commands: midi_rx,
             clips: clip_rx,
             previews: preview_rx,
+            dj_tracks: dj_track_rx,
             status: status_tx,
             garbage: garbage_tx,
+            dj_garbage: dj_garbage_tx,
             midi_out: midi_out_tx,
             latest,
         },
@@ -222,6 +247,22 @@ mod tests {
         let update = audio.clips.pop().unwrap();
         audio.garbage.push(update.clip.unwrap()).unwrap();
         control.collect_garbage();
+    }
+
+    #[test]
+    fn replaced_dj_tracks_come_back_to_the_control_thread() {
+        let (mut control, _midi_in, _midi_out, mut audio) = channel();
+        let track = Arc::new(DjTrack::with_grid(vec![0.0; 64], 48_000, None));
+        assert!(control.send_dj_track(DjTrackSwap {
+            deck: 0,
+            track: Some(Arc::clone(&track)),
+            id: 1,
+        }));
+        let swap = audio.dj_tracks.pop().unwrap();
+        audio.dj_garbage.push(swap.track.unwrap()).unwrap();
+        assert_eq!(Arc::strong_count(&track), 2);
+        control.collect_garbage();
+        assert_eq!(Arc::strong_count(&track), 1);
     }
 
     #[test]
