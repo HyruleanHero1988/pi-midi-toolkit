@@ -69,13 +69,16 @@ $USERNAME    -    memlock    unlimited
 EOF
 
 echo "=== systemd units ==="
+DATA_ROOT="$HOME_DIR/.local/share/pidi"
 for unit in midi-engine jambox-engine pidi-native; do
   UNIT_SRC="$APP_DIR/deploy/${unit}.service"
   if [[ -f "$UNIT_SRC" ]]; then
     tmp="$(mktemp)"
     sed \
       -e "s|^User=pi$|User=$USERNAME|" \
+      -e "s|^Group=pi$|Group=$USERNAME|" \
       -e "s|/home/pi/pi-midi-toolkit|$APP_DIR|g" \
+      -e "s|/home/pi/.local/share/pidi|$DATA_ROOT|g" \
       "$UNIT_SRC" > "$tmp"
     cp "$tmp" "/etc/systemd/system/${unit}.service"
     rm -f "$tmp"

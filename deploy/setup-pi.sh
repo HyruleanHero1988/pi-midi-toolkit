@@ -70,14 +70,18 @@ $USER_NAME    -    memlock    unlimited
 EOF
 
 echo "==> systemd units (binaries come from deploy / dist/<arch>)"
+DATA_ROOT="$HOME_DIR/.local/share/pidi"
 for unit in midi-engine jambox-engine pidi-native; do
   UNIT_SRC="$SCRIPT_DIR/${unit}.service"
   if [[ -f "$UNIT_SRC" ]]; then
-    # Rewrite User=/home paths when the login user is not the stock "pi".
+    # Rewrite User/Group/home paths when the login user is not the stock "pi".
+    # Leaving Group=pi (no such group on ray images) crash-loops units with 216/GROUP.
     tmp="$(mktemp)"
     sed \
       -e "s|^User=pi$|User=$USER_NAME|" \
+      -e "s|^Group=pi$|Group=$USER_NAME|" \
       -e "s|/home/pi/pi-midi-toolkit|$APP_DIR|g" \
+      -e "s|/home/pi/.local/share/pidi|$DATA_ROOT|g" \
       "$UNIT_SRC" > "$tmp"
     sudo cp "$tmp" "/etc/systemd/system/${unit}.service"
     rm -f "$tmp"
