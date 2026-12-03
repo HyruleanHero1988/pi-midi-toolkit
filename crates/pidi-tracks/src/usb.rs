@@ -1,4 +1,7 @@
-//! Linux USB volume detection via Desktop **udisks** automount (`/media/$USER/…`).
+//! Linux USB volume detection via Desktop **udisks** automount.
+//!
+//! Raspberry Pi OS typically exposes sticks at `/media/<user>/<label>` or
+//! `/run/media/<user>/<label>` — not under `$HOME`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -21,7 +24,7 @@ pub struct UsbVolume {
     pub read_only: bool,
 }
 
-/// Poll once: first removable-looking mount under `/media/$USER/`, else absent.
+/// Poll once: first udisks-style mount under `/media/$USER/` or `/run/media/$USER/`.
 pub fn poll_usb_volumes() -> UsbVolumeState {
     if let Some(vol) = find_udisks_mount() {
         return UsbVolumeState::Present {
@@ -44,14 +47,35 @@ pub fn volume_still_mounted(mount: &Path) -> bool {
         || mount.exists()
 }
 
+/// Standard udisks automount parent directories for a login name (existence not checked).
+pub fn udisks_media_user_candidates(user: &str) -> Vec<PathBuf> {
+    let user = user.trim();
+    if user.is_empty() {
+        return Vec::new();
+    }
+    vec![
+        PathBuf::from("/media").join(user),
+        PathBuf::from("/run/media").join(user),
+    ]
+}
+
+fn login_user() -> String {
+    std::env::var("USER")
+        .or_else(|_| std::env::var("LOGNAME"))
+        .unwrap_or_default()
+}
+
+fn existing_udisks_user_media_dirs() -> Vec<PathBuf> {
+    udisks_media_user_candidates(&login_user())
+        .into_iter()
+        .filter(|p| p.is_dir())
+        .collect()
+}
+
 fn find_udisks_mount() -> Option<UsbVolume> {
-    let media = media_root()?;
-    for user in fs::read_dir(&media).ok()?.flatten() {
-        let user_path = user.path();
-        if !user_path.is_dir() {
-            continue;
-        }
-        for vol in fs::read_dir(&user_path).ok()?.flatten() {
+    for user_media in existing_udisks_user_media_dirs() {
+        let rd = fs::read_dir(&user_media).ok()?;
+        for vol in rd.flatten() {
             let path = vol.path();
             if !path.is_dir() {
                 continue;
@@ -70,20 +94,15 @@ fn find_udisks_mount() -> Option<UsbVolume> {
     None
 }
 
-fn media_root() -> Option<PathBuf> {
-    let home = std::env::var("HOME").ok()?;
-    let p = PathBuf::from(home).join("media");
-    if p.is_dir() {
-        Some(p)
-    } else {
-        None
-    }
+fn is_udisks_media_prefix(path: &Path) -> bool {
+    path.starts_with("/media/") || path.starts_with("/run/media/")
 }
 
 fn is_usb_mount(path: &Path) -> bool {
-    mounts()
-        .into_iter()
-        .any(|(m, _)| m == path && path.starts_with("/media/"))
+    is_udisks_media_prefix(path)
+        && mounts()
+            .into_iter()
+            .any(|(m, _)| m == path)
 }
 
 fn mount_is_ro(path: &Path) -> bool {
@@ -117,5 +136,27 @@ mod tests {
     fn absent_when_no_media() {
         let state = poll_usb_volumes();
         assert!(matches!(state, UsbVolumeState::Absent | UsbVolumeState::Present { .. }));
+    }
+
+    #[test]
+    fn udisks_media_user_candidates_standard_paths() {
+        let paths = udisks_media_user_candidates("pi");
+        assert_eq!(
+            paths,
+            vec![
+                PathBuf::from("/media/pi"),
+                PathBuf::from("/run/media/pi"),
+            ]
+        );
+        assert!(udisks_media_user_candidates("").is_empty());
+        assert!(udisks_media_user_candidates("   ").is_empty());
+    }
+
+    #[test]
+    fn udisks_media_prefix_recognizes_both_roots() {
+        assert!(is_udisks_media_prefix(Path::new("/media/pi/USB_STICK")));
+        assert!(is_udisks_media_prefix(Path::new("/run/media/pi/LABEL")));
+        assert!(!is_udisks_media_prefix(Path::new("/home/pi/media/LABEL")));
+        assert!(!is_udisks_media_prefix(Path::new("/run/pidi/usb/foo")));
     }
 }

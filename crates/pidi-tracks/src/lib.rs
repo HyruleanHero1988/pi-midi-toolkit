@@ -22,6 +22,6 @@ pub use scan::{list_audio_files, scan_directory, BrowseEntry, BrowseKind};
 pub use sort::{SortKey, sorted_entries};
 pub use tags::read_tags;
 pub use usb::{
-    poll_usb_volumes, try_unmount, volume_still_mounted, UsbVolume, UsbVolumeState,
-    MEDIA_SCAN_INTERVAL,
+    poll_usb_volumes, try_unmount, udisks_media_user_candidates, volume_still_mounted, UsbVolume,
+    UsbVolumeState, MEDIA_SCAN_INTERVAL,
 };
