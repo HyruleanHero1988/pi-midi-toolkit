@@ -226,6 +226,7 @@ pub struct EngineStatus {
     pub br_pre_limit_peak: f32,
     /// BR master bus peak after the limiter.
     pub br_out_peak: f32,
+    pub dj: crate::dj::DjStatus,
 }
 
 pub struct JamboxEngine {
@@ -314,6 +315,7 @@ pub struct JamboxEngine {
     seq_cue_beep: bool,
     seq_cue_click: SeqCueClick,
     pub track_preview: crate::track_preview::TrackPreview,
+    dj: crate::dj::DjMixer,
     seq_loop_cues: [SeqLoopCue; 8],
     status: EngineStatus,
 }
@@ -528,6 +530,7 @@ impl JamboxEngine {
             seq_cue_beep: false,
             seq_cue_click: SeqCueClick::new(sr),
             track_preview: crate::track_preview::TrackPreview::default(),
+            dj: crate::dj::DjMixer::new(sample_rate as f32),
             seq_loop_cues: [SeqLoopCue {
                 slot: 0,
                 frame: 0,
@@ -706,9 +709,25 @@ impl JamboxEngine {
         self.space = SpaceSpatializer::new(sr);
         self.space.set_enabled(space_on);
         self.space.set_position(space_pos);
+        self.dj.set_sample_rate(sr);
         self.voices.silence();
         self.fm.silence();
         self.drums.silence();
+    }
+
+    /// Swap a DJ deck's track (pointer move only). The previous track comes
+    /// back so the host can free it off the audio thread.
+    pub fn set_dj_track(
+        &mut self,
+        deck: usize,
+        track: Option<std::sync::Arc<crate::dj::DjTrack>>,
+        track_id: u32,
+    ) -> Option<std::sync::Arc<crate::dj::DjTrack>> {
+        self.dj.set_track(deck, track, track_id)
+    }
+
+    pub fn dj(&self) -> &crate::dj::DjMixer {
+        &self.dj
     }
 
     fn punch_src(&mut self, source: u8) -> &mut PunchRack {
@@ -942,6 +961,7 @@ impl JamboxEngine {
             peak,
             br_pre_limit_peak: br_pre,
             br_out_peak: br_out,
+            dj: self.dj.status(),
             arp_enabled: self.arp.enabled(),
             arp_latched: self.arp.latched(),
             arp_root: self.arp.root(),
@@ -1347,6 +1367,18 @@ impl JamboxEngine {
                 stereo_r[idx] += add;
             }
         }
+        // DJ decks sit after the master bus like the preview: no synth FX on them.
+        let end = (off + n).min(stereo_l.len()).min(stereo_r.len());
+        if off < end {
+            let dj_live = !self.dj.is_idle();
+            self.dj
+                .render(&mut stereo_l[off..end], &mut stereo_r[off..end]);
+            if dj_live {
+                for (i, o) in out.iter_mut().enumerate().take(end - off) {
+                    *o = 0.5 * (stereo_l[off + i] + stereo_r[off + i]);
+                }
+            }
+        }
     }
 
     fn apply(
@@ -1444,6 +1476,7 @@ impl JamboxEngine {
                     self.fm.note_off_recorded(channel, note);
                 }
             }
+            Command::Dj(command) => self.dj.apply(command),
             Command::SeqCueClick { accent } => {
                 self.seq_cue_click
                     .trigger_in_block(relative_frame, accent);
@@ -4226,6 +4259,39 @@ mod tests {
             peak > 0.1,
             "preview must appear on last_stereo (DAC path), peak={peak}"
         );
+    }
+
+    #[test]
+    fn dj_deck_reaches_stereo_output_and_status() {
+        use crate::dj::{DjButton, DjCommand, DjTrack};
+        let mut e = engine();
+        let track = DjTrack::with_grid(vec![0.5f32; 48_000 * 2], 48_000, None);
+        assert!(e
+            .set_dj_track(0, Some(std::sync::Arc::new(track)), 7)
+            .is_none());
+        let play = [ScheduledCommand {
+            frame: 0,
+            command: Command::Dj(DjCommand::Pad {
+                deck: 0,
+                button: DjButton::Play,
+                down: true,
+            }),
+        }];
+        let mut midi = MidiOutSink::new();
+        let mut buf = vec![0.0f32; 512];
+        e.render(&mut buf, &play, &mut midi);
+        for _ in 0..4 {
+            e.render(&mut buf, &[], &mut midi);
+        }
+        let (l, r) = e.last_stereo();
+        let peak = l
+            .iter()
+            .chain(r.iter())
+            .fold(0.0f32, |m, v| m.max(v.abs()));
+        assert!(peak > 0.1, "deck A must reach last_stereo, peak={peak}");
+        let status = e.status().dj.decks[0];
+        assert!(status.loaded && status.playing && status.track_id == 7);
+        assert!(status.position_sec > 0.0);
     }
 
     #[test]
