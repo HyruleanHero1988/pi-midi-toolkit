@@ -151,7 +151,11 @@ impl SpaceParams {
 
     /// Unknown indices are ignored.
     pub fn set(&mut self, index: usize, unit: f32) {
-        let unit = if unit.is_finite() { unit.clamp(0.0, 1.0) } else { return };
+        let unit = if unit.is_finite() {
+            unit.clamp(0.0, 1.0)
+        } else {
+            return;
+        };
         match index {
             SPACE_UI_AZIM => self.azim = unit,
             SPACE_UI_ELEV => self.elev = unit,
@@ -737,9 +741,8 @@ impl SpaceSpatializer {
         let sr = sample_rate.max(8_000.0);
         let k = |tau: f32| 1.0 - (-(CTRL as f32) / (tau * sr)).exp();
         let scale = sr / 48_000.0;
-        let chain = |lens: [f32; 3]| {
-            lens.map(|n| Allpass::new((n * scale).round() as usize, DECORR_G))
-        };
+        let chain =
+            |lens: [f32; 3]| lens.map(|n| Allpass::new((n * scale).round() as usize, DECORR_G));
         let max_doppler = (RANGE_MAX_M - D_NEAR_M) / SPEED_OF_SOUND * sr;
         let max_itd = SPACE_ITD_MAX_S * sr + DELAY_BASE + 2.0;
         let mut s = Self {
@@ -856,7 +859,8 @@ impl SpaceSpatializer {
         let want = self.doppler_target();
         let max_step = DOPPLER_MAX_RATE * CTRL as f32;
         let step = ((want - self.doppler_delay) * self.k_doppler).clamp(-max_step, max_step);
-        self.doppler_delay = (self.doppler_delay + step).clamp(0.0, self.doppler_line.max_delay() - 4.0);
+        self.doppler_delay =
+            (self.doppler_delay + step).clamp(0.0, self.doppler_line.max_delay() - 4.0);
     }
 
     /// Recomputes filters and returns the per-sample targets for the next block.
@@ -870,7 +874,11 @@ impl SpaceSpatializer {
         for (sub, side) in [(0usize, 0.0f32), (1, -1.0), (2, 1.0)] {
             // Lateral component after turning about the vertical axis
             // (+ turns the source to the right).
-            let x = if side == 0.0 { dx } else { dx * cw + side * dy * sw };
+            let x = if side == 0.0 {
+                dx
+            } else {
+                dx * cw + side * dy * sw
+            };
             let p = x.clamp(-1.0, 1.0);
             let itd = space_itd_s(p) * sr;
             t[ri(sub, R_DL)] = DELAY_BASE + itd.max(0.0);
@@ -878,7 +886,13 @@ impl SpaceSpatializer {
             let phi = FRAC_PI_4 * (1.0 + PAN_DEPTH * p);
             t[ri(sub, R_GL)] = SQRT_2 * phi.cos();
             t[ri(sub, R_GR)] = SQRT_2 * phi.sin();
-            let shadow_db = |c: f32| if c >= 0.0 { NEAR_HF_DB * c } else { FAR_HF_DB * c };
+            let shadow_db = |c: f32| {
+                if c >= 0.0 {
+                    NEAR_HF_DB * c
+                } else {
+                    FAR_HF_DB * c
+                }
+            };
             t[ri(sub, R_AL)] = db_to_gain(shadow_db(-p));
             t[ri(sub, R_AR)] = db_to_gain(shadow_db(p));
         }
@@ -967,11 +981,7 @@ impl SpaceSpatializer {
                 // with the point source at lag 0 and the image stays centered.
                 *d += DECORR_G * DECORR_G * DECORR_G * y;
             }
-            let sub_in = [
-                r[R_CENTER] * y,
-                r[R_SIDE] * dec[0],
-                r[R_SIDE] * dec[1],
-            ];
+            let sub_in = [r[R_CENTER] * y, r[R_SIDE] * dec[0], r[R_SIDE] * dec[1]];
             let mut out_l = r[R_WET] * wet_l;
             let mut out_r = r[R_WET] * wet_r;
             for sub in 0..SUBS {
@@ -1015,7 +1025,10 @@ mod tests {
     }
 
     fn dry(params: SpaceParams) -> SpaceParams {
-        SpaceParams { room: 0.0, ..params }
+        SpaceParams {
+            room: 0.0,
+            ..params
+        }
     }
 
     fn noise(n: usize) -> Vec<f32> {
@@ -1031,7 +1044,9 @@ mod tests {
     }
 
     fn sine(n: usize, hz: f32, amp: f32) -> Vec<f32> {
-        (0..n).map(|i| amp * (TAU * hz * i as f32 / SR).sin()).collect()
+        (0..n)
+            .map(|i| amp * (TAU * hz * i as f32 / SR).sin())
+            .collect()
     }
 
     fn impulse(n: usize, at: usize) -> Vec<f32> {
@@ -1079,7 +1094,9 @@ mod tests {
     }
 
     fn max_step(x: &[f32]) -> f32 {
-        x.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max)
+        x.windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0, f32::max)
     }
 
     /// Magnitude of the DFT of `h` at `hz`.
@@ -1134,7 +1151,10 @@ mod tests {
     fn source_on_the_right_is_louder_and_earlier_on_the_right() {
         let x = noise(SR as usize);
         for (deg, louder_right) in [(90.0, true), (-90.0, false), (30.0, true), (-30.0, false)] {
-            let p = dry(SpaceParams { azim: azim_unit(deg), ..Default::default() });
+            let p = dry(SpaceParams {
+                azim: azim_unit(deg),
+                ..Default::default()
+            });
             let (l, r) = render(p, &x);
             let (l, r) = (&l[SETTLE..], &r[SETTLE..]);
             let ild = db(rms(r)) - db(rms(l));
@@ -1147,10 +1167,16 @@ mod tests {
                 assert!(lag < 0, "{deg}°: left should lead, lag {lag}");
             }
         }
-        let p = dry(SpaceParams { azim: azim_unit(90.0), ..Default::default() });
+        let p = dry(SpaceParams {
+            azim: azim_unit(90.0),
+            ..Default::default()
+        });
         let (l, r) = render(p, &x);
         let ild = db(rms(&r[SETTLE..])) - db(rms(&l[SETTLE..]));
-        assert!(ild > 18.0, "a source at the right ear needs a big broadband ILD, got {ild:.1} dB");
+        assert!(
+            ild > 18.0,
+            "a source at the right ear needs a big broadband ILD, got {ild:.1} dB"
+        );
     }
 
     #[test]
@@ -1167,8 +1193,15 @@ mod tests {
         }
 
         // Measured through the whole chain: the onset gap between the ears.
-        for (deg, want_ms) in [(90.0f32, max_ms), (30.0, space_itd_s(0.5) * 1e3), (-90.0, -max_ms)] {
-            let p = dry(SpaceParams { azim: azim_unit(deg), ..Default::default() });
+        for (deg, want_ms) in [
+            (90.0f32, max_ms),
+            (30.0, space_itd_s(0.5) * 1e3),
+            (-90.0, -max_ms),
+        ] {
+            let p = dry(SpaceParams {
+                azim: azim_unit(deg),
+                ..Default::default()
+            });
             let (l, r) = render(p, &impulse(SETTLE + 1_024, SETTLE));
             let gap = onset(&l[SETTLE..]) as f32 - onset(&r[SETTLE..]) as f32;
             let gap_ms = gap / SR * 1e3;
@@ -1178,9 +1211,16 @@ mod tests {
             );
         }
         for deg in [0.0f32, 180.0] {
-            let p = dry(SpaceParams { azim: azim_unit(deg), ..Default::default() });
+            let p = dry(SpaceParams {
+                azim: azim_unit(deg),
+                ..Default::default()
+            });
             let (l, r) = render(p, &impulse(SETTLE + 1_024, SETTLE));
-            assert_eq!(onset(&l[SETTLE..]), onset(&r[SETTLE..]), "{deg}°: no ITD on the median plane");
+            assert_eq!(
+                onset(&l[SETTLE..]),
+                onset(&r[SETTLE..]),
+                "{deg}°: no ITD on the median plane"
+            );
         }
     }
 
@@ -1188,7 +1228,13 @@ mod tests {
     fn left_and_right_are_mirror_images() {
         let x = noise(12_000);
         for deg in [20.0f32, 75.0, 140.0] {
-            let p = |d: f32| dry(SpaceParams { azim: azim_unit(d), elev: elev_unit(15.0), ..Default::default() });
+            let p = |d: f32| {
+                dry(SpaceParams {
+                    azim: azim_unit(d),
+                    elev: elev_unit(15.0),
+                    ..Default::default()
+                })
+            };
             let (l1, r1) = render(p(deg), &x);
             let (l2, r2) = render(p(-deg), &x);
             let err = l1
@@ -1208,27 +1254,46 @@ mod tests {
             for unit in [0.0f32, 0.3, 0.49, 0.5, 0.51, 0.7, 1.0] {
                 let (i, u) = unpack_space_param(pack_space_param(index, unit));
                 assert_eq!(i, index);
-                assert!((u - unit).abs() < 1e-3, "index {index}: {unit} came back as {u}");
+                assert!(
+                    (u - unit).abs() < 1e-3,
+                    "index {index}: {unit} came back as {u}"
+                );
             }
         }
 
         let x = noise(SETTLE + 8_192);
         let level = |dist: f32| {
-            let (l, r) = render(dry(SpaceParams { dist, ..Default::default() }), &x);
+            let (l, r) = render(
+                dry(SpaceParams {
+                    dist,
+                    ..Default::default()
+                }),
+                &x,
+            );
             db(rms(&l[SETTLE..]).hypot(rms(&r[SETTLE..])))
         };
         let mut prev = level(0.0);
         for i in 1..=50 {
             let dist = i as f32 / 50.0;
             let now = level(dist);
-            assert!(now < prev, "louder further away at {dist}: {now:.2} vs {prev:.2} dB");
-            assert!(prev - now < 1.6, "level jump at {dist}: {:.2} dB", prev - now);
+            assert!(
+                now < prev,
+                "louder further away at {dist}: {now:.2} vs {prev:.2} dB"
+            );
+            assert!(
+                prev - now < 1.6,
+                "level jump at {dist}: {:.2} dB",
+                prev - now
+            );
             prev = now;
         }
         let span = level(0.0) - level(1.0);
         assert!(span > 20.0, "near → far should span > 20 dB, got {span:.1}");
         let mid = [level(0.49), level(0.5), level(0.51)];
-        assert!(mid[0] > mid[1] && mid[1] > mid[2] && mid[0] - mid[2] < 1.0, "{mid:?}");
+        assert!(
+            mid[0] > mid[1] && mid[1] > mid[2] && mid[0] - mid[2] < 1.0,
+            "{mid:?}"
+        );
 
         let mut last = f32::MAX;
         for i in 0..=100 {
@@ -1236,11 +1301,21 @@ mod tests {
             assert!(g < last && g >= GAIN_FLOOR);
             last = g;
         }
-        let nearest = SpaceParams { dist: 0.0, ..Default::default() }.distance_m();
+        let nearest = SpaceParams {
+            dist: 0.0,
+            ..Default::default()
+        }
+        .distance_m();
         assert_eq!(nearest, D_NEAR_M);
         let near_db = db(space_distance_gain(nearest));
-        assert!((3.0..5.0).contains(&near_db), "near-field clamp at {near_db:.1} dB");
-        assert!(space_distance_gain(0.0) < 2.5, "even 0 m stays finite and clamped");
+        assert!(
+            (3.0..5.0).contains(&near_db),
+            "near-field clamp at {near_db:.1} dB"
+        );
+        assert!(
+            space_distance_gain(0.0) < 2.5,
+            "even 0 m stays finite and clamped"
+        );
     }
 
     #[test]
@@ -1249,33 +1324,64 @@ mod tests {
         let mut last_bright = f32::MAX;
         let mut last_dr = f32::MAX;
         for dist in [0.0f32, 0.25, 0.5, 0.75, 1.0] {
-            let p = SpaceParams { dist, room: 0.5, ..Default::default() };
+            let p = SpaceParams {
+                dist,
+                room: 0.5,
+                ..Default::default()
+            };
             let (dl, _) = render(dry(p), &x);
             let (wl, _) = render(p, &x);
             let direct = &dl[SETTLE..];
             let diff: Vec<f32> = direct.windows(2).map(|w| w[1] - w[0]).collect();
             let bright = rms(&diff) / rms(direct);
-            assert!(bright < last_bright, "air absorption: dist {dist} not darker");
+            assert!(
+                bright < last_bright,
+                "air absorption: dist {dist} not darker"
+            );
             last_bright = bright;
 
-            let reverb: Vec<f32> = wl[SETTLE..].iter().zip(direct).map(|(w, d)| w - d).collect();
+            let reverb: Vec<f32> = wl[SETTLE..]
+                .iter()
+                .zip(direct)
+                .map(|(w, d)| w - d)
+                .collect();
             let dr = db(rms(direct)) - db(rms(&reverb));
-            assert!(dr < last_dr, "dist {dist}: direct/reverb {dr:.1} dB did not fall");
+            assert!(
+                dr < last_dr,
+                "dist {dist}: direct/reverb {dr:.1} dB did not fall"
+            );
             last_dr = dr;
         }
-        assert!(last_dr < -6.0, "far end should be mostly room, D/R {last_dr:.1} dB");
-        let p = SpaceParams { dist: 0.0, room: 0.5, ..Default::default() };
+        assert!(
+            last_dr < -6.0,
+            "far end should be mostly room, D/R {last_dr:.1} dB"
+        );
+        let p = SpaceParams {
+            dist: 0.0,
+            room: 0.5,
+            ..Default::default()
+        };
         let (dl, _) = render(dry(p), &x);
         let (wl, _) = render(p, &x);
-        let reverb: Vec<f32> = wl[SETTLE..].iter().zip(&dl[SETTLE..]).map(|(w, d)| w - d).collect();
+        let reverb: Vec<f32> = wl[SETTLE..]
+            .iter()
+            .zip(&dl[SETTLE..])
+            .map(|(w, d)| w - d)
+            .collect();
         let near_dr = db(rms(&dl[SETTLE..])) - db(rms(&reverb));
-        assert!(near_dr > 12.0, "near source should be mostly direct, D/R {near_dr:.1} dB");
+        assert!(
+            near_dr > 12.0,
+            "near source should be mostly direct, D/R {near_dr:.1} dB"
+        );
     }
 
     #[test]
     fn room_zero_is_open_air() {
         let x = noise(SETTLE + 4_096);
-        let p = SpaceParams { room: 0.0, ..Default::default() };
+        let p = SpaceParams {
+            room: 0.0,
+            ..Default::default()
+        };
         let (l, _) = render(p, &impulse(SETTLE + 48_000, SETTLE));
         let tail = rms(&l[SETTLE + 4_000..]);
         assert!(tail < 1e-6, "no reverb tail in open air, got {tail}");
@@ -1298,7 +1404,12 @@ mod tests {
 
     #[test]
     fn elevation_moves_the_pinna_notch_and_tilts_brightness() {
-        let at = |deg: f32| ir_left(SpaceParams { elev: elev_unit(deg), ..Default::default() });
+        let at = |deg: f32| {
+            ir_left(SpaceParams {
+                elev: elev_unit(deg),
+                ..Default::default()
+            })
+        };
         let (down, level, up) = (at(-40.0), at(0.0), at(40.0));
         let notches = [notch_hz(&down), notch_hz(&level), notch_hz(&up)];
         assert!(
@@ -1314,15 +1425,24 @@ mod tests {
 
         let hf = |h: &[f32]| 10.0 * band_energy(h, 4_000.0, 14_000.0).log10();
         let tilt = hf(&at(45.0)) - hf(&at(-45.0));
-        assert!(tilt > 6.0, "above should be clearly brighter than below: {tilt:.1} dB");
+        assert!(
+            tilt > 6.0,
+            "above should be clearly brighter than below: {tilt:.1} dB"
+        );
         let lf = |h: &[f32]| 10.0 * band_energy(h, 200.0, 1_000.0).log10();
-        assert!((lf(&up) - lf(&down)).abs() < 3.0, "elevation should barely move the lows");
+        assert!(
+            (lf(&up) - lf(&down)).abs() < 3.0,
+            "elevation should barely move the lows"
+        );
     }
 
     #[test]
     fn behind_is_darker_than_in_front() {
         let front = ir_left(SpaceParams::default());
-        let back = ir_left(SpaceParams { azim: azim_unit(180.0), ..Default::default() });
+        let back = ir_left(SpaceParams {
+            azim: azim_unit(180.0),
+            ..Default::default()
+        });
         let hf = |h: &[f32]| 10.0 * band_energy(h, 3_500.0, 12_000.0).log10();
         let dip = hf(&front) - hf(&back);
         assert!(dip > 4.0, "rear should be duller by > 4 dB, got {dip:.1}");
@@ -1335,7 +1455,10 @@ mod tests {
         // 200 Hz at −6 dBFS: the steepest clean step is ~0.013 × the ear gain.
         let x = sine(SR as usize * 4, 200.0, 0.5);
         let blocks = x.len() / 64;
-        let p = SpaceParams { room: 0.3, ..Default::default() };
+        let p = SpaceParams {
+            room: 0.3,
+            ..Default::default()
+        };
         let (l, r) = render_moving(p, &x, |b, s| {
             // Two full turns, crossing the back (unit 1 → 0) each time.
             let u = (0.5 + 2.0 * b as f32 / blocks as f32).fract();
@@ -1360,7 +1483,10 @@ mod tests {
             (SPACE_UI_RANGE, 0.0, 1.0),
         ];
         for (index, from, to) in cases {
-            let mut p = SpaceParams { doppler: 0.0, ..Default::default() };
+            let mut p = SpaceParams {
+                doppler: 0.0,
+                ..Default::default()
+            };
             p.set(index, from);
             let (l, r) = render_moving(p, &x, |b, s| {
                 if b == 200 {
@@ -1371,7 +1497,12 @@ mod tests {
             assert!(steps < 0.03, "param {index} {from} → {to}: step {steps:.4}");
         }
         // Doppler on: a 0.5 m → 10 m jump glides the delay instead of skipping.
-        let p = SpaceParams { doppler: 1.0, dist: 0.0, room: 0.0, ..Default::default() };
+        let p = SpaceParams {
+            doppler: 1.0,
+            dist: 0.0,
+            room: 0.0,
+            ..Default::default()
+        };
         let (l, r) = render_moving(p, &x, |b, s| {
             if b == 200 {
                 s.set_param(SPACE_UI_DIST, 1.0);
@@ -1385,7 +1516,10 @@ mod tests {
     fn enable_and_disable_crossfade() {
         let x = sine(SR as usize / 2, 200.0, 0.5);
         let mut s = SpaceSpatializer::new(SR);
-        s.set_params(dry(SpaceParams { azim: azim_unit(90.0), ..Default::default() }));
+        s.set_params(dry(SpaceParams {
+            azim: azim_unit(90.0),
+            ..Default::default()
+        }));
         let mut l = x.clone();
         let mut r = x.clone();
         for (b, (cl, cr)) in l.chunks_mut(64).zip(r.chunks_mut(64)).enumerate() {
@@ -1400,24 +1534,44 @@ mod tests {
         assert!(steps < 0.03, "toggle step {steps:.4}");
         assert!(!s.active(), "fully faded out after disable");
         let tail = 300 * 64;
-        assert_eq!(&l[tail..tail + 64], &x[tail..tail + 64], "bypass is bit exact");
+        assert_eq!(
+            &l[tail..tail + 64],
+            &x[tail..tail + 64],
+            "bypass is bit exact"
+        );
     }
 
     #[test]
     fn spread_widens_without_changing_loudness() {
         let x = noise(SETTLE + 24_000);
         let corr_and_level = |spread: f32| {
-            let (l, r) = render(dry(SpaceParams { spread, ..Default::default() }), &x);
+            let (l, r) = render(
+                dry(SpaceParams {
+                    spread,
+                    ..Default::default()
+                }),
+                &x,
+            );
             let (l, r) = (&l[SETTLE..], &r[SETTLE..]);
             let c = l.iter().zip(r).map(|(a, b)| a * b).sum::<f32>()
-                / (l.iter().map(|v| v * v).sum::<f32>() * r.iter().map(|v| v * v).sum::<f32>()).sqrt();
+                / (l.iter().map(|v| v * v).sum::<f32>() * r.iter().map(|v| v * v).sum::<f32>())
+                    .sqrt();
             (c, db(rms(l)), db(rms(r)))
         };
         let (c0, l0, r0) = corr_and_level(0.0);
         let (c1, l1, r1) = corr_and_level(1.0);
-        assert!(c0 > 0.99 && c1 < 0.6, "spread should decorrelate the ears: {c0:.2} → {c1:.2}");
-        assert!((l1 - l0).abs() < 1.5 && (r1 - r0).abs() < 1.5, "level {l0:.1}/{r0:.1} → {l1:.1}/{r1:.1}");
-        assert!((l1 - r1).abs() < 0.5, "a wide source in front stays centered");
+        assert!(
+            c0 > 0.99 && c1 < 0.6,
+            "spread should decorrelate the ears: {c0:.2} → {c1:.2}"
+        );
+        assert!(
+            (l1 - l0).abs() < 1.5 && (r1 - r0).abs() < 1.5,
+            "level {l0:.1}/{r0:.1} → {l1:.1}/{r1:.1}"
+        );
+        assert!(
+            (l1 - r1).abs() < 0.5,
+            "a wide source in front stays centered"
+        );
     }
 
     #[test]
@@ -1428,7 +1582,10 @@ mod tests {
             .collect();
         let (l, r) = render(dry(SpaceParams::default()), &x);
         let change = db(rms(&l[SETTLE..])) - db(rms(&x[SETTLE..]));
-        assert!(change.abs() < 2.0, "front at 1 m changes level by {change:.1} dB");
+        assert!(
+            change.abs() < 2.0,
+            "front at 1 m changes level by {change:.1} dB"
+        );
         assert!((db(rms(&l[SETTLE..])) - db(rms(&r[SETTLE..]))).abs() < 0.01);
     }
 
@@ -1438,9 +1595,20 @@ mod tests {
         for azim in [0.0f32, 0.3, 0.5, 0.8, 1.0] {
             for elev in [0.0f32, 0.5, 1.0] {
                 for dist in [0.0f32, 1.0] {
-                    let p = SpaceParams { azim, elev, dist, room: 1.0, spread: 1.0, doppler: 1.0, range: 1.0 };
+                    let p = SpaceParams {
+                        azim,
+                        elev,
+                        dist,
+                        room: 1.0,
+                        spread: 1.0,
+                        doppler: 1.0,
+                        range: 1.0,
+                    };
                     let (l, r) = render(p, &x);
-                    assert!(l.iter().chain(&r).all(|v| v.is_finite() && v.abs() < 6.0), "{p:?}");
+                    assert!(
+                        l.iter().chain(&r).all(|v| v.is_finite() && v.abs() < 6.0),
+                        "{p:?}"
+                    );
                 }
             }
         }
@@ -1454,7 +1622,10 @@ mod tests {
         assert!(SPACE_SLIDER_COUNT <= 8);
         assert_eq!(SPACE_SLIDER_LABELS.len(), SPACE_SLIDER_COUNT);
         for banned in ["MORPH", "TONE", "ATTACK"] {
-            assert!(!SPACE_SLIDER_LABELS.contains(&banned), "{banned} is not a spatial control");
+            assert!(
+                !SPACE_SLIDER_LABELS.contains(&banned),
+                "{banned} is not a spatial control"
+            );
         }
         for (index, label) in [
             (SPACE_UI_AZIM, "AZIM"),
@@ -1468,7 +1639,10 @@ mod tests {
         ] {
             assert_eq!(SPACE_SLIDER_LABELS[index], label);
         }
-        assert_eq!(SPACE_PARAM_COUNT, SPACE_UI_LEVEL, "LEVEL is the only non-packed row");
+        assert_eq!(
+            SPACE_PARAM_COUNT, SPACE_UI_LEVEL,
+            "LEVEL is the only non-packed row"
+        );
 
         let mut p = SpaceParams::default();
         for index in 0..SPACE_PARAM_COUNT {
@@ -1498,7 +1672,9 @@ mod tests {
                 p.set(index, unit);
                 let text = p.value_text(index);
                 assert!(
-                    !text.is_empty() && text.len() <= 10 && text.bytes().all(|b| (32..=126).contains(&b)),
+                    !text.is_empty()
+                        && text.len() <= 10
+                        && text.bytes().all(|b| (32..=126).contains(&b)),
                     "index {index} unit {unit}: {text:?} must be short ASCII"
                 );
             }
@@ -1534,7 +1710,10 @@ mod tests {
             let mut r = l.clone();
             s.process_stereo(&mut l, &mut r);
             let gap_ms = (onset(&l[at..]) as f32 - onset(&r[at..]) as f32) / sr * 1e3;
-            assert!((gap_ms - SPACE_ITD_MAX_S * 1e3).abs() < 0.05, "{sr}: {gap_ms:.3} ms");
+            assert!(
+                (gap_ms - SPACE_ITD_MAX_S * 1e3).abs() < 0.05,
+                "{sr}: {gap_ms:.3} ms"
+            );
         }
     }
 
@@ -1543,7 +1722,12 @@ mod tests {
     #[ignore]
     fn cpu_cost() {
         let x = noise(SR as usize * 10);
-        let p = SpaceParams { room: 0.6, spread: 0.6, doppler: 1.0, ..Default::default() };
+        let p = SpaceParams {
+            room: 0.6,
+            spread: 0.6,
+            doppler: 1.0,
+            ..Default::default()
+        };
         let mut s = SpaceSpatializer::new(SR);
         s.set_params(p);
         s.set_enabled(true);

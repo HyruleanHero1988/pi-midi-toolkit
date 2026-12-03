@@ -5282,7 +5282,10 @@ mod tests {
                     },
                 );
                 let got = e.space.params().get(index);
-                assert!((got - unit).abs() < 1e-3, "space param {index}: sent {unit}, engine has {got}");
+                assert!(
+                    (got - unit).abs() < 1e-3,
+                    "space param {index}: sent {unit}, engine has {got}"
+                );
             }
         }
     }
@@ -5298,7 +5301,10 @@ mod tests {
                 &mut out,
                 &[
                     set_synth(SynthParam::SpaceEnable, 1.0),
-                    set_synth(SynthParam::SpaceParam, pack_space_param(SPACE_UI_AZIM, azim)),
+                    set_synth(
+                        SynthParam::SpaceParam,
+                        pack_space_param(SPACE_UI_AZIM, azim),
+                    ),
                     set_synth(SynthParam::SpaceParam, pack_space_param(SPACE_UI_ROOM, 0.0)),
                     ScheduledCommand::now(Command::NoteOn {
                         channel: 0,
@@ -5318,9 +5324,15 @@ mod tests {
             let ild_db = 10.0 * (er.max(1e-12) / el.max(1e-12)).log10();
             assert!(el + er > 1e-3, "keys must speak in 3D SPACE");
             if right_louder {
-                assert!(ild_db > 6.0, "azim {azim}: right should be louder, ILD {ild_db:.1} dB");
+                assert!(
+                    ild_db > 6.0,
+                    "azim {azim}: right should be louder, ILD {ild_db:.1} dB"
+                );
             } else {
-                assert!(ild_db < -6.0, "azim {azim}: left should be louder, ILD {ild_db:.1} dB");
+                assert!(
+                    ild_db < -6.0,
+                    "azim {azim}: left should be louder, ILD {ild_db:.1} dB"
+                );
             }
         }
     }
