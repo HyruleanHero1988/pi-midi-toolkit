@@ -40,9 +40,11 @@ pub use arp::{
     MAX_ARP_OCTAVES, MAX_ARP_POOL, MAX_ARP_STEPS,
 };
 pub use space::{
-    pack_space_param, space_slider_index, SpacePosition, SpaceSpatializer, SPACE_SLIDER_COUNT,
-    SPACE_SLIDER_LABELS, SPACE_UI_ATTACK, SPACE_UI_DIST, SPACE_UI_ELEV, SPACE_UI_LEVEL,
-    SPACE_UI_MORPH, SPACE_UI_TONE,
+    pack_space_param, space_air_cutoff_hz, space_distance_gain, space_itd_s, space_pad_to_polar,
+    space_polar_to_pad, unpack_space_param, SpaceParams, SpaceSpatializer, SPACE_ITD_MAX_S,
+    SPACE_PAD_HEAD_RADIUS, SPACE_PARAM_COUNT, SPACE_SLIDER_COUNT, SPACE_SLIDER_LABELS,
+    SPACE_UI_AZIM, SPACE_UI_DIST, SPACE_UI_DOPPLER, SPACE_UI_ELEV, SPACE_UI_LEVEL,
+    SPACE_UI_RANGE, SPACE_UI_ROOM, SPACE_UI_SPREAD,
 };
 pub use br::{
     br_slider_index, br_ui_param_index, pack_br_param, stack_octave_gain, unpack_br_param,
