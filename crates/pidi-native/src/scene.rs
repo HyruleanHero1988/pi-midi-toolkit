@@ -3842,13 +3842,19 @@ fn draw_seq_backbone_grid_page(scene: &mut Scene, model: &NativeModel) {
             } else {
                 0x1d2021
             };
-            scene.fill_rect(cell, bg);
-            if on && cell.w > 3 && cell.h > 3 {
+            let draw = crate::layout::Rect {
+                x: cell.x,
+                y: cell.y,
+                w: cell.w.saturating_sub(1).max(1),
+                h: cell.h.saturating_sub(1).max(1),
+            };
+            scene.fill_rect(draw, bg);
+            if on && draw.w > 3 && draw.h > 3 {
                 scene.fill(
-                    cell.x as f32 + 1.0,
-                    cell.y as f32 + 1.0,
-                    (cell.w - 2) as f32,
-                    (cell.h - 2) as f32,
+                    draw.x as f32 + 1.0,
+                    draw.y as f32 + 1.0,
+                    (draw.w - 2) as f32,
+                    (draw.h - 2) as f32,
                     0xb8bb26,
                 );
             }

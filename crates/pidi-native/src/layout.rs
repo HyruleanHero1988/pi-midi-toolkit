@@ -3045,33 +3045,55 @@ impl Layout {
         }
     }
 
-    pub fn seq_backbone_grid_cell(&self, step: usize, row: usize) -> Rect {
+    fn seq_backbone_grid_metrics(&self) -> (Rect, i32, i32, i32, i32) {
         let grid = self.seq_backbone_grid();
         let label_w = 40;
         let header_h = 14;
-        let step_w = (grid.w - label_w) / crate::seq::BACKBONE_GRID_STEPS as i32;
-        let row_h = (grid.h - header_h) / crate::seq::BACKBONE_GRID_MAX_ROWS as i32;
+        let steps = crate::seq::BACKBONE_GRID_STEPS as i32;
+        let rows = crate::seq::BACKBONE_GRID_MAX_ROWS as i32;
+        let step_w = (grid.w - label_w) / steps;
+        let row_h = (grid.h - header_h) / rows;
+        (grid, label_w, header_h, step_w, row_h)
+    }
+
+    pub fn seq_backbone_grid_cell(&self, step: usize, row: usize) -> Rect {
+        let (grid, label_w, header_h, step_w, row_h) = self.seq_backbone_grid_metrics();
+        let x0 = grid.x + label_w + step as i32 * step_w;
+        let y0 = grid.y + header_h + row as i32 * row_h;
+        let x1 = if step + 1 >= crate::seq::BACKBONE_GRID_STEPS {
+            grid.x + grid.w
+        } else {
+            grid.x + label_w + (step as i32 + 1) * step_w
+        };
+        let y1 = if row + 1 >= crate::seq::BACKBONE_GRID_MAX_ROWS {
+            grid.y + grid.h
+        } else {
+            grid.y + header_h + (row as i32 + 1) * row_h
+        };
         Rect {
-            x: grid.x + label_w + step as i32 * step_w,
-            y: grid.y + header_h + row as i32 * row_h,
-            w: step_w.saturating_sub(1).max(1),
-            h: row_h.saturating_sub(1).max(1),
+            x: x0,
+            y: y0,
+            w: (x1 - x0).max(1),
+            h: (y1 - y0).max(1),
         }
     }
 
-    pub fn hit_seq_backbone_grid(&self, px: i32, py: i32) -> Option<(usize, usize)> {
-        let grid = self.seq_backbone_grid();
-        if !grid.contains(px, py) {
+    /// Map a touch inside the drum grid to (step, row). Uses the same floor
+    /// division as the drawn cells so column gaps and the right margin still hit.
+    pub fn seq_backbone_grid_step_row_at(&self, px: i32, py: i32) -> Option<(usize, usize)> {
+        let (grid, label_w, header_h, step_w, row_h) = self.seq_backbone_grid_metrics();
+        if !grid.contains(px, py) || px < grid.x + label_w || py < grid.y + header_h {
             return None;
         }
-        for row in 0..crate::seq::BACKBONE_GRID_MAX_ROWS {
-            for step in 0..crate::seq::BACKBONE_GRID_STEPS {
-                if self.seq_backbone_grid_cell(step, row).contains(px, py) {
-                    return Some((step, row));
-                }
-            }
-        }
-        None
+        let x_in = px - grid.x - label_w;
+        let y_in = py - grid.y - header_h;
+        let step = (x_in / step_w.max(1)).clamp(0, crate::seq::BACKBONE_GRID_STEPS as i32 - 1) as usize;
+        let row = (y_in / row_h.max(1)).clamp(0, crate::seq::BACKBONE_GRID_MAX_ROWS as i32 - 1) as usize;
+        Some((step, row))
+    }
+
+    pub fn hit_seq_backbone_grid(&self, px: i32, py: i32) -> Option<(usize, usize)> {
+        self.seq_backbone_grid_step_row_at(px, py)
     }
 
     pub fn arp_banner(&self) -> Rect {
@@ -6410,6 +6432,42 @@ mod tests {
             layout.hit(UiMode::SeqGrid, play.x + play.w / 2, play.y + play.h / 2),
             Hit::SeqPlay,
             "SEQ page PLAY rect must not start/stop from SeqGrid"
+        );
+    }
+
+    #[test]
+    fn seq_backbone_grid_cell_centers_map_to_step_row() {
+        let layout = Layout::new();
+        let kick_row = 4usize;
+        for row in 0..crate::seq::BACKBONE_GRID_MAX_ROWS {
+            for step in 0..crate::seq::BACKBONE_GRID_STEPS {
+                let cell = layout.seq_backbone_grid_cell(step, row);
+                let cx = cell.x + cell.w / 2;
+                let cy = cell.y + cell.h / 2;
+                assert_eq!(
+                    layout.seq_backbone_grid_step_row_at(cx, cy),
+                    Some((step, row)),
+                    "cell center ({cx},{cy}) row {row} step {step}"
+                );
+                assert_eq!(
+                    layout.hit(UiMode::SeqGrid, cx, cy),
+                    Hit::SeqBackboneGrid { step, model: row }
+                );
+            }
+        }
+        let beat4 = 12usize;
+        let cell = layout.seq_backbone_grid_cell(beat4, kick_row);
+        let grid = layout.seq_backbone_grid();
+        assert_eq!(
+            layout.seq_backbone_grid_step_row_at(grid.x + 2, cell.y + cell.h / 2),
+            None,
+            "row labels must not steal grid toggles"
+        );
+        let right_px = grid.x + grid.w - 1;
+        assert_eq!(
+            layout.seq_backbone_grid_step_row_at(right_px, cell.y + cell.h / 2),
+            Some((crate::seq::BACKBONE_GRID_STEPS - 1, kick_row)),
+            "right grid margin must hit last step"
         );
     }
 }

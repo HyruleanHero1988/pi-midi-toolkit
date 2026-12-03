@@ -92,6 +92,10 @@ pub fn backbone_grid_midi_for_row(row: usize, profile: &midi_core::ControllerPro
     profile.note_for_phrase_cell(pad)
 }
 
+pub fn backbone_grid_row_drum_model(row: usize) -> DrumModel {
+    BACKBONE_GRID_ROWS[row.min(BACKBONE_GRID_MAX_ROWS.saturating_sub(1))]
+}
+
 /// SEQ / songs share the clip slot after the 16 phrase pads.
 pub use jambox_core::{SEQ_CLIP_SLOT, SEQ_DRUM_MIX_SLOT, SEQ_KAOSS_MIX_SLOT};
 pub const MAX_CYCLES: usize = 8;
@@ -335,7 +339,7 @@ impl Sequence {
         for ev in &layer.events {
             if ev.channel == DRUM_CHANNEL {
                 if ev.on {
-                    let step = quantize_step(ev.t, step_dt);
+                    let step = quantize_step(ev.t, step_dt, self.cycle_len);
                     let key = (ev.channel, ev.note, step);
                     cells
                         .entry(key)
@@ -370,7 +374,7 @@ impl Sequence {
         layer.events = keep;
     }
 
-    fn backbone_grid_cell_on(&self, step: usize, _row: usize, midi: u8) -> bool {
+    fn backbone_grid_cell_on(&self, step: usize, row: usize, _midi: u8) -> bool {
         let Some(layer) = self.layers.first() else {
             return false;
         };
@@ -378,36 +382,27 @@ impl Sequence {
             return false;
         }
         let step_dt = self.cycle_len / BACKBONE_GRID_STEPS as f64;
-        let t0 = step as f64 * step_dt;
-        let t1 = t0 + step_dt - 1e-6;
         layer.events.iter().any(|e| {
-            e.on && e.channel == DRUM_CHANNEL && e.note == midi && e.t >= t0 - 1e-6 && e.t <= t1
+            backbone_event_on_row_step(e, step, row, step_dt, self.cycle_len)
         })
     }
 
     fn toggle_backbone_grid_cell(&mut self, step: usize, row: usize, midi: u8) -> bool {
-        let _ = row;
-        let Some(layer) = self.layers.first_mut() else {
-            return false;
-        };
         if self.cycle_len <= 0.0 || step >= BACKBONE_GRID_STEPS {
             return false;
         }
-        let step_dt = self.cycle_len / BACKBONE_GRID_STEPS as f64;
+        let cycle_len = self.cycle_len;
+        let step_dt = cycle_len / BACKBONE_GRID_STEPS as f64;
         let t_hit = step as f64 * step_dt;
-        let on_now = layer
-            .events
-            .iter()
-            .any(|e| e.on && e.channel == DRUM_CHANNEL && e.note == midi && {
-                let s = quantize_step(e.t, step_dt);
-                s == step
-            });
+        let Some(layer) = self.layers.first_mut() else {
+            return false;
+        };
+        let on_now = layer.events.iter().any(|e| {
+            backbone_event_on_row_step(e, step, row, step_dt, cycle_len)
+        });
         if on_now {
             layer.events.retain(|e| {
-                !(e.channel == DRUM_CHANNEL && e.note == midi && {
-                    let s = quantize_step(e.t, step_dt);
-                    s == step
-                })
+                !backbone_event_matches_row_step(e, row, step, step_dt, cycle_len)
             });
         } else {
             layer.events.push(RecEvent {
@@ -511,17 +506,42 @@ fn collapse_drum_repeat_bursts(events: &mut Vec<RecEvent>, bpm: f32) {
     *events = other;
 }
 
-fn quantize_step(t: f64, step_dt: f64) -> usize {
+fn backbone_event_on_row_step(
+    e: &RecEvent,
+    step: usize,
+    row: usize,
+    step_dt: f64,
+    cycle_len: f64,
+) -> bool {
+    e.on
+        && e.channel == DRUM_CHANNEL
+        && drum_model_for_note(e.note) == backbone_grid_row_drum_model(row)
+        && quantize_step(e.t, step_dt, cycle_len) == step
+}
+
+fn backbone_event_matches_row_step(
+    e: &RecEvent,
+    row: usize,
+    step: usize,
+    step_dt: f64,
+    cycle_len: f64,
+) -> bool {
+    e.channel == DRUM_CHANNEL
+        && drum_model_for_note(e.note) == backbone_grid_row_drum_model(row)
+        && quantize_step(e.t, step_dt, cycle_len) == step
+}
+
+/// Bucket a timestamp into a backbone grid step. Uses floor so late hits inside
+/// step 15 stay on step 15; only the loop wrap (t ≥ cycle_len) folds to step 0.
+fn quantize_step(t: f64, step_dt: f64, cycle_len: f64) -> usize {
     if step_dt <= 0.0 {
         return 0;
     }
-    let raw = (t / step_dt).round() as isize;
-    // A hit on the loop boundary is the next downbeat — fold onto step 0
-    // instead of clamping to the last 16th (which reads as "wrong BPM").
-    if raw >= BACKBONE_GRID_STEPS as isize {
+    if cycle_len > 0.0 && t >= cycle_len - 1e-6 {
         return 0;
     }
-    raw.clamp(0, BACKBONE_GRID_STEPS as isize - 1) as usize
+    let step = (t / step_dt).floor() as isize;
+    step.clamp(0, BACKBONE_GRID_STEPS as isize - 1) as usize
 }
 
 fn event_order(a: &RecEvent, b: &RecEvent) -> std::cmp::Ordering {
@@ -1517,11 +1537,15 @@ mod tests {
 
     #[test]
     fn quantize_step_wraps_loop_boundary_to_downbeat() {
-        let step = 2.0 / BACKBONE_GRID_STEPS as f64; // one bar @ 120 → 16ths
-        assert_eq!(quantize_step(0.0, step), 0);
-        assert_eq!(quantize_step(0.5, step), 4); // quarter
-        assert_eq!(quantize_step(2.0, step), 0); // bar boundary → downbeat
-        assert_eq!(quantize_step(2.0 - 1e-9, step), 0);
+        let cycle = 2.0;
+        let step = cycle / BACKBONE_GRID_STEPS as f64; // one bar @ 120 → 16ths
+        assert_eq!(quantize_step(0.0, step, cycle), 0);
+        assert_eq!(quantize_step(0.5, step, cycle), 4); // quarter
+        assert_eq!(quantize_step(2.0, step, cycle), 0); // bar boundary → downbeat
+        // Late hit still in the last 16th cell must not fold to step 0.
+        assert_eq!(quantize_step(2.0 - 1e-9, step, cycle), 15);
+        let late_in_15 = 15.0 * step + step * 0.8;
+        assert_eq!(quantize_step(late_in_15, step, cycle), 15);
     }
 
     #[test]
@@ -1685,6 +1709,74 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn backbone_grid_kick_row_toggles_every_step() {
+        let kick_row = BACKBONE_GRID_ROWS
+            .iter()
+            .position(|m| *m == DrumModel::Kick)
+            .expect("kick row");
+        let mut seq = seeded_backbone();
+        seq.state = SeqState::Stopped;
+        let profile = midi_core::ControllerProfile::generic();
+        for step in 0..BACKBONE_GRID_STEPS {
+            assert!(!seq.backbone_grid_cell_on(step, kick_row, &profile));
+            assert!(matches!(
+                seq.toggle_backbone_grid_cell(step, kick_row, &profile),
+                SeqAction::Upload { .. }
+            ));
+            assert!(
+                seq.backbone_grid_cell_on(step, kick_row, &profile),
+                "kick step {step} should turn on"
+            );
+            assert!(matches!(
+                seq.toggle_backbone_grid_cell(step, kick_row, &profile),
+                SeqAction::Upload { .. }
+            ));
+            assert!(
+                !seq.backbone_grid_cell_on(step, kick_row, &profile),
+                "kick step {step} should turn off"
+            );
+        }
+    }
+
+    #[test]
+    fn backbone_grid_toggle_off_late_kick_in_last_sixteenth() {
+        let kick_row = BACKBONE_GRID_ROWS
+            .iter()
+            .position(|m| *m == DrumModel::Kick)
+            .expect("kick row");
+        let profile = midi_core::ControllerProfile::generic();
+        let kick_note = profile.note_for_phrase_cell(kick_row);
+        let cycle = 2.0;
+        let step_dt = cycle / BACKBONE_GRID_STEPS as f64;
+        let late_t = 15.0 * step_dt + step_dt * 0.85;
+        let mut seq = SeqModel::new();
+        seq.bpm = 120.0;
+        seq.seed_playing_backbone(
+            vec![RecEvent {
+                t: late_t,
+                on: true,
+                channel: DRUM_CHANNEL,
+                note: kick_note,
+                velocity: 110,
+            }],
+            cycle,
+        );
+        seq.state = SeqState::Stopped;
+        assert!(
+            seq.backbone_grid_cell_on(15, kick_row, &profile),
+            "late kick must light step 15"
+        );
+        assert!(matches!(
+            seq.toggle_backbone_grid_cell(15, kick_row, &profile),
+            SeqAction::Upload { .. }
+        ));
+        assert!(
+            !seq.backbone_grid_cell_on(15, kick_row, &profile),
+            "toggle off must clear late kick on step 15"
+        );
     }
 
     #[test]
