@@ -11,15 +11,13 @@ use pidi_tracks::{
 };
 
 use crate::client::Outbox;
-use jambox_protocol::Request;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LibrarySource {
     Usb,
     Local,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct LibraryState {
     pub source: LibrarySource,
     pub sort: SortKey,
@@ -322,9 +320,11 @@ impl LibraryState {
         let Some(entry) = self.selected_track() else {
             return;
         };
-        if fs::remove_file(&entry.path).is_ok() {
-            self.ram.unload(&entry.path);
-            self.status_line = format!("deleted {}", entry.name);
+        let path = entry.path.clone();
+        let name = entry.name.clone();
+        if fs::remove_file(&path).is_ok() {
+            self.ram.unload(&path);
+            self.status_line = format!("deleted {}", name);
             self.rescan();
         } else {
             self.status_line = "delete failed".into();
@@ -336,11 +336,13 @@ impl LibraryState {
             self.status_line = "select a track".into();
             return;
         };
-        match self.ram.load(&entry.path) {
+        let path = entry.path.clone();
+        let name = entry.name.clone();
+        match self.ram.load(&path) {
             Ok(_) => {
                 self.status_line = format!(
                     "RAM {} / {} MB",
-                    entry.name,
+                    name,
                     self.ram.used_bytes() / (1024 * 1024)
                 );
             }
@@ -399,19 +401,6 @@ fn flat_local_entries(dir: &Path) -> Vec<BrowseEntry> {
             }
         })
         .collect()
-}
-
-impl Outbox {
-    pub fn track_preview(&mut self, path: &Path, max_secs: f32) {
-        self.reliable.push_back(Request::TrackPreview {
-            path: path.to_string_lossy().into_owned(),
-            max_secs,
-        });
-    }
-
-    pub fn track_preview_stop(&mut self) {
-        self.reliable.push_back(Request::TrackPreviewStop);
-    }
 }
 
 #[cfg(test)]

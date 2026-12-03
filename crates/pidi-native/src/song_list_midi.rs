@@ -7,7 +7,8 @@
 //! - **Pads** Bank B top row (`phrase_notes[8..12]`): scroll up, scroll down,
 //!   parent (`..`), open/confirm folder.
 
-use crate::client::{MidiNotice, Outbox};
+use crate::client::Outbox;
+use jambox_protocol::MidiNotice;
 use crate::mode::UiMode;
 use crate::model::NativeModel;
 use midi_core::is_wire_pad_channel;

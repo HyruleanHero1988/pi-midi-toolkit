@@ -529,7 +529,7 @@ pub struct NativeModel {
     pub song_selected: usize,
     pub song_scroll: usize,
     /// Last absolute CC per MPK knob on SONGS/LIBRARY (edge triggers for actions).
-    song_knob_prev: [u8; 8],
+    pub(crate) song_knob_prev: [u8; 8],
     pub library: crate::library::LibraryState,
     pub song_playing: bool,
     pub song_loop: bool,

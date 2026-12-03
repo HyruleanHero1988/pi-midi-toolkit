@@ -15,10 +15,13 @@ mod usb;
 mod test_util;
 
 pub use copy::{copy_track, CopyProgress, CopyResult, SpaceError};
-pub use decode::{decode_to_pcm, DecodedTrack, ENGINE_SAMPLE_RATE};
+pub use decode::{decode_to_pcm, decode_to_pcm_limited, DecodedTrack, ENGINE_SAMPLE_RATE};
 pub use loader::{LoadedTrack, TrackRamLoader, DEFAULT_RAM_CAP_BYTES, DECK_TRACK_BYTES_HINT};
 pub use meta::TrackMeta;
 pub use scan::{list_audio_files, scan_directory, BrowseEntry, BrowseKind};
 pub use sort::{SortKey, sorted_entries};
 pub use tags::read_tags;
-pub use usb::{UsbVolume, UsbVolumeState, poll_usb_volumes, try_unmount, MEDIA_SCAN_INTERVAL};
+pub use usb::{
+    poll_usb_volumes, try_unmount, volume_still_mounted, UsbVolume, UsbVolumeState,
+    MEDIA_SCAN_INTERVAL,
+};
