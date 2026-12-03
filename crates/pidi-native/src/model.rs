@@ -3517,6 +3517,19 @@ impl NativeModel {
         }
     }
 
+    fn on_midi_screensaver(&mut self, notice: &MidiNotice) {
+        if !screensaver::midi_notice_is_user_activity(&notice.kind) {
+            return;
+        }
+        if self
+            .screensaver
+            .poke_midi_activity(screensaver::MIDI_ACTIVITY_POKE_INTERVAL)
+        {
+            self.panel_backlight.restore();
+            self.mark_dirty();
+        }
+    }
+
     fn run_pi_power(&mut self, action: &str, outbox: &mut Outbox) {
         outbox.panic();
         self.panic_ui_state(outbox);
@@ -4201,6 +4214,7 @@ impl NativeModel {
     }
 
     pub fn on_midi_notice(&mut self, notice: &MidiNotice, outbox: &mut Outbox) {
+        self.on_midi_screensaver(notice);
         let kind = notice.kind.to_ascii_lowercase();
         let note = notice.note.unwrap_or(0);
         if self.profile_for_notice(notice).is_transport_note(note)
@@ -15195,6 +15209,35 @@ mod tests {
         assert_eq!(model.mode, UiMode::Home);
         assert!(model.screensaver_active(), "screen off should blank");
         assert!(!model.power_menu_open);
+    }
+
+    #[test]
+    fn midi_wakes_blank_screen_without_swallowing_notes() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        assert!(model.screensaver.activate());
+        assert!(model.screensaver_active());
+
+        model.on_midi_notice(
+            &MidiNotice {
+                kind: "note_on".into(),
+                channel: 0,
+                note: Some(60),
+                velocity: Some(100),
+                control: None,
+                value: None,
+                controller: None,
+            },
+            &mut out,
+        );
+        assert!(
+            !model.screensaver_active(),
+            "note should wake the blanked panel"
+        );
+        assert!(
+            model.last_midi_activity.contains("n60"),
+            "note should still reach the engine/UI path"
+        );
     }
 
     #[test]
