@@ -90,11 +90,39 @@ The MPK's top knob row is deck A and the bottom row is deck B. The on-screen
   - Seeking exits any active loop or roll. A roll does not slip back afterwards.
   - On a synced deck the landing point is nudged by under half a beat so it
     stays on the leader's beat.
+- **BPM readout:** the deck's tempo as you hear it, which is the detected
+  BPM × the TEMPO setting. `SYNC` means the deck is following the other one.
+  It shows `-- BPM` while the track is still loading or being analysed, and
+  when analysis found no steady pulse. Loops need a beat grid, so they are
+  disabled on those tracks.
 - **Loop chip** (`LOOP 4`, `LOOP 1/8`, …): shows the loop length. Tap it to set
   the next loop's length (1/4 → 1/2 → 1 → 2 → 4 → 8).
 - **Beat boxes:** the four beats of the bar, with the downbeat brighter.
 
 ![Track picker](screens/28-dj-picker.png)
+
+## How BPM is detected
+
+The analysis runs on the loader thread right after decode (about 0.1 s per
+4-minute track on x86, a few times that on a Pi).
+
+1. **Onset envelope:** the positive log-energy rise in three bands (kick
+   below 200 Hz, 200 Hz–2 kHz, hats above 2 kHz). Each band's energy is
+   smoothed at 30 Hz before it is sampled every 128 samples, so sustained
+   vocals and pads can't alias into fake beats.
+2. **Tempo:** a beat comb over 70–176 BPM, in 0.1 BPM steps, scoring the
+   normalized autocorrelation at 1, 2, 3 and 4 beats (the envelope's
+   0–15 Hz band only). Beat lags ignore swing and syncopation, which move
+   off-beats, not beats.
+3. **Octave:** a tempo and its double or half are compared with a small
+   preference for the faster reading. Swung 16ths at 140–176 are genuinely
+   ambiguous with half tempo and may read as 70–88.
+4. **Refine:** the beat-frequency Fourier component sets the final tempo
+   (to about 0.01 BPM) and the beat phase. Results within 0.04 of a whole
+   number snap to it.
+
+Noise, sustained chords and clips under 6 seconds give no grid, and the
+readout shows `-- BPM`.
 
 ## Why seeking jumps on release
 

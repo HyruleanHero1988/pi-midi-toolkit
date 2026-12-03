@@ -4329,10 +4329,12 @@ fn draw_dj_deck(scene: &mut Scene, model: &NativeModel, deck: usize) {
         _ => ("EMPTY: TAP LOAD".to_string(), 0x928374),
     };
     text_in(scene, layout.dj_title_rect(deck), &title, title_color, 2);
-    let bpm = if !st.loaded {
+    let loading = info.is_some_and(|i| i.loading);
+    let bpm = if loading || (st.loaded && st.bpm <= 0.0) {
+        // Still analysing, or analysis found no pulse: never a made-up number.
+        "-- BPM".to_string()
+    } else if !st.loaded {
         String::new()
-    } else if st.bpm <= 0.0 {
-        "NO GRID".to_string()
     } else if st.synced {
         format!("SYNC {:.1}", st.bpm)
     } else {
@@ -6239,6 +6241,26 @@ mod tests {
         let st = &model.status.dj.decks[0];
         assert_eq!(crate::dj::pad_label(st, 0, jambox_core::DjButton::Cue), "A HALVE");
         assert_eq!(crate::dj::pad_label(st, 0, jambox_core::DjButton::Loop), "A ROLL 1/16");
+    }
+
+    #[test]
+    fn dj_bpm_shows_dashes_when_analysis_failed_or_is_running() {
+        let bpm_text = |model: &NativeModel, deck: usize| {
+            let rect = model.layout.dj_bpm_rect(deck);
+            build(model)
+                .glyphs
+                .iter()
+                .filter(|g| center_in(g, rect))
+                .count()
+        };
+        let mut model = dj_model(FontStyle::Retro, DjCase::Loaded);
+        assert_eq!(bpm_text(&model, 0), "187.9 BPM".len(), "real analysis result");
+        model.status.dj.decks[0].bpm = 0.0;
+        assert_eq!(bpm_text(&model, 0), "-- BPM".len(), "no pulse found");
+        model.dj.info.decks[1].loading = true;
+        assert_eq!(bpm_text(&model, 1), "-- BPM".len(), "still analysing");
+        let empty = dj_model(FontStyle::Retro, DjCase::Empty);
+        assert_eq!(bpm_text(&empty, 0), 0, "empty deck shows nothing");
     }
 
     #[test]
