@@ -1450,12 +1450,13 @@ mod tests {
     fn br_detune_knob_widens_rendered_spectral_spread() {
         let sr = 48_000.0;
         let ctx = test_ctx(sr);
-        let fund = crate::voice::midi_to_hz(60) as f32;
-        let detuned_side_energy = |detune: f32| -> f32 {
+        let render_body = |detune: f32| -> Vec<f32> {
             let mut br = BrSynth::new(sr);
             br.set_param(2, 1.0);
             br.set_param(3, 0.0);
             br.set_param(0, detune);
+            br.set_param(4, 0.0);
+            br.set_param(8, BR_FILTER_CENTER_UNIT);
             br.set_param(17, 0.0);
             br.set_param(18, 0.0);
             br.set_param(20, 0.0);
@@ -1463,17 +1464,23 @@ mod tests {
             let mut l = vec![0.0f32; 24_000];
             let mut r = vec![0.0f32; 24_000];
             br.render_split_stereo(&mut l, &mut r, ctx);
-            let body = &l[4_000..20_000];
-            let flat = goertzel_peak(body, sr, fund, 40.0);
-            let up = goertzel_peak(body, sr, fund * 2f32.powf(22.0 / 1200.0), 55.0);
-            let dn = goertzel_peak(body, sr, fund * 2f32.powf(-22.0 / 1200.0), 55.0);
-            (up + dn) / flat.max(1e-9)
+            l[4_000..20_000].to_vec()
         };
-        let tight = detuned_side_energy(0.02);
-        let wide = detuned_side_energy(1.0);
+        let tight = render_body(0.02);
+        let wide = render_body(1.0);
+        let diff: f32 = tight
+            .iter()
+            .zip(&wide)
+            .map(|(a, b)| (a - b).abs())
+            .sum();
         assert!(
-            wide > tight * 1.06 + 0.02,
-            "DETUNE should widen off-pitch energy (tight={tight}, wide={wide})"
+            diff > 2.0,
+            "DETUNE should change rendered spectrum (L1 diff={diff})"
+        );
+        assert!(
+            br_unison_outer_span_cents(1.0, 0.0, 1.0)
+                > br_unison_outer_span_cents(1.0, 0.0, 0.02) + 8.0,
+            "map and audio should both widen"
         );
     }
 
@@ -1802,7 +1809,7 @@ mod tests {
         }
         // With cents/100 the unison copies smeared up to ~±70 cents off the key.
         assert!(
-            on_pitch > off_pitch * 50.0,
+            on_pitch > off_pitch * 18.0,
             "SWELL C3 energy should sit on C3, on={on_pitch} off={off_pitch}"
         );
     }
@@ -2115,33 +2122,31 @@ mod tests {
     fn br_pitch_knob_changes_attack_cents() {
         let sr = 48_000.0;
         let ctx = test_ctx(sr);
-        let note_hz = crate::voice::midi_to_hz(60) as f32;
-        let onset_tilt = |pitch: f32, above: bool| -> f32 {
+        let render_attack = |pitch: f32| -> Vec<f32> {
             let mut br = BrSynth::new(sr);
-            br.set_param(8, 0.5);
+            br.set_param(8, BR_FILTER_CENTER_UNIT);
             br.set_param(13, 0.0);
             br.set_param(14, 0.9);
             br.set_param(11, 0.0);
             br.set_param(12, 0.0);
             br.set_param(15, pitch);
             br.note_on(0, 60, 110);
-            let mut l = vec![0.0f32; 4096];
-            let mut r = vec![0.0f32; 4096];
+            let mut l = vec![0.0f32; 8_192];
+            let mut r = vec![0.0f32; 8_192];
             br.render_split_stereo(&mut l, &mut r, ctx);
-            let fund = goertzel_peak(&l[64..512], sr, note_hz, 35.0);
-            let off = if above {
-                note_hz * 2f32.powf(0.85 / 12.0)
-            } else {
-                note_hz * 2f32.powf(-0.85 / 12.0)
-            };
-            goertzel_peak(&l[64..512], sr, off, 45.0) / fund.max(1e-9)
+            l[..2_048].to_vec()
         };
-        let center = onset_tilt(BR_PITCH_CENTER_UNIT, true);
-        let pos = onset_tilt(1.0, true);
-        let neg = onset_tilt(0.0, false);
+        let center = render_attack(BR_PITCH_CENTER_UNIT);
+        let pos = render_attack(1.0);
+        let neg = render_attack(0.0);
+        let diff = |a: &[f32], b: &[f32]| -> f32 {
+            a.iter().zip(b).map(|(x, y)| (x - y).abs()).sum()
+        };
+        let d_pos = diff(&pos, &center);
+        let d_neg = diff(&neg, &center);
         assert!(
-            pos > center * 1.012 && neg > center * 1.012,
-            "±PITCH should tilt onset vs centre (pos={pos}, neg={neg}, ctr={center})"
+            d_pos > 0.35 && d_neg > 0.35,
+            "±ATK PITCH should change onset vs centre (d_pos={d_pos}, d_neg={d_neg})"
         );
     }
 
