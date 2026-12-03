@@ -187,6 +187,34 @@ pub enum Request {
         max_secs: f32,
     },
     TrackPreviewStop,
+    /// Decode a library track into a DJ deck's RAM (engine worker thread).
+    /// An empty `path` ejects the deck.
+    DjLoad {
+        deck: u8,
+        path: String,
+        #[serde(default)]
+        title: String,
+    },
+    /// DJ pad edge: `button` is `play` / `cue` / `sync` / `loop`.
+    DjPad {
+        deck: u8,
+        button: String,
+        down: bool,
+    },
+    /// DJ knob, 0..1: `xfade`, `master`, or per deck `level` / `filter` / `tempo`.
+    DjParam {
+        param: String,
+        #[serde(default)]
+        deck: u8,
+        value: f32,
+    },
+    /// Loop length as a power of two in beats (−4 = 1/16 … 3 = 8 beats).
+    DjLoopLen {
+        deck: u8,
+        exp: i8,
+    },
+    /// Track titles, BPM, and waveform overviews (changes rarely; see `info_gen`).
+    DjInfo,
     Status,
     Midi {
         kind: String,
@@ -510,6 +538,7 @@ pub enum Response {
     MidiPorts(MidiPortsReply),
     AudioDevices(AudioDevicesReply),
     Scope(ScopeReply),
+    DjInfo(DjInfoReply),
     /// Relayed UI automation action (see [`Request::Ui`]).
     Ui { action: String },
 }
@@ -627,11 +656,139 @@ pub struct StatusReply {
     /// BR bus peak after the limiter.
     #[serde(default)]
     pub br_out_peak: f32,
+    #[serde(default)]
+    pub dj: DjStatusReply,
+}
+
+/// Slow-changing per-deck facts. Re-fetch when [`DjStatusReply::info_gen`] moves.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct DjDeckInfo {
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub title: String,
+    /// Detected tempo; 0 when the track has no beat grid.
+    #[serde(default)]
+    pub bpm: f32,
+    #[serde(default)]
+    pub duration_sec: f32,
+    /// Peak per waveform column, 0..255.
+    #[serde(default)]
+    pub overview: Vec<u8>,
+    #[serde(default)]
+    pub loading: bool,
+    #[serde(default)]
+    pub error: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct DjInfoReply {
+    pub gen: u32,
+    #[serde(default)]
+    pub decks: Vec<DjDeckInfo>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq)]
+pub struct DjDeckStatusReply {
+    #[serde(default)]
+    pub loaded: bool,
+    #[serde(default)]
+    pub playing: bool,
+    #[serde(default)]
+    pub position_sec: f32,
+    #[serde(default)]
+    pub duration_sec: f32,
+    #[serde(default)]
+    pub cue_sec: f32,
+    /// Tempo after varispeed; 0 without a beat grid.
+    #[serde(default)]
+    pub bpm: f32,
+    /// Beats since the grid origin (fractional). Meaningful only with a grid.
+    #[serde(default)]
+    pub beat: f32,
+    #[serde(default)]
+    pub tempo_pct: f32,
+    #[serde(default)]
+    pub level: f32,
+    #[serde(default)]
+    pub filter: f32,
+    #[serde(default)]
+    pub tempo: f32,
+    #[serde(default)]
+    pub synced: bool,
+    #[serde(default)]
+    pub loop_active: bool,
+    #[serde(default)]
+    pub loop_rolling: bool,
+    #[serde(default)]
+    pub loop_exp: i8,
+    #[serde(default)]
+    pub loop_start_sec: f32,
+    #[serde(default)]
+    pub loop_end_sec: f32,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq)]
+pub struct DjStatusReply {
+    /// Bumps whenever a deck's [`DjDeckInfo`] changes.
+    #[serde(default)]
+    pub info_gen: u32,
+    #[serde(default)]
+    pub crossfader: f32,
+    #[serde(default)]
+    pub master: f32,
+    #[serde(default)]
+    pub decks: [DjDeckStatusReply; 2],
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dj_requests_round_trip() {
+        let json = serde_json::to_string(&Request::DjPad {
+            deck: 1,
+            button: "loop".into(),
+            down: true,
+        })
+        .unwrap();
+        assert_eq!(json, r#"{"cmd":"dj_pad","deck":1,"button":"loop","down":true}"#);
+        let decoded: Request =
+            serde_json::from_str(r#"{"cmd":"dj_param","param":"xfade","value":0.25}"#).unwrap();
+        assert!(matches!(decoded, Request::DjParam { deck: 0, value, .. } if value == 0.25));
+        let decoded: Request =
+            serde_json::from_str(r#"{"cmd":"dj_loop_len","deck":0,"exp":-4}"#).unwrap();
+        assert!(matches!(decoded, Request::DjLoopLen { deck: 0, exp: -4 }));
+    }
+
+    #[test]
+    fn status_without_dj_still_parses() {
+        let reply: StatusReply = serde_json::from_str(
+            r#"{"position":0,"bpm":120,"active_voices":0,"active_drums":0,
+            "active_repeats":0,"playing_clips":0,"peak":0,"callback_frames":0,
+            "callback_micros":0,"callback_peak_micros":0,"xruns":0,"command_drops":0,
+            "emergency_releases":0,"touch_overwrites":0}"#,
+        )
+        .unwrap();
+        assert_eq!(reply.dj, DjStatusReply::default());
+    }
+
+    #[test]
+    fn dj_info_round_trips() {
+        let reply = Response::DjInfo(DjInfoReply {
+            gen: 3,
+            decks: vec![DjDeckInfo {
+                title: "A".into(),
+                bpm: 128.0,
+                overview: vec![1, 2, 3],
+                ..DjDeckInfo::default()
+            }],
+        });
+        let json = serde_json::to_string(&reply).unwrap();
+        let back: Response = serde_json::from_str(&json).unwrap();
+        assert!(matches!(back, Response::DjInfo(info) if info.gen == 3 && info.decks[0].bpm == 128.0));
+    }
 
     #[test]
     fn touch_round_trips_with_a_stable_gesture() {

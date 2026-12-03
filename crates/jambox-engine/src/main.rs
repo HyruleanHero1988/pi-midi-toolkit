@@ -6,6 +6,7 @@
 mod audio;
 mod bus;
 mod capture;
+mod dj_loader;
 mod headless;
 mod ipc;
 mod mailbox;

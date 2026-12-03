@@ -66,6 +66,11 @@ pub fn run(
                 let _ = audio.garbage.push(previous);
             }
         }
+        while let Ok(swap) = audio.dj_tracks.pop() {
+            if let Some(previous) = engine.set_dj_track(swap.deck as usize, swap.track, swap.id) {
+                let _ = audio.dj_garbage.push(previous);
+            }
+        }
         while let Ok(preview) = audio.previews.pop() {
             match preview {
                 crate::bus::PreviewUpdate::Play(pcm) => engine.track_preview.load_and_play(pcm),

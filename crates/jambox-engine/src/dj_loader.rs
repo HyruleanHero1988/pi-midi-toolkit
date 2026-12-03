@@ -1,0 +1,338 @@
+//! DJ deck loading: decode + beat analysis on a worker thread, then a pointer
+//! swap into the audio thread. Nothing here runs in the callback.
+//!
+//! Decks hold their own decoded RAM copy, so this bypasses `TrackRamLoader`
+//! (that would keep every track twice). Loading the same file on both decks
+//! shares one buffer.
+
+use std::path::Path;
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex};
+
+use jambox_core::{DjTrack, DJ_DECKS};
+use jambox_protocol::{DjDeckInfo, DjInfoReply};
+use tracing::{info, warn};
+
+use crate::audio::AudioHealth;
+use crate::bus::{ControlSide, DjTrackSwap};
+
+/// Longest track a deck will hold (≈ 330 MB of stereo f32 at 48 kHz).
+pub const DJ_MAX_SECS: f32 = 15.0 * 60.0;
+
+struct Job {
+    deck: usize,
+    path: String,
+    seq: u64,
+}
+
+/// Control-thread view of both decks. Lives in the IPC status cache.
+#[derive(Default)]
+pub struct DjState {
+    jobs: Option<Sender<Job>>,
+    gen: u32,
+    decks: [DjDeckInfo; DJ_DECKS],
+    seq: [u64; DJ_DECKS],
+    tracks: [Option<Arc<DjTrack>>; DJ_DECKS],
+    next_id: u32,
+}
+
+impl DjState {
+    pub fn gen(&self) -> u32 {
+        self.gen
+    }
+
+    pub fn info(&self) -> DjInfoReply {
+        DjInfoReply {
+            gen: self.gen,
+            decks: self.decks.to_vec(),
+        }
+    }
+
+    /// Queue a load (or eject on an empty path). Returns an error for the UI.
+    pub fn request(
+        &mut self,
+        control: &mut ControlSide,
+        deck: usize,
+        path: String,
+        title: String,
+    ) -> Result<(), String> {
+        let deck = deck.min(DJ_DECKS - 1);
+        self.seq[deck] += 1;
+        self.gen = self.gen.wrapping_add(1);
+        if path.is_empty() {
+            self.decks[deck] = DjDeckInfo::default();
+            let _old = self.tracks[deck].take();
+            return self.swap(control, deck, None);
+        }
+        let Some(jobs) = &self.jobs else {
+            return Err("dj loader is not running".into());
+        };
+        self.decks[deck] = DjDeckInfo {
+            path: path.clone(),
+            title,
+            loading: true,
+            ..DjDeckInfo::default()
+        };
+        jobs.send(Job {
+            deck,
+            path,
+            seq: self.seq[deck],
+        })
+        .map_err(|_| "dj loader stopped".to_string())
+    }
+
+    fn swap(
+        &mut self,
+        control: &mut ControlSide,
+        deck: usize,
+        track: Option<Arc<DjTrack>>,
+    ) -> Result<(), String> {
+        self.next_id = self.next_id.wrapping_add(1);
+        if control.send_dj_track(DjTrackSwap {
+            deck: deck as u8,
+            track,
+            id: self.next_id,
+        }) {
+            Ok(())
+        } else {
+            Err("dj track ring full".into())
+        }
+    }
+
+    fn shared_copy(&self, deck: usize, path: &str) -> Option<Arc<DjTrack>> {
+        (0..DJ_DECKS)
+            .filter(|d| *d != deck && self.decks[*d].path == path && !self.decks[*d].loading)
+            .find_map(|d| self.tracks[d].clone())
+    }
+
+    /// Finish a job. Returns the track this deck dropped so the caller can free
+    /// it after releasing the lock.
+    fn finish(
+        &mut self,
+        control: &mut ControlSide,
+        job: &Job,
+        result: Result<Arc<DjTrack>, String>,
+    ) -> Option<Arc<DjTrack>> {
+        if self.seq[job.deck] != job.seq {
+            return None;
+        }
+        self.gen = self.gen.wrapping_add(1);
+        let info = &mut self.decks[job.deck];
+        info.loading = false;
+        let track = match result {
+            Ok(track) => track,
+            Err(message) => {
+                warn!(deck = job.deck, path = %job.path, %message, "dj: load failed");
+                info.error = message;
+                return None;
+            }
+        };
+        info.bpm = track.grid.map(|g| g.bpm as f32).unwrap_or(0.0);
+        info.duration_sec = track.duration_secs() as f32;
+        info.overview = track.overview.clone();
+        info!(
+            deck = job.deck,
+            path = %job.path,
+            bpm = info.bpm,
+            secs = info.duration_sec,
+            "dj: deck loaded"
+        );
+        if let Err(message) = self.swap(control, job.deck, Some(Arc::clone(&track))) {
+            self.decks[job.deck].error = message;
+            return Some(track);
+        }
+        self.tracks[job.deck].replace(track)
+    }
+}
+
+/// Start the worker. It shares the control mutex only to publish results.
+pub fn spawn<C: Send + 'static>(
+    shared: Arc<Mutex<(ControlSide, C)>>,
+    state: impl Fn(&mut C) -> &mut DjState + Send + 'static,
+    health: Arc<AudioHealth>,
+) {
+    let (tx, rx) = mpsc::channel::<Job>();
+    {
+        let mut guard = shared.lock().unwrap_or_else(|p| p.into_inner());
+        state(&mut guard.1).jobs = Some(tx);
+    }
+    let spawned = std::thread::Builder::new()
+        .name("dj-loader".into())
+        .spawn(move || {
+            while let Ok(mut job) = rx.recv() {
+                // Only the newest request per deck matters.
+                while let Ok(next) = rx.try_recv() {
+                    if next.deck == job.deck {
+                        job = next;
+                    } else {
+                        run_job(&shared, &state, &health, job);
+                        job = next;
+                    }
+                }
+                run_job(&shared, &state, &health, job);
+            }
+        });
+    if let Err(err) = spawned {
+        warn!(%err, "dj: loader thread failed to start");
+    }
+}
+
+fn run_job<C>(
+    shared: &Mutex<(ControlSide, C)>,
+    state: &impl Fn(&mut C) -> &mut DjState,
+    health: &AudioHealth,
+    job: Job,
+) {
+    let reused = {
+        let mut guard = shared.lock().unwrap_or_else(|p| p.into_inner());
+        let dj = state(&mut guard.1);
+        if dj.seq[job.deck] != job.seq {
+            return;
+        }
+        dj.shared_copy(job.deck, &job.path)
+    };
+    let result = match reused {
+        Some(track) => Ok(track),
+        None => load(&job.path, health),
+    };
+    let dropped = {
+        let mut guard = shared.lock().unwrap_or_else(|p| p.into_inner());
+        let (control, cache) = &mut *guard;
+        state(cache).finish(control, &job, result)
+    };
+    drop(dropped);
+}
+
+fn load(path: &str, health: &AudioHealth) -> Result<Arc<DjTrack>, String> {
+    // Decode at the DAC rate so playback needs no resampling at unity tempo.
+    let rate = match health.output_sample_rate() {
+        0 => pidi_tracks::ENGINE_SAMPLE_RATE,
+        r => r,
+    };
+    let started = std::time::Instant::now();
+    let decoded = pidi_tracks::decode_to_pcm_limited(Path::new(path), rate, Some(DJ_MAX_SECS))?;
+    if decoded.samples.len() < 2 {
+        return Err("track is empty".into());
+    }
+    let decode_ms = started.elapsed().as_millis();
+    let track = DjTrack::new(decoded.samples, 2, decoded.sample_rate);
+    info!(
+        decode_ms,
+        analyze_ms = started.elapsed().as_millis() - decode_ms,
+        "dj: decoded"
+    );
+    Ok(Arc::new(track))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bus;
+
+    fn track() -> Arc<DjTrack> {
+        Arc::new(DjTrack::with_grid(vec![0.1; 4800], 48_000, None))
+    }
+
+    #[test]
+    fn a_finished_load_swaps_into_audio_and_bumps_info() {
+        let (mut control, _midi_in, _midi_out, mut audio) = bus::channel();
+        let (tx, _rx) = mpsc::channel();
+        let mut dj = DjState {
+            jobs: Some(tx),
+            ..DjState::default()
+        };
+        dj.request(&mut control, 1, "/music/a.mp3".into(), "A".into())
+            .unwrap();
+        assert!(dj.info().decks[1].loading);
+        let gen = dj.gen();
+        let job = Job {
+            deck: 1,
+            path: "/music/a.mp3".into(),
+            seq: dj.seq[1],
+        };
+        assert!(dj.finish(&mut control, &job, Ok(track())).is_none());
+        let info = dj.info();
+        assert!(info.gen != gen && !info.decks[1].loading);
+        assert_eq!(info.decks[1].title, "A");
+        assert_eq!(info.decks[1].overview.len(), jambox_core::DJ_OVERVIEW_BINS);
+        let swap = audio.dj_tracks.pop().unwrap();
+        assert_eq!(swap.deck, 1);
+        assert!(swap.track.is_some());
+    }
+
+    #[test]
+    fn a_stale_load_is_discarded() {
+        let (mut control, _midi_in, _midi_out, mut audio) = bus::channel();
+        let (tx, _rx) = mpsc::channel();
+        let mut dj = DjState {
+            jobs: Some(tx),
+            ..DjState::default()
+        };
+        dj.request(&mut control, 0, "/a.mp3".into(), String::new())
+            .unwrap();
+        let stale = Job {
+            deck: 0,
+            path: "/a.mp3".into(),
+            seq: dj.seq[0],
+        };
+        dj.request(&mut control, 0, "/b.mp3".into(), String::new())
+            .unwrap();
+        dj.finish(&mut control, &stale, Ok(track()));
+        assert!(audio.dj_tracks.pop().is_err());
+        assert!(dj.info().decks[0].loading);
+    }
+
+    #[test]
+    fn the_same_file_on_both_decks_shares_one_buffer() {
+        let (mut control, _midi_in, _midi_out, _audio) = bus::channel();
+        let (tx, _rx) = mpsc::channel();
+        let mut dj = DjState {
+            jobs: Some(tx),
+            ..DjState::default()
+        };
+        dj.request(&mut control, 0, "/a.mp3".into(), String::new())
+            .unwrap();
+        let job = Job {
+            deck: 0,
+            path: "/a.mp3".into(),
+            seq: dj.seq[0],
+        };
+        let t = track();
+        dj.finish(&mut control, &job, Ok(Arc::clone(&t)));
+        dj.request(&mut control, 1, "/a.mp3".into(), String::new())
+            .unwrap();
+        let shared = dj.shared_copy(1, "/a.mp3").unwrap();
+        assert!(Arc::ptr_eq(&shared, &t));
+    }
+
+    #[test]
+    fn an_empty_path_ejects() {
+        let (mut control, _midi_in, _midi_out, mut audio) = bus::channel();
+        let mut dj = DjState::default();
+        dj.request(&mut control, 0, String::new(), String::new())
+            .unwrap();
+        let swap = audio.dj_tracks.pop().unwrap();
+        assert!(swap.track.is_none());
+    }
+
+    #[test]
+    fn a_failed_load_reports_the_error() {
+        let (mut control, _midi_in, _midi_out, _audio) = bus::channel();
+        let (tx, _rx) = mpsc::channel();
+        let mut dj = DjState {
+            jobs: Some(tx),
+            ..DjState::default()
+        };
+        dj.request(&mut control, 0, "/a.mp3".into(), String::new())
+            .unwrap();
+        let job = Job {
+            deck: 0,
+            path: "/a.mp3".into(),
+            seq: dj.seq[0],
+        };
+        dj.finish(&mut control, &job, Err("bad file".into()));
+        let info = dj.info();
+        assert_eq!(info.decks[0].error, "bad file");
+        assert!(!info.decks[0].loading);
+    }
+}

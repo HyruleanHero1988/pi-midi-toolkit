@@ -131,6 +131,28 @@ pub enum Request {
         max_secs: f32,
     },
     TrackPreviewStop,
+    DjLoad {
+        deck: u8,
+        path: String,
+        #[serde(default)]
+        title: String,
+    },
+    DjPad {
+        deck: u8,
+        button: String,
+        down: bool,
+    },
+    DjParam {
+        param: String,
+        #[serde(default)]
+        deck: u8,
+        value: f32,
+    },
+    DjLoopLen {
+        deck: u8,
+        exp: i8,
+    },
+    DjInfo,
     Status,
     /// Inject MIDI as if it arrived on the hardware input (touch/KAOSS, tests).
     Midi {
@@ -428,6 +450,7 @@ pub enum Response {
     MidiPorts(jambox_protocol::MidiPortsReply),
     AudioDevices(jambox_protocol::AudioDevicesReply),
     Scope(jambox_protocol::ScopeReply),
+    DjInfo(jambox_protocol::DjInfoReply),
     /// Relayed UI automation action (see [`Request::Ui`]).
     Ui { action: String },
 }
@@ -574,6 +597,8 @@ pub struct StatusReply {
     pub br_pre_limit_peak: f32,
     #[serde(default)]
     pub br_out_peak: f32,
+    #[serde(default)]
+    pub dj: jambox_protocol::DjStatusReply,
 }
 
 /// What the control thread decides to do with a request.
@@ -669,6 +694,13 @@ pub enum Decoded {
         max_secs: f32,
     },
     TrackPreviewStop,
+    /// Decode on the DJ loader thread; an empty path ejects.
+    DjLoad {
+        deck: u8,
+        path: String,
+        title: String,
+    },
+    DjInfo,
     DrumRepeat {
         slots: [u8; 16],
         latch: bool,
@@ -981,6 +1013,36 @@ pub fn decode(request: Request) -> Result<Decoded, String> {
             max_secs: max_secs.clamp(1.0, 120.0),
         },
         Request::TrackPreviewStop => Decoded::TrackPreviewStop,
+        Request::DjLoad { deck, path, title } => {
+            if deck as usize >= jambox_core::DJ_DECKS {
+                return Err(format!("dj deck {deck} out of range"));
+            }
+            Decoded::DjLoad { deck, path, title }
+        }
+        Request::DjPad { deck, button, down } => {
+            let button = jambox_core::DjButton::parse(&button)
+                .ok_or_else(|| format!("unknown dj button {button:?}"))?;
+            Decoded::Command(Command::Dj(jambox_core::DjCommand::Pad {
+                deck: deck.min(jambox_core::DJ_DECKS as u8 - 1),
+                button,
+                down,
+            }))
+        }
+        Request::DjParam { param, deck, value } => {
+            let param = jambox_core::DjParam::parse(&param, deck)
+                .ok_or_else(|| format!("unknown dj param {param:?}"))?;
+            Decoded::Command(Command::Dj(jambox_core::DjCommand::Param {
+                param,
+                value: if value.is_finite() { value.clamp(0.0, 1.0) } else { param.default_value() },
+            }))
+        }
+        Request::DjLoopLen { deck, exp } => Decoded::Command(Command::Dj(
+            jambox_core::DjCommand::LoopBase {
+                deck: deck.min(jambox_core::DJ_DECKS as u8 - 1),
+                exp: exp.clamp(jambox_core::DJ_LOOP_EXP_MIN, jambox_core::DJ_LOOP_EXP_MAX),
+            },
+        )),
+        Request::DjInfo => Decoded::DjInfo,
         Request::Status => Decoded::StatusRequest,
         Request::Scope { wave, sub_hz } => Decoded::Scope { wave, sub_hz },
         Request::KaossScale {
@@ -1315,6 +1377,38 @@ mod tests {
         assert_eq!(parse_quantize(None), Quantize::Off);
         assert_eq!(parse_quantize(Some("bar")), Quantize::Bar);
         assert_eq!(parse_quantize(Some("beat")), Quantize::Beat);
+    }
+
+    #[test]
+    fn dj_requests_decode_to_commands() {
+        let pad: Request =
+            serde_json::from_str(r#"{"cmd":"dj_pad","deck":1,"button":"sync","down":true}"#)
+                .unwrap();
+        assert!(matches!(
+            decode(pad),
+            Ok(Decoded::Command(Command::Dj(jambox_core::DjCommand::Pad {
+                deck: 1,
+                button: jambox_core::DjButton::Sync,
+                down: true
+            })))
+        ));
+        let param: Request =
+            serde_json::from_str(r#"{"cmd":"dj_param","param":"tempo","deck":0,"value":2.0}"#)
+                .unwrap();
+        assert!(matches!(
+            decode(param),
+            Ok(Decoded::Command(Command::Dj(jambox_core::DjCommand::Param {
+                param: jambox_core::DjParam::Tempo(0),
+                value
+            }))) if value == 1.0
+        ));
+        let bad: Request =
+            serde_json::from_str(r#"{"cmd":"dj_pad","deck":0,"button":"jog","down":true}"#)
+                .unwrap();
+        assert!(decode(bad).is_err());
+        let load: Request =
+            serde_json::from_str(r#"{"cmd":"dj_load","deck":2,"path":"/x.mp3"}"#).unwrap();
+        assert!(decode(load).is_err());
     }
 
     #[test]
