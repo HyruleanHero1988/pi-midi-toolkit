@@ -65,7 +65,7 @@ Three factory starting points, defined in `BR_PRESETS`. The table shows the on-s
 
 ### SWELL
 
-Hint in the code: "Slow brass — hold chords, ride filter." This is the long, blooming pad. Hold three- or four-note chords and keep the keys down so the 0.41 s volume fade-in and the 1.18 s filter fade-in can finish. Then ride the LP slider (TONE page) while the chord holds. The 6.22 s release means the chord keeps singing after you lift. Mid register works well; very low notes plus a chord can fill all 6 voice slots once releases overlap.
+Hint in the code: "Slow brass — hold chords, ride filter." This is the long, blooming pad. Hold three- or four-note chords and keep the keys down so the 0.41 s volume fade-in and the 1.18 s filter fade-in can finish. Then ride **FILTER** (TONE page) while the chord holds. The 6.22 s release means the chord keeps singing after you lift. Mid register works well; very low notes plus a chord can fill all 6 voice slots once releases overlap.
 
 ### ROAR
 
@@ -85,14 +85,14 @@ Hint in the code: "Distant motorway pad — wide, filtered, saturated." This is 
 | SUB | 0.22 | 0.72 | 0.45 |
 | STACK | 0.35 (+12 at 78%) | 0.55 (+12 full, +24 ~3%) | 0.25 (+12 at 50%) |
 | LEVEL | 0.78 (gain 0.78) | 0.85 (gain 0.82) | 0.72 (gain 0.75) |
-| LP | 0.35 (~1886 Hz base) | 0.28 (~2518 Hz) | 0.42 (~1413 Hz) |
+| FILTER | −17% LP (SWELL) | −8% LP (ROAR) | +11% HP (ENGINE) |
 | RES | 0.48 | 0.62 | 0.35 |
-| HP | 0.12 (~201 Hz) | 0.08 (~145 Hz) | 0.22 (~277 Hz) |
 | FIL ENV | 0.72 (peak 6985 Hz) | 0.55 (peak 4386 Hz) | 0.48 (peak 7033 Hz) |
 | FIL A | 0.68 (1.18 s) | 0.35 (0.16 s) | 0.55 (0.54 s) |
 | AMP A | 0.62 (0.41 s) | 0.22 (0.032 s) | 0.48 (0.17 s) |
 | AMP R | 0.88 (6.22 s) | 0.95 (9.12 s) | 0.75 (3.05 s) |
-| PITCH | +~4.2 st (~1.1 s) | +~1.8 st (~0.55 s) | +~5.4 st (~1.3 s) |
+| ATK PITCH | +~4.2 st | +~1.8 st | +~5.4 st |
+| REL PITCH | centre | centre | slight up |
 | BRILL | 0.18 | 0.32 | 0.12 |
 | DRIVE | 0.52 (pre 9.8) | 0.78 (pre 14.7) | 0.65 (pre 12.2) |
 | CHORUS | 0.48 (0.32 Hz, 8.8 ms) | 0.38 (0.28 Hz, 7.6 ms) | 0.72 (0.40 Hz, 11.6 ms) |
@@ -117,18 +117,18 @@ On-screen labels, in order: DETUNE, PWM, UNISON, SPREAD, WIDTH, SUB, STACK, LEVE
 
 ## TONE page
 
-On-screen labels, in order: LP, RES, HP, FIL ENV, FIL A, AMP A, AMP R, PITCH. Think of the filter as a tone knob that can move by itself when you press or release a key. An envelope is just a timed fade: attack is how long it takes to fade in, release is how long it takes to fade out after you lift.
+On-screen labels, in order: **FILTER**, **RES**, **FIL ENV**, **FIL A**, **AMP A**, **AMP R**, **ATK PITCH**, **REL PITCH**. Hardware **K1–K8** on the MPK follow that same order on whichever BR page is selected. Think of the filter as a tone knob that can move by itself when you press or release a key. An envelope is just a timed fade: attack is how long it takes to fade in, release is how long it takes to fade out after you lift.
 
 | Label | Range | What it does | Up / down | For big sounds |
 | --- | --- | --- | --- | --- |
-| LP | 0–1 uses the **same exponential 90 Hz–8 kHz curve as FX LPF** (0 = fully open / transparent, 1 = dark). Resonant **2-pole** with **RES** feedback before the drive chain. FIL ENV still opens the cutoff on attack. | Low-pass: darkness and weight before saturation — unlike the old narrow mapping, full travel is as dramatic as the FX pad filter. | Up: brighter. Down: muffled / distant. | 0 = transparent; use mid settings + FIL ENV for swells. |
+| FILTER | **Bipolar DJ filter** (FX punch curves): centre = **open** (small dead zone, CC 64). **Left** = LP darkens (**same 90 Hz–8 kHz LPF** as FX). **Right** = HP thins (**same 40 Hz–4 kHz SVF HPF** as FX). Status shows `0`, `-85%` (LP), or `+72%` (HP). Resonant **2-pole LP + RES** before drive; HP SVF runs first. Double-tap resets to centre. | One-handed tone sweep like the Kaoss FILTER program. | Left: muffled / distant. Right: thin / motorway. Centre: full brass weight. | FIL ENV still blooms on top of the DJ position. |
 | RES | 0–1 maps to a resonance amount of 0–3.8 (feedback ×0.48 on the filter state, softened with `tanh` so full throw growls without self-oscillation). | Emphasizes the frequencies right around the LP cutoff, adding a focused peak — a honk or growl in the midrange. | Up: more nasal, more growl, more “engine harmonic.” Down: smoother, less pointed. | ROAR sits at 0.62 for a reason. A little resonance is the difference between a pad and a snarl. |
-| HP | 0–1 uses the **same exponential 40 Hz–4 kHz SVF as FX HPF** (0 = bypass, 1 = thin). Runs **before** the resonant LP. | High-pass: removes mud and chest; at extremes matches FX punch HPF strength. | Up: thinner, more distant. Down: full weight (0 = transparent). | Pair with SUB for ROAR; raise for ENGINE “motorway” distance. |
 | FIL ENV | 0–1. At the peak of the fade-in, cutoff is multiplied by 1 + 2.5 × this knob (up to 3.5×), then clamped to 16000 Hz. | How much the filter opens as you hold the note (and closes as you release). At 0, the filter stays on the LP setting. The release of this fade uses AMP R's time, not FIL A. | Up: the note starts darker and blooms brighter. Down: less movement; more static tone. | High FIL ENV plus a slow FIL A is the classic brass swell. SWELL uses 0.72. |
 | FIL A | 0–1 maps exponentially from 0.02 s to 8.0 s. | How long the filter takes to open after you press a key. | Up: a slower brightness swell (more cinematic). Down: the tone opens quickly. | For a slower swell, turn this up. SWELL is already 1.18 s; the top of the knob is 8 s. |
 | AMP A | 0–1 maps exponentially from 0.008 s to 4.5 s. | How long the volume takes to fade in after you press a key. | Up: a slower, softer rise. Down: a faster, more immediate hit. ROAR is 32 ms, almost a switch-on. | Long AMP A plus long FIL A is the slow brass arrival. Short AMP A is the engine already at speed. |
 | AMP R | 0–1 maps exponentially from 0.05 s to 12.0 s. This time also fades the filter closed. | How long volume (and the filter bloom) take to fade out after you lift, or after sustain is released. | Up: a long tail that hangs in the reverb. Down: a quicker stop. | Long tails feel huge, but they also occupy the 6 voice slots. ROAR at 9.12 s needs few notes. |
-| PITCH | **Bipolar**: centre = **0** (no swoop; slider/knob middle, MIDI CC 64). Up to **±11 st** at the ends (`|knob−0.5|×2` magnitude, `^1.2` curve, small centre dead zone). Re-arms on held notes. | Positive: start sharp, glide down. Negative: start flat, glide up. | Away from centre: wider, slower swoop. Centre: in tune from the attack. | Factory presets keep prior positive swoops (mapped onto the top half). Double-tap resets to centre. |
+| ATK PITCH | **Bipolar attack swoop** (engine param 15, unchanged on the wire): centre = **0 st** (CC 64, 6% dead zone). Up to **±11 st** at the ends. Re-arms on held notes when you move the slider. | Positive: start sharp, glide down into the held note. Negative: start flat, glide up. | Away from centre: wider attack portamento. Centre: in tune from the attack. | Factory presets keep legacy positive swoops (mapped onto the top half). Double-tap resets to centre. |
+| REL PITCH | **Bipolar release glide** (param 10): centre = **0 st**. On **note off**, pitch glides **up** or **down** up to **±11 st** over the same time as **AMP R** (amp release). | Mirrors ATK PITCH but on the tail after you lift. | Up: release bends sharp. Down: release falls flat. | Pair with long AMP R for Vangelis-style falls. Double-tap resets to centre. |
 
 ## FX page
 
@@ -156,7 +156,7 @@ Start from ROAR (or ENGINE if you already like the distance). Play few notes in 
 1. Raise SUB toward 0.80–1.00 for more octave-down rumble.
 2. Raise DRIVE toward 0.85–1.00 for exhaust rasp.
 3. Raise RES toward 0.70–0.85 so the filter snarls around the cutoff.
-4. Lower LP a little (from ROAR's 0.28 toward 0.20) if it is still too open.
+4. Nudge **FILTER** left a little (ROAR is already slightly LP) if it is still too open.
 5. Raise UNISON toward 1.00 if you want all four copies fully in.
 6. Keep AMP A short (ROAR's 0.22 is already 32 ms) so it feels like the engine is already at speed.
 
@@ -173,8 +173,8 @@ Start from SWELL. Hold chords and wait for the fade-in to finish before you chan
 
 Start from ENGINE, which is already the distant motorway pad.
 
-1. Lower LP so less treble comes from the dry sound.
-2. Raise HP (ENGINE is already 0.22 / 90 Hz) to thin the close-up bass.
+1. Nudge **FILTER** left so less treble comes from the dry sound.
+2. Nudge **FILTER** right (ENGINE preset is already HP-heavy) to thin the close-up bass.
 3. Raise VERB toward 0.90–1.00.
 4. Raise DAMP so the tail gets darker (closer to ROAR's 0.82 / 1210 Hz, or higher).
 5. Lower BRILL toward 0.05 or below to kill the metallic edge.
@@ -209,7 +209,7 @@ On a `ray` home install, swap the path to `/home/ray/pi-midi-toolkit/bin/jambox-
 - At most **4** unison copies per note, blended continuously. That is still the main CPU cost. If the unit gets noisy or stutters, drop UNISON first, then play fewer overlapping notes.
 - There is no true 8-voice, dual-layer CS-80 mode in this code. One note is one voice, plus unison copies, a sub, and optional octave saws — not two independently patched layers.
 - **DETUNE** and **SPREAD** matter most when more than one unison copy is audible.
-- Filter release is locked to **AMP R**. Pitch swoop time is locked to the **PITCH** amount (the **PITCH** slider also re-arms the swoop on held notes). The dry/wet oscillator mix (62% saw, 38% pulse), the small analog drift, and the limiter have no sliders.
+- Filter release is locked to **AMP R**. **ATK PITCH** attack time scales with swoop amount; **REL PITCH** follows **AMP R** on release. The dry/wet oscillator mix (62% saw, 38% pulse), the small analog drift, and the limiter have no sliders.
 - BR patches are not saved in the session and have no SAVE button. Double-tap restores the **selected preset's** value for that slider, not always SWELL.
 
 Values and labels are from current `master`: `crates/jambox-core/src/br.rs` and the pidi-native BR UI. FX label wiring was fixed in [PR #133](https://github.com/HyruleanHero1988/pi-midi-toolkit/pull/133). [PR #134](https://github.com/HyruleanHero1988/pi-midi-toolkit/pull/134) is open and only adds navigation regression tests; it does not change the FX page.
