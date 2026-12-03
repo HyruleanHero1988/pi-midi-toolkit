@@ -415,7 +415,7 @@ struct BrVoice {
     lp: f32,
     hp: f32,
     lp_state: [f32; 2],
-    hp_state: f32,
+    hp_svf: [f32; 2],
     pedal: bool,
     /// Ramps 0→1 after steal to avoid a click when pitch/envelope restart.
     steal_fade: f32,
@@ -450,7 +450,7 @@ impl BrVoice {
             lp: 0.0,
             hp: 0.0,
             lp_state: [0.0, 0.0],
-            hp_state: 0.0,
+            hp_svf: [0.0; 2],
             pedal: false,
             steal_fade: 1.0,
             drift_phase: 0.0,
@@ -829,7 +829,7 @@ impl BrSynth {
         let keep_filter = if fresh { 0.0 } else { v.filter_env };
         let keep_pitch_env = if fresh { 1.0 } else { v.pitch_env };
         let keep_lp = if fresh { [0.0; 2] } else { v.lp_state };
-        let keep_hp = if fresh { 0.0 } else { v.hp_state };
+        let keep_hp_svf = if fresh { [0.0; 2] } else { v.hp_svf };
 
         v.active = true;
         v.channel = channel;
@@ -863,7 +863,7 @@ impl BrSynth {
         v.lp = 0.0;
         v.hp = 0.0;
         v.lp_state = keep_lp;
-        v.hp_state = keep_hp;
+        v.hp_svf = keep_hp_svf;
         v.pedal = false;
         v.steal_fade = if fresh { 1.0 } else { 0.0 };
     }
@@ -896,9 +896,11 @@ impl BrSynth {
         let pitch_drift = br_pitch_swoop_semis(patch.pitch_env);
         let pitch_atk = 0.03 + pitch_drift.abs().powf(0.82) * 0.32;
 
-        let base_cut = 80.0 + patch.lp_cut.powf(1.4) * 10_500.0;
+        let lp_tone = crate::punch::punch_lpf_tone(patch.lp_cut);
+        let base_cut =
+            crate::punch::punch_lpf_cutoff_hz(lp_tone, sr).clamp(40.0, sr * 0.49);
         let res = patch.lp_res * 3.8;
-        let hp_hz = 20.0 + patch.hp_cut * 320.0;
+        let hp_amt = patch.hp_cut;
         let fil_depth = patch.filter_env;
         let brilliance = patch.brilliance;
 
@@ -972,9 +974,8 @@ impl BrSynth {
 
                 let pitch_mul = ctx.pitch_mul
                     * crate::voice::semis_to_ratio(pitch_drift * v.pitch_env + v.bend_semis);
-                let fil_hz = (base_cut * (1.0 + fil_depth * v.filter_env * 2.5)).clamp(40.0, 16_000.0);
+                let fil_hz = (base_cut * (1.0 + fil_depth * v.filter_env * 2.5)).clamp(40.0, sr * 0.49);
                 let lp_a = one_pole_alpha(fil_hz, sr);
-                let hp_a = one_pole_alpha(hp_hz, sr);
                 let fb = res * 0.48;
 
                 let mut voice_l = 0.0f32;
@@ -1058,14 +1059,22 @@ impl BrSynth {
                     voice_r += voice_r * ring;
                 }
 
-                // Resonant low-pass (2-pole with feedback)
+                // FX-matched SVF HPF, then resonant 2-pole LP (RES feedback).
                 let in_s = (voice_l + voice_r) * 0.5 * v.amp * v.vel * level;
-                v.hp_state += hp_a * (in_s - v.hp_state);
-                let hp_out = in_s - v.hp_state;
+                let (hp_l, hp_b) = {
+                    let (lo, hi) = v.hp_svf.split_at_mut(1);
+                    (&mut lo[0], &mut hi[0])
+                };
+                let hp_out = crate::punch::punch_svf_highpass_sample(in_s, hp_amt, hp_l, hp_b, sr);
                 let lp_in = hp_out + fb * (v.lp_state[0] - v.lp).tanh();
-                v.lp_state[0] += lp_a * (lp_in - v.lp_state[0]);
-                v.lp_state[1] += lp_a * (v.lp_state[0] - v.lp_state[1]);
-                v.lp = v.lp_state[1];
+                if lp_tone >= 0.985 && res < 0.02 {
+                    v.lp = lp_in;
+                    v.lp_state = [lp_in, lp_in];
+                } else {
+                    v.lp_state[0] += lp_a * (lp_in - v.lp_state[0]);
+                    v.lp_state[1] += lp_a * (v.lp_state[0] - v.lp_state[1]);
+                    v.lp = v.lp_state[1];
+                }
                 v.hp = hp_out;
 
                 if v.steal_fade < 1.0 {
@@ -1925,7 +1934,7 @@ mod tests {
     #[test]
     fn br_res_knob_changes_filter_peak() {
         let sr = 48_000.0;
-        let cutoff = 80.0 + 0.35f32.powf(1.4) * 10_500.0;
+        let cutoff = crate::punch::punch_lpf_cutoff_hz(crate::punch::punch_lpf_tone(0.35), sr);
         let l0 = br_render_hold(sr, |br| br.set_param(9, 0.0));
         let l1 = br_render_hold(sr, |br| br.set_param(9, 1.0));
         let e0 = goertzel_peak(&l0[4_800..], sr, cutoff, 120.0);
@@ -2183,5 +2192,124 @@ mod tests {
                 }
             }
         }
+    }
+
+  fn flat_voice_render(sr: f32, patch_fn: impl Fn(&mut BrSynth)) -> Vec<f32> {
+        let mut br = BrSynth::new(sr);
+        br.set_param(13, 0.0);
+        br.set_param(14, 0.0);
+        br.set_param(12, 0.0);
+        br.set_param(11, 0.0);
+        br.set_param(9, 0.0);
+        br.set_param(16, 0.0);
+        br.set_param(17, 0.0);
+        br.set_param(18, 0.0);
+        br.set_param(19, 0.0);
+        br.set_param(20, 0.0);
+        patch_fn(&mut br);
+        br.note_on(0, 76, 110);
+        let mut l = vec![0.0f32; (sr * 0.2) as usize];
+        let mut r = vec![0.0f32; l.len()];
+        br.render_split_stereo(&mut l, &mut r, test_ctx(sr));
+        l
+    }
+
+    fn hf_lf_ratio(buf: &[f32], sr: f32) -> (f32, f32) {
+        let hi = goertzel_peak(buf, sr, 5_500.0, 700.0);
+        let lo = goertzel_peak(buf, sr, 220.0, 90.0);
+        (hi, lo)
+    }
+
+    fn fx_lpf_hf_lf_ratio(amount: f32, sr: f32) -> f32 {
+        let mut buf = vec![0.0f32; 4096];
+        for (i, s) in buf.iter_mut().enumerate() {
+            *s = if i % 2 == 0 { 0.75 } else { -0.75 };
+        }
+        let tone = crate::punch::punch_lpf_tone(amount);
+        let mut lp = 0.0;
+        let mut bp = 0.0;
+        for s in buf.iter_mut() {
+            *s = crate::punch::punch_svf_lowpass_sample(*s, tone, &mut lp, &mut bp, sr);
+        }
+        let (hi, lo) = hf_lf_ratio(&buf[512..], sr);
+        hi / lo.max(1e-9)
+    }
+
+    #[test]
+    fn br_lp_open_and_hp_down_are_transparent() {
+        let sr = 48_000.0;
+        let open = flat_voice_render(sr, |br| {
+            br.set_param(8, 0.0);
+            br.set_param(10, 0.0);
+        });
+        let body = &open[(sr * 0.05) as usize..];
+        let (hi, lo) = hf_lf_ratio(body, sr);
+        assert!(hi > lo * 0.08, "open LP should pass highs (hi={hi}, lo={lo})");
+    }
+
+    #[test]
+    fn br_lp_dark_matches_fx_lpf_attenuation() {
+        let sr = 48_000.0;
+        let fx_ratio = fx_lpf_hf_lf_ratio(1.0, sr);
+        let br = flat_voice_render(sr, |br| {
+            br.set_param(8, 1.0);
+            br.set_param(10, 0.0);
+        });
+        let body = &br[(sr * 0.05) as usize..];
+        let (hi, lo) = hf_lf_ratio(body, sr);
+        let br_ratio = hi / lo.max(1e-9);
+        assert!(
+            br_ratio <= fx_ratio * 1.4 + 0.05,
+            "BR LP=1 should darken like FX LPF (br={br_ratio}, fx={fx_ratio})"
+        );
+        let open_br = flat_voice_render(sr, |br| {
+            br.set_param(8, 0.0);
+            br.set_param(10, 0.0);
+        });
+        let (hi_o, lo_o) = hf_lf_ratio(&open_br[(sr * 0.05) as usize..], sr);
+        assert!(
+            hi_o / lo_o.max(1e-9) > br_ratio * 2.5,
+            "LP=0 should be much brighter than LP=1"
+        );
+    }
+
+    #[test]
+    fn br_hp_matches_fx_hpf_attenuation() {
+        let sr = 48_000.0;
+        let amt = 0.85;
+        let fx_lo_cut = |amount: f32| -> f32 {
+            let mut buf = vec![0.0f32; 4096];
+            for (i, s) in buf.iter_mut().enumerate() {
+                *s = if i % 2 == 0 { 0.75 } else { -0.75 };
+            }
+            let mut lp = 0.0;
+            let mut bp = 0.0;
+            for s in buf.iter_mut() {
+                *s = crate::punch::punch_svf_highpass_sample(*s, amount, &mut lp, &mut bp, sr);
+            }
+            goertzel_peak(&buf[512..], sr, 120.0, 80.0)
+        };
+        let fx_open = fx_lo_cut(0.0);
+        let fx_hi = fx_lo_cut(amt);
+        let fx_frac = fx_hi / fx_open.max(1e-9);
+
+        let br_body = |hp: f32| {
+            let br = flat_voice_render(sr, |br| {
+                br.set_param(8, 0.0);
+                br.set_param(10, hp);
+            });
+            goertzel_peak(&br[(sr * 0.05) as usize..], sr, 120.0, 80.0)
+        };
+        let br_open = br_body(0.0);
+        let br_hi = br_body(amt);
+        let br_frac = br_hi / br_open.max(1e-9);
+        assert!(
+            br_frac <= fx_frac * 1.35 + 0.05,
+            "BR HP should cut bass like FX HPF (br_frac={br_frac}, fx_frac={fx_frac})"
+        );
+        assert!(
+            br_hi < br_open * 0.65,
+            "HP=0.85 should attenuate lows vs HP=0 (br_hi={br_hi}, open={br_open})"
+        );
     }
 }

@@ -69,7 +69,9 @@ pub use punch::{
     punch_index_for_pad_note,
     punch_slot_has_grid, PunchBufferPrio, PunchGridMode, PunchRack, PunchRptMode, PunchSource, PUNCH_CRUSH, PUNCH_DROP,
     PUNCH_GRID_BEATS, PUNCH_GRID_LABELS, PUNCH_GRID_TICKS, PUNCH_HPF, PUNCH_KNOB_CCS, PUNCH_LABELS,
-    PUNCH_LPF, PUNCH_PAD_COUNT, PUNCH_PAD_NOTES, PUNCH_RPT, PUNCH_SEND, PUNCH_SLICE, PUNCH_TAPE,
+    punch_hpf_cutoff_hz, punch_lpf_cutoff_hz, punch_lpf_tone, punch_svf_highpass_sample,
+    punch_svf_lowpass_sample, PUNCH_LPF, PUNCH_PAD_COUNT, PUNCH_PAD_NOTES, PUNCH_RPT, PUNCH_SEND,
+    PUNCH_SLICE, PUNCH_TAPE,
 };
 pub use drums::{
     drum_model_for_note, live_tone, preview_drum, DrumKit, DrumMacros, DrumModel, DRUM_MODEL_COUNT,
