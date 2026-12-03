@@ -53,7 +53,7 @@ What makes this sound big is several slightly out-of-tune copies of each note (u
 
 ## How to open and play it
 
-1. **Open BR from the HOME tile.** The tile is labeled **BR**. PR #132 (still open) removes BR from the top jam tab row so HOME stays the primary entry. Until that lands, `master` may also show a BR tab in the top row beside SYN, FM, SEQ, PAD, KAO, and CHD — that extra tab can crowd **REC** on the 800×480 bar.
+1. **Open BR from the HOME tile.** The tile is labeled **BR**. BR is **not** in the top jam tab row (SYN, FM, SEQ, PAD, KAO, CHD) so **POWER** and **REC** stay fully visible on the 800×480 bar (landed in PR #132).
 2. **Pick a preset, then a page.** SWELL, ROAR, and ENGINE sit on the left; OSC, TONE, and FX on the right. Picking a preset reloads every slider from that factory patch and writes the preset hint on the status line (for example `SWELL — Slow brass — hold chords, ride filter`).
 3. **Play from the keybed or the on-screen keyboard.** OCT- and OCT+ shift the on-screen keys. If a hardware keybed is connected, the on-screen keys do not play. Playing harder is louder (velocity). A sustain pedal holds notes. Hardware knobs 1–8 follow the sliders on the current page, in the same order as on screen. On FX, knobs 7 and 8 do nothing because those two rows are blank.
 
@@ -197,7 +197,7 @@ Start from **ENGINE** or widen **ROAR**.
 - Filter release follows **AMP R**. Pitch swoop time follows **PITCH** amount. Oscillator mix 62/38 and the limiter have no sliders.
 - BR patches are not session-saved; no SAVE button. **Double-tap** (within 300 ms) restores the **selected preset's** value for that slider, not always SWELL.
 
-Values and behavior are from `crates/jambox-core/src/br.rs` and the pidi-native BR UI as of PR #133. Navigation note for the top jam row follows PR #132 (open).
+Values and behavior are from `crates/jambox-core/src/br.rs` and the pidi-native BR UI as of PR #133.
 
 ## Sources
 

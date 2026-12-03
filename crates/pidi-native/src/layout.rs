@@ -5327,6 +5327,48 @@ mod tests {
     }
 
     #[test]
+    fn jam_modes_exclude_br_from_top_nav() {
+        assert!(
+            !JAM_MODES.contains(&UiMode::Br),
+            "BR is HOME-tile only; jam row must not include it: {:?}",
+            JAM_MODES
+                .iter()
+                .map(|m| m.label())
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(JAM_MODES.len(), 6);
+        assert!(
+            HOME_TILES.iter().any(|(mode, _, _)| *mode == UiMode::Br),
+            "BR must remain on the HOME grid"
+        );
+    }
+
+    #[test]
+    fn layout_audit_rec_clears_jam_tabs_on_800x480() {
+        let layout = Layout::new();
+        assert_eq!(layout.nav.w, SCREEN_W);
+        let rec = layout.nav_chrome_rec();
+        let power = layout.nav_power();
+        assert!(
+            rec.x >= power.x + power.w,
+            "REC should sit to the right of POWER"
+        );
+        for (i, mode) in JAM_MODES.iter().enumerate() {
+            let jam = layout.nav_jam(i);
+            assert_on_screen(&mode.label(), jam);
+            assert!(
+                jam.x >= rec.x + rec.w,
+                "{:?} jam tab {jam:?} overlaps REC {rec:?}"
+            );
+        }
+        let last = layout.nav_jam(JAM_MODES.len() - 1);
+        assert!(
+            last.x + last.w <= SCREEN_W,
+            "rightmost jam tab should fit on screen"
+        );
+    }
+
+    #[test]
     fn layout_audit_status_bar_below_nav() {
         let layout = Layout::new();
         assert_eq!(layout.nav.h, NAV_BAR_H);
