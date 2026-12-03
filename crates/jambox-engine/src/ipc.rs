@@ -149,6 +149,7 @@ fn dj_status_reply(s: &jambox_core::DjStatus, info_gen: u32) -> jambox_protocol:
         duration_sec: d.duration_sec,
         cue_sec: d.cue_sec,
         bpm: if d.has_grid { d.effective_bpm } else { 0.0 },
+        track_bpm: if d.has_grid { d.bpm } else { 0.0 },
         beat: d.beat,
         tempo_pct: d.tempo_pct,
         level: d.level,

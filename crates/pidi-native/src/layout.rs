@@ -4524,13 +4524,26 @@ impl Layout {
         Rect {
             x: area.x,
             y: area.y + 2,
-            w: area.w - Self::dj_bpm_w() - 8,
+            w: area.w - Self::dj_bpm_w() - Self::DJ_TEMPO_W - 16,
             h: 20,
         }
     }
 
+    /// Current BPM with the track's own in brackets: "120.0 (107.0)".
     const fn dj_bpm_w() -> i32 {
         176
+    }
+
+    /// TEMPO % ("+12.1%"), between the title and the BPM.
+    const DJ_TEMPO_W: i32 = 92;
+
+    pub fn dj_tempo_rect(&self, deck: usize) -> Rect {
+        let bpm = self.dj_bpm_rect(deck);
+        Rect {
+            x: bpm.x - 8 - Self::DJ_TEMPO_W,
+            w: Self::DJ_TEMPO_W,
+            ..bpm
+        }
     }
 
     pub fn dj_bpm_rect(&self, deck: usize) -> Rect {
@@ -5751,6 +5764,7 @@ mod tests {
             out.push((format!("load {deck}"), layout.dj_load_btn(deck)));
             out.push((format!("title {deck}"), layout.dj_title_rect(deck)));
             out.push((format!("bpm {deck}"), layout.dj_bpm_rect(deck)));
+            out.push((format!("tempo {deck}"), layout.dj_tempo_rect(deck)));
             out.push((format!("overview {deck}"), layout.dj_overview_rect(deck)));
             for beat in 0..4 {
                 out.push((format!("beat {deck}.{beat}"), layout.dj_beat_cell(deck, beat)));
@@ -5822,6 +5836,7 @@ mod tests {
             for (label, other) in [
                 ("title", layout.dj_title_rect(d)),
                 ("bpm", layout.dj_bpm_rect(d)),
+                ("tempo", layout.dj_tempo_rect(d)),
                 ("load", layout.dj_load_btn(d)),
                 ("chip", layout.dj_loop_chip(d)),
                 ("time", layout.dj_time_rect(d)),

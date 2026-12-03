@@ -514,6 +514,10 @@ impl Outbox {
         self.reliable.push_back(Request::DjSeek { deck, pos });
     }
 
+    pub fn dj_tempo_nudge(&mut self, deck: u8, delta: f32) {
+        self.reliable.push_back(Request::DjTempoNudge { deck, delta });
+    }
+
     pub fn dj_info(&mut self) {
         self.reliable.push_back(Request::DjInfo);
     }

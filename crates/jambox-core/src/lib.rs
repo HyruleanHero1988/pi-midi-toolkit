@@ -85,7 +85,7 @@ pub use punch::{
 };
 pub use dj::{
     crossfader_gains, dj_grid_cell, dj_pad_for_note, loop_beats, loop_label, master_gain,
-    tempo_ratio, xfade_from_knob, DjButton, DjCommand, DjDeckStatus, DjFilter, DjMixer, DjParam,
+    tempo_ratio, tempo_ratio_unclamped, tempo_unit, xfade_from_knob, DjButton, DjCommand, DjDeckStatus, DjFilter, DjMixer, DjParam,
     DjStatus, DjTrack, DJ_DECKS, DJ_DEFAULT_LEVEL, DJ_DEFAULT_MASTER, DJ_KNOB_PARAMS,
     DJ_LOOP_EXP_DEFAULT, DJ_LOOP_EXP_MAX, DJ_LOOP_EXP_MIN, DJ_ROLL_HOLD_SEC, DJ_TEMPO_RANGE,
     DJ_XFADE_KNOB_HI, DJ_XFADE_KNOB_LO,

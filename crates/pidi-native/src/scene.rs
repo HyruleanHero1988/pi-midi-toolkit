@@ -4249,7 +4249,14 @@ fn draw_dj(scene: &mut Scene, model: &NativeModel) {
                     (crate::dj::deck_color(d as usize), Some(0.5))
                 }
             };
-            draw_row_slider(scene, layout.dj_slider(index), &label, value, color, bipolar);
+            draw_row_slider(
+                scene,
+                layout.dj_slider(index),
+                &label,
+                value.clamp(0.0, 1.0),
+                color,
+                bipolar,
+            );
         }
     }
     for index in 0..8 {
@@ -4335,14 +4342,27 @@ fn draw_dj_deck(scene: &mut Scene, model: &NativeModel, deck: usize) {
         "-- BPM".to_string()
     } else if !st.loaded {
         String::new()
-    } else if st.synced {
-        format!("SYNC {:.1}", st.bpm)
+    } else if st.track_bpm > 0.0 {
+        // Playing tempo, then the track's own: "120.0 (107.0)".
+        format!("{:.1} ({:.1})", st.bpm, st.track_bpm)
     } else {
         format!("{:.1} BPM", st.bpm)
     };
+    let live_color = if st.synced { 0x83a598 } else { 0xebdbb2 };
     if !bpm.is_empty() {
-        let bpm_color = if st.synced { 0x83a598 } else { 0xebdbb2 };
-        text_right(scene, layout.dj_bpm_rect(deck), &bpm, bpm_color, 2);
+        text_right(scene, layout.dj_bpm_rect(deck), &bpm, live_color, 2);
+    }
+    if st.loaded {
+        let pct = crate::dj::tempo_slider_index(deck)
+            .map(|index| model.dj.shown_slider(&model.status.dj, index))
+            .map(|unit| (jambox_core::tempo_ratio_unclamped(unit as f64) - 1.0) * 100.0)
+            .unwrap_or(0.0);
+        let color = if pct.abs() < 0.05 && !st.synced {
+            0x928374
+        } else {
+            live_color
+        };
+        text_right(scene, layout.dj_tempo_rect(deck), &format!("{pct:+.1}%"), color, 2);
     }
 
     let wave = layout.dj_overview_rect(deck);
@@ -6098,6 +6118,7 @@ mod tests {
                     duration_sec: 899.0,
                     cue_sec: if extreme { 897.0 } else { 0.0 },
                     bpm: 187.9,
+                    track_bpm: 174.0,
                     beat: 3.5,
                     tempo_pct: 8.0,
                     level: 1.0,
@@ -6212,6 +6233,7 @@ mod tests {
                         boxes.push(layout.dj_load_btn(deck));
                         boxes.push(layout.dj_title_rect(deck));
                         boxes.push(layout.dj_bpm_rect(deck));
+                        boxes.push(layout.dj_tempo_rect(deck));
                         boxes.push(layout.dj_time_rect(deck));
                         boxes.push(layout.dj_loop_chip(deck));
                         assert!(
@@ -6237,10 +6259,10 @@ mod tests {
         let scene = build(&model);
         let chip = model.layout.dj_loop_chip(0);
         let chars = scene.glyphs.iter().filter(|g| center_in(g, chip)).count();
-        assert_eq!(chars, "LOOP 1/16".chars().count());
+        assert_eq!(chars, "LOOP 1/32".chars().count());
         let st = &model.status.dj.decks[0];
         assert_eq!(crate::dj::pad_label(st, 0, jambox_core::DjButton::Cue), "A HALVE");
-        assert_eq!(crate::dj::pad_label(st, 0, jambox_core::DjButton::Loop), "A ROLL 1/16");
+        assert_eq!(crate::dj::pad_label(st, 0, jambox_core::DjButton::Loop), "A ROLL 1/32");
     }
 
     #[test]
@@ -6254,13 +6276,44 @@ mod tests {
                 .count()
         };
         let mut model = dj_model(FontStyle::Retro, DjCase::Loaded);
-        assert_eq!(bpm_text(&model, 0), "187.9 BPM".len(), "real analysis result");
+        assert_eq!(bpm_text(&model, 0), "187.9 (174.0)".len(), "real analysis result");
         model.status.dj.decks[0].bpm = 0.0;
         assert_eq!(bpm_text(&model, 0), "-- BPM".len(), "no pulse found");
         model.dj.info.decks[1].loading = true;
         assert_eq!(bpm_text(&model, 1), "-- BPM".len(), "still analysing");
         let empty = dj_model(FontStyle::Retro, DjCase::Empty);
         assert_eq!(bpm_text(&empty, 0), 0, "empty deck shows nothing");
+    }
+
+    #[test]
+    fn dj_deck_shows_tempo_percent_and_the_original_bpm() {
+        let text_in_rect = |model: &NativeModel, rect: Rect| {
+            build(model)
+                .glyphs
+                .iter()
+                .filter(|g| center_in(g, rect))
+                .count()
+        };
+        let mut model = dj_model(FontStyle::Retro, DjCase::Loaded);
+        let st = &mut model.status.dj.decks[1];
+        st.bpm = 120.0;
+        st.track_bpm = 107.0;
+        st.tempo_pct = 12.149;
+        st.synced = true;
+        let layout = model.layout;
+        assert_eq!(text_in_rect(&model, layout.dj_bpm_rect(1)), "120.0 (107.0)".len());
+        assert_eq!(text_in_rect(&model, layout.dj_tempo_rect(1)), "+12.1%".len());
+        let index = crate::dj::tempo_slider_index(1).unwrap();
+        assert_eq!(
+            crate::dj::slider_label(index, model.dj.shown_slider(&model.status.dj, index)),
+            "B TEMPO +12.1%"
+        );
+        // Past the ±16 % range the fader pins but the readout stays true.
+        model.status.dj.decks[1].tempo_pct = 25.0;
+        let shown = model.dj.shown_slider(&model.status.dj, index);
+        assert!(shown > 1.0);
+        assert_eq!(crate::dj::slider_label(index, shown), "B TEMPO +25.0%");
+        assert_eq!(text_in_rect(&model, layout.dj_tempo_rect(1)), "+25.0%".len());
     }
 
     #[test]

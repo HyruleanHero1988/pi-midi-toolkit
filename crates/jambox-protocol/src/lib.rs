@@ -208,7 +208,7 @@ pub enum Request {
         deck: u8,
         value: f32,
     },
-    /// Loop length as a power of two in beats (−4 = 1/16 … 3 = 8 beats).
+    /// Loop length as a power of two in beats (−5 = 1/32 … 3 = 8 beats).
     DjLoopLen {
         deck: u8,
         exp: i8,
@@ -217,6 +217,12 @@ pub enum Request {
     DjSeek {
         deck: u8,
         pos: f32,
+    },
+    /// Move TEMPO by `delta` of fader travel from its current value (touch
+    /// drag); ends continuous sync.
+    DjTempoNudge {
+        deck: u8,
+        delta: f32,
     },
     /// Track titles, BPM, and waveform overviews (changes rarely; see `info_gen`).
     DjInfo,
@@ -408,9 +414,7 @@ pub enum Request {
     },
     /// Fan-out UI automation (lab harness). Engine relays to every connected
     /// client; pidi-native handles `seq_rec` / `seq_clear` / `seq_dump` / …
-    Ui {
-        action: String,
-    },
+    Ui { action: String },
 }
 
 fn default_preview_secs() -> f32 {
@@ -545,7 +549,9 @@ pub enum Response {
     Scope(ScopeReply),
     DjInfo(DjInfoReply),
     /// Relayed UI automation action (see [`Request::Ui`]).
-    Ui { action: String },
+    Ui {
+        action: String,
+    },
 }
 
 /// Live ALSA/cpal devices for the Settings OUT / IN pickers.
@@ -708,6 +714,9 @@ pub struct DjDeckStatusReply {
     /// Tempo after varispeed; 0 without a beat grid.
     #[serde(default)]
     pub bpm: f32,
+    /// The track's own detected tempo; 0 without a beat grid.
+    #[serde(default)]
+    pub track_bpm: f32,
     /// Beats since the grid origin (fractional). Meaningful only with a grid.
     #[serde(default)]
     pub beat: f32,
@@ -768,6 +777,9 @@ mod tests {
         let decoded: Request =
             serde_json::from_str(r#"{"cmd":"dj_seek","deck":1,"pos":0.5}"#).unwrap();
         assert!(matches!(decoded, Request::DjSeek { deck: 1, pos } if pos == 0.5));
+        let decoded: Request =
+            serde_json::from_str(r#"{"cmd":"dj_tempo_nudge","deck":0,"delta":-0.25}"#).unwrap();
+        assert!(matches!(decoded, Request::DjTempoNudge { deck: 0, delta } if delta == -0.25));
     }
 
     #[test]
@@ -795,7 +807,9 @@ mod tests {
         });
         let json = serde_json::to_string(&reply).unwrap();
         let back: Response = serde_json::from_str(&json).unwrap();
-        assert!(matches!(back, Response::DjInfo(info) if info.gen == 3 && info.decks[0].bpm == 128.0));
+        assert!(
+            matches!(back, Response::DjInfo(info) if info.gen == 3 && info.decks[0].bpm == 128.0)
+        );
     }
 
     #[test]

@@ -37,6 +37,8 @@ pub struct DjUi {
     seek_local: [Option<(f32, Instant)>; 2],
     /// First LOAD tap, waiting to see whether a second one makes it a restart.
     load_tap: Option<(u8, Instant)>,
+    /// TEMPO slider under a finger: slider index and the last x sent.
+    tempo_drag: Option<(usize, i32)>,
 }
 
 /// What a LOAD tap did.
@@ -78,8 +80,17 @@ pub fn slider_value(status: &DjStatusReply, index: usize) -> f32 {
         DjParam::Master => status.master,
         DjParam::Level(d) => status.decks[d as usize].level,
         DjParam::Filter(d) => status.decks[d as usize].filter,
-        DjParam::Tempo(d) => status.decks[d as usize].tempo,
+        // From the % so a SYNC value past the range is not pinned to 0..1.
+        DjParam::Tempo(d) => {
+            jambox_core::tempo_unit(1.0 + status.decks[d as usize].tempo_pct as f64 / 100.0) as f32
+        }
     }
+}
+
+pub fn tempo_slider_index(deck: usize) -> Option<usize> {
+    DJ_KNOB_PARAMS
+        .iter()
+        .position(|p| *p == DjParam::Tempo(deck as u8))
 }
 
 /// Short label with the live value, in knob order.
@@ -102,7 +113,7 @@ pub fn slider_label(index: usize, value: f32) -> String {
         DjParam::Tempo(d) => format!(
             "{} TEMPO {:+.1}%",
             deck_letter(d as usize),
-            (jambox_core::tempo_ratio(value) - 1.0) * 100.0
+            (jambox_core::tempo_ratio_unclamped(value as f64) - 1.0) * 100.0
         ),
     }
 }
@@ -170,6 +181,38 @@ impl DjUi {
         };
         self.slider_local[index] = Some((value, Instant::now()));
         outbox.dj_param(param, value);
+    }
+
+    /// TEMPO touch is relative like the knob: touching sends nothing, and a
+    /// drag moves the value from where it is (e.g. the SYNC result).
+    pub fn start_tempo_drag(&mut self, index: usize, px: i32) {
+        self.tempo_drag = Some((index, px));
+    }
+
+    pub fn drag_tempo(
+        &mut self,
+        status: &DjStatusReply,
+        index: usize,
+        px: i32,
+        width: i32,
+        outbox: &mut Outbox,
+    ) {
+        let Some(DjParam::Tempo(deck)) = DJ_KNOB_PARAMS.get(index).copied() else {
+            return;
+        };
+        let last = match self.tempo_drag {
+            Some((i, last)) if i == index => last,
+            _ => px,
+        };
+        self.tempo_drag = Some((index, px));
+        let delta = (px - last) as f32 / width.max(1) as f32;
+        if delta == 0.0 {
+            return;
+        }
+        let from = self.shown_slider(status, index);
+        let to = (from + delta).clamp(from.min(0.0), from.max(1.0));
+        self.slider_local[index] = Some((to, Instant::now()));
+        outbox.dj_tempo_nudge(deck, delta);
     }
 
     pub fn reset_slider(&mut self, index: usize, outbox: &mut Outbox) {
