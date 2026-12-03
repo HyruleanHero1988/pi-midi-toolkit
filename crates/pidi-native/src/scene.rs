@@ -1213,9 +1213,15 @@ fn draw_kaoss(scene: &mut Scene, model: &NativeModel) {
         let oct_wide =
             kaoss_ui::ROOT_OCTAVE_MIDI.len() + (model.kaoss_octaves as usize).saturating_sub(1);
         let midi_dim = !model.kaoss_out.includes_usb();
+        let view = grid.viewport;
+        // The clip trims tile fills, but it keeps any glyph that is partly inside,
+        // so a half-scrolled row only gets text that fits wholly in the grid.
+        // Otherwise cut names land on the filter chips or the fav strip.
+        let text_fits = |top: i32, h: i32| top >= view.y && top + h <= view.y + view.h;
+        scene.set_clip(view);
         for index in grid.visible_range(model.kaoss_picker_scroll) {
             let cell = grid.cell_rect(index, model.kaoss_picker_scroll);
-            if cell.y + cell.h < grid.viewport.y || cell.y > grid.viewport.y + grid.viewport.h {
+            if cell.y + cell.h < view.y || cell.y > view.y + view.h {
                 continue;
             }
             let on = if matches!(kind, kaoss_ui::KaossPicker::Octave) {
@@ -1242,17 +1248,27 @@ fn draw_kaoss(scene: &mut Scene, model: &NativeModel) {
             };
             scene.button(cell, fill);
             let label = kaoss_ui::picker_label(kind, index, model.kaoss_show_all, filter);
-            scene.text_centered(cell, &label, 0xffffff, 2);
+            let label_h = scene.measure_text(&label, 2).1;
+            if text_fits(cell.y + (cell.h - label_h).max(0) / 2, label_h) {
+                scene.text_centered(cell, &label, 0xffffff, 2);
+            }
             if matches!(kind, kaoss_ui::KaossPicker::Program) {
                 let prog = kaoss_ui::program_at(model.kaoss_show_all, filter, index);
-                scene.text(
-                    cell.x + 4,
-                    cell.y + 4,
-                    prog.family_tag(),
-                    if on { 0xfbf1c7 } else { 0xebdbb2 },
-                );
+                let tag = prog.family_tag();
+                let tag_h = scene
+                    .measure_text(tag, scene.font_style.default_text_scale())
+                    .1;
+                if text_fits(cell.y + 4, tag_h) {
+                    scene.text(
+                        cell.x + 4,
+                        cell.y + 4,
+                        tag,
+                        if on { 0xfbf1c7 } else { 0xebdbb2 },
+                    );
+                }
             }
         }
+        scene.clear_clip();
     } else {
         let prog = kaoss_ui::program(model.kaoss_program);
         scene.fill_rect(layout.kaoss, 0x08040a);
@@ -1380,15 +1396,25 @@ fn draw_kaoss(scene: &mut Scene, model: &NativeModel) {
     }
 
     if layout.kaoss_prog.w > 0 {
-        scene.button(layout.kaoss_prog, prog.chrome_color());
-        scene.text_centered(layout.kaoss_prog, prog.label, 0xffffff, 2);
-        // Tiny family chip so LEAD vs ECHO is obvious without opening PROG.
-        scene.text(
-            layout.kaoss_prog.x + 4,
-            layout.kaoss_prog.y + 2,
-            prog.family_tag(),
-            0xfbf1c7,
-        );
+        let button = layout.kaoss_prog;
+        let tag = prog.family_tag();
+        scene.button(button, prog.chrome_color());
+        // Tiny family chip so LEAD vs ECHO (and FX PAN vs MIDI PAN) is obvious
+        // without opening PROG. The name is centered in the band under the chip
+        // so a long name or a wide tag ("MIDI") never runs into it.
+        scene.text(button.x + 4, button.y + 2, tag, 0xfbf1c7);
+        let tag_h = scene
+            .measure_text(tag, scene.font_style.default_text_scale())
+            .1;
+        // +2 gap: smooth glyph quads reach a pixel past the measured line height.
+        let tag_bottom = 2 + tag_h + 2;
+        let name_band = Rect {
+            x: button.x,
+            y: button.y + tag_bottom,
+            w: button.w,
+            h: button.h - tag_bottom,
+        };
+        scene.text_centered(name_band, prog.label, 0xffffff, 2);
         scene.button(layout.kaoss_scale, 0x458588);
         scene.text_centered(layout.kaoss_scale, scale.label, 0xffffff, 2);
         scene.button(layout.kaoss_key, 0x3c3836);
@@ -6652,5 +6678,165 @@ mod tests {
             .any(|q| q.color == 0x8ec07c && q.w <= 3.0 && q.h > 200.0);
         assert!(playhead, "horizontal roll should keep a tall playhead");
         assert!(scene.color.len() > 8);
+    }
+
+    fn glyphs_overlap(a: &GlyphQuad, b: &GlyphQuad) -> bool {
+        let (ax0, ay0, ax1, ay1) = glyph_box(a);
+        let (bx0, by0, bx1, by1) = glyph_box(b);
+        // Ignores 1px antialias touching, same as the FM screen check.
+        ax1.min(bx1) - ax0.max(bx0) > 1.5 && ay1.min(by1) - ay0.max(by0) > 1.5
+    }
+
+    fn program_index(id: &str) -> usize {
+        kaoss_ui::KAOSS_PROGRAMS
+            .iter()
+            .position(|p| p.id == id)
+            .unwrap()
+    }
+
+    #[test]
+    fn kaoss_prog_picker_text_fits_and_never_overlaps() {
+        let kind = kaoss_ui::KaossPicker::Program;
+        for style in [FontStyle::Retro, FontStyle::Smooth] {
+            for show_all in [false, true] {
+                for filter in kaoss_ui::KaossProgramFilter::ALL {
+                    let mut model = NativeModel::new();
+                    let mut out = Outbox::new();
+                    model.font_style = style;
+                    model.set_mode(UiMode::Kaoss);
+                    let prog = model.layout.kaoss_prog;
+                    model.finger_down(1, prog.x + prog.w / 2, prog.y + prog.h / 2, &mut out);
+                    model.finger_up(1, &mut out);
+                    assert_eq!(model.kaoss_picker, Some(kind));
+                    model.kaoss_show_all = show_all;
+                    model.kaoss_prog_filter = filter;
+                    model.kaoss_prog_favs[0] = program_index("sweep") as u16;
+                    model.kaoss_prog_favs[1] = program_index("pan") as u16;
+                    model.kaoss_prog_favs[2] = kaoss_ui::KAOSS_FAV_EMPTY;
+                    let layout = model.layout;
+                    let n = kaoss_ui::picker_count(kind, show_all, filter);
+                    let grid = layout.kaoss_picker_grid(kind, n, show_all);
+                    let mut seen = vec![false; n];
+                    let mut scroll = 0;
+                    loop {
+                        model.kaoss_picker_scroll = scroll;
+                        let scene = build(&model);
+                        let tag = format!("{style:?} all={show_all} {filter:?} scroll={scroll}");
+
+                        let mut rects = Vec::new();
+                        for (index, shown) in seen.iter_mut().enumerate() {
+                            let cell = grid.cell_rect(index, scroll);
+                            let view = grid.viewport;
+                            if cell.y < view.y || cell.y + cell.h > view.y + view.h {
+                                continue;
+                            }
+                            *shown = true;
+                            let prog = kaoss_ui::program_at(show_all, filter, index);
+                            assert!(
+                                scene.measure_text(prog.label, 2).0 <= cell.w - 4,
+                                "{tag}: tile {} is clipped",
+                                prog.label
+                            );
+                            rects.push((cell, format!("{} tile", prog.display_label())));
+                        }
+                        for slot in 0..kaoss_ui::KAOSS_FAV_SLOTS {
+                            let cell = layout.kaoss_fav_cell(slot);
+                            let fav = model.kaoss_prog_favs[slot];
+                            if fav != kaoss_ui::KAOSS_FAV_EMPTY {
+                                let name = kaoss_ui::program(fav as usize).display_label();
+                                assert!(
+                                    scene.measure_text(&name, 1).0 <= cell.w - 4,
+                                    "{tag}: fav {name} is clipped"
+                                );
+                            }
+                            rects.push((cell, format!("fav F{}", slot + 1)));
+                        }
+                        for (i, _) in kaoss_ui::KaossProgramFilter::ALL.iter().enumerate() {
+                            rects.push((layout.kaoss_prog_filter_chip(i), format!("chip {i}")));
+                        }
+                        rects.push((layout.kaoss_prog, "PROG".into()));
+
+                        let mut owned_all: Vec<&GlyphQuad> = Vec::new();
+                        for (rect, what) in &rects {
+                            let owned: Vec<&GlyphQuad> = scene
+                                .glyphs
+                                .iter()
+                                .filter(|g| center_in(g, *rect))
+                                .collect();
+                            assert!(!owned.is_empty(), "{tag}: {what} has no text");
+                            for g in &owned {
+                                assert!(
+                                    inside(g, *rect),
+                                    "{tag}: {what} text spills out of {rect:?}: {:?}",
+                                    glyph_box(g)
+                                );
+                            }
+                            owned_all.extend(owned);
+                        }
+                        for (i, a) in owned_all.iter().enumerate() {
+                            for b in &owned_all[i + 1..] {
+                                assert!(
+                                    !glyphs_overlap(a, b),
+                                    "{tag}: glyphs overlap at {:?} / {:?}",
+                                    glyph_box(a),
+                                    glyph_box(b)
+                                );
+                            }
+                        }
+
+                        if scroll >= grid.max_scroll() {
+                            break;
+                        }
+                        scroll = (scroll + grid.cell_h).min(grid.max_scroll());
+                    }
+                    assert!(
+                        seen.iter().all(|&s| s),
+                        "{style:?} all={show_all} {filter:?}: a tile was never fully on screen"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn kaoss_prog_button_name_sits_below_its_family_tag() {
+        for style in [FontStyle::Retro, FontStyle::Smooth] {
+            for (index, prog) in kaoss_ui::KAOSS_PROGRAMS.iter().enumerate() {
+                let mut model = NativeModel::new();
+                model.font_style = style;
+                model.set_mode(UiMode::Kaoss);
+                model.kaoss_program = index;
+                let button = model.layout.kaoss_prog;
+                let scene = build(&model);
+                let what = format!("{style:?} {}", prog.display_label());
+
+                assert!(
+                    scene.measure_text(prog.label, 2).0 <= button.w - 4,
+                    "{what}: name is shrunk or clipped on PROG"
+                );
+                let tag_h = scene
+                    .measure_text(prog.family_tag(), scene.font_style.default_text_scale())
+                    .1;
+                let split = (button.y + 2 + tag_h) as f32;
+                let owned: Vec<&GlyphQuad> = scene
+                    .glyphs
+                    .iter()
+                    .filter(|g| center_in(g, button))
+                    .collect();
+                let (tag, name): (Vec<&GlyphQuad>, Vec<&GlyphQuad>) =
+                    owned.iter().partition(|g| g.y + g.h * 0.5 < split);
+                assert!(!tag.is_empty(), "{what}: PROG lost its family tag");
+                assert!(!name.is_empty(), "{what}: PROG lost its name");
+                for g in &owned {
+                    assert!(inside(g, button), "{what}: text spills out of PROG");
+                }
+                let tag_bottom = tag.iter().map(|g| g.y + g.h).fold(f32::MIN, f32::max);
+                let name_top = name.iter().map(|g| g.y).fold(f32::MAX, f32::min);
+                assert!(
+                    tag_bottom <= name_top,
+                    "{what}: tag (bottom {tag_bottom}) touches the name (top {name_top})"
+                );
+            }
+        }
     }
 }
