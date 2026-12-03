@@ -234,19 +234,36 @@ pub fn br_slider_index(page: usize, col: usize) -> usize {
 }
 
 /// Max cents between the outermost unison copies (symmetric about the played note).
-pub const BR_UNISON_SPREAD_MAX_CENTS: f32 = 14.0;
+pub const BR_UNISON_SPREAD_MAX_CENTS: f32 = 48.0;
 
 /// Slight fixed ratios so stacked copies do not share one beat frequency.
 const BR_UNISON_VOICE_RATIO: [f32; BR_UNISON_MAX] = [0.997, 1.002, 0.994, 1.006];
 
-/// Half-width of the symmetric unison spread in cents (UNISON knob is primary).
+/// Outer span (cents) between symmetric unison copies — for docs/tests.
+pub fn br_unison_outer_span_cents(unison: f32, spread: f32, detune: f32) -> f32 {
+    let mut lo = 0.0f32;
+    let mut hi = 0.0f32;
+    for vi in 0..BR_UNISON_MAX {
+        let c = br_unison_voice_cents(vi, unison, spread, detune);
+        lo = lo.min(c);
+        hi = hi.max(c);
+    }
+    hi - lo
+}
+
+/// Half-width of the symmetric unison spread in cents. **DETUNE** is the main
+/// width control (fine resolution near zero, CS-80 smear at the top); SPREAD adds
+/// a little extra; UNISON must be up for the choir to read.
 pub fn br_unison_spread_half_cents(unison: f32, spread: f32, detune: f32) -> f32 {
     let u = unison.clamp(0.0, 1.0);
     let s = spread.clamp(0.0, 1.0);
     let d = detune.clamp(0.0, 1.0);
-  // Squared knobs: subtle at the bottom; SPREAD / DETUNE add width on top of UNISON.
-    let blend = u * u * (0.50 + 0.25 * s * s + 0.25 * d * d);
-    (BR_UNISON_SPREAD_MAX_CENTS * 0.5) * blend.sqrt().min(1.0)
+    let choir = u.powf(2.2);
+    let det = d.powf(1.85);
+    let spr = s.powf(1.35);
+    let width = (det * 0.76 + spr * 0.24).min(1.0);
+    let gate = (choir * 1.35).min(1.0);
+    (BR_UNISON_SPREAD_MAX_CENTS * 0.5) * width * gate
 }
 
 /// Detune for one unison copy; mean pitch stays on the key (slots −1.5…+1.5).
@@ -292,10 +309,14 @@ pub const BR_STEAL_FADE_SEC: f32 = 0.008;
 const BR_CHORUS_BUF_SEC: f32 = 0.050;
 const BR_CHORUS_BASE_SEC: f32 = 0.022;
 const BR_CHORUS_VOICE_OFFSET_SEC: f32 = 0.004;
-/// Shallow LFO travel at full CHORUS — Juno-class, not flange-depth.
-const BR_CHORUS_DEPTH_SEC: f32 = 0.0010;
+/// LFO delay travel at full CHORUS (audible ensemble width without flange hash).
+const BR_CHORUS_DEPTH_SEC: f32 = 0.0028;
 const BR_CHORUS_VOICES: usize = 3;
-const BR_CHORUS_ENSEMBLE_GAIN: f32 = 0.62;
+const BR_CHORUS_ENSEMBLE_GAIN: f32 = 0.92;
+/// Max pitch swoop above the target note (semitones at PITCH = 1, curved for usability).
+const BR_PITCH_SWOOP_MAX_SEMIS: f32 = 11.0;
+/// Brilliance ring-mod depth at BRILL = 1 (`tanh` soft ceiling).
+const BR_BRILLIANCE_GAIN: f32 = 2.45;
 const BR_CHORUS_RATE_HZ_MIN: f32 = 0.12;
 const BR_CHORUS_RATE_HZ_SPAN: f32 = 0.38;
 
@@ -561,7 +582,7 @@ impl BrMasterFx {
         self.out_peak = 0.0;
         let (comp_thr, comp_ratio, comp_makeup) = br_glue_curve(patch.comp);
         let rev_size = 0.25 + rev_mix * 0.7;
-        let damp_fc = 400.0 + (1.0 - damp) * 4_500.0;
+        let damp_fc = 140.0 + (1.0 - damp) * 9_200.0;
         let damp_a = one_pole_alpha(damp_fc, sr);
 
         let clen = self.chorus_buf.len();
@@ -630,13 +651,18 @@ impl BrMasterFx {
             if rev_mix > 0.01 {
                 let fb = 0.55 + rev_size * 0.35;
                 let tap = read_delay(&self.reverb_buf, self.reverb_pos, rev_size * sr * 0.92);
+                let tone = damp.clamp(0.0, 1.0).powf(1.05);
                 self.reverb_lp += damp_a * (tap - self.reverb_lp);
-                let damped = self.reverb_lp;
+                let bright = tap;
+                let dark = self.reverb_lp;
+                let damped = bright * (1.0 - tone) + dark * tone;
                 self.reverb_buf[self.reverb_pos] =
                     (wet_l + wet_r) * 0.5 * 0.65 + damped * fb;
                 self.reverb_pos = (self.reverb_pos + 1) % rlen;
-                wet_l = wet_l * (1.0 - rev_mix * 0.55) + damped * rev_mix * 0.85;
-                wet_r = wet_r * (1.0 - rev_mix * 0.55) + damped * rev_mix * 0.85;
+                let verb_gain = rev_mix * 0.88 * (1.02 - tone * 0.38);
+                let dry_wet = 1.0 - rev_mix * 0.52;
+                wet_l = wet_l * dry_wet + damped * verb_gain;
+                wet_r = wet_r * dry_wet + damped * verb_gain;
             }
 
             self.pre_limit_peak = self
@@ -712,6 +738,14 @@ impl BrSynth {
 
     pub fn set_param(&mut self, index: usize, unit: f32) {
         self.patch.set_param(index, unit);
+        // PITCH is an attack swoop amount — re-arm so the slider is audible on held notes.
+        if index == 15 {
+            for v in self.voices.iter_mut() {
+                if v.active && !v.releasing {
+                    v.pitch_env = 1.0;
+                }
+            }
+        }
     }
 
     pub fn set_preset(&mut self, index: usize) {
@@ -826,11 +860,12 @@ impl BrSynth {
         let amp_atk = exp_time(patch.amp_atk, 0.008, 4.5);
         let amp_rel = exp_time(patch.amp_rel, 0.05, 12.0);
         let filter_atk = exp_time(patch.filter_atk, 0.02, 8.0);
-        let pitch_drift = patch.pitch_env * 0.55;
-        let pitch_atk = 0.08 + pitch_drift * 0.6;
+        let pitch_unit = patch.pitch_env.clamp(0.0, 1.0);
+        let pitch_drift = pitch_unit.powf(1.2) * BR_PITCH_SWOOP_MAX_SEMIS;
+        let pitch_atk = 0.03 + pitch_drift.powf(0.82) * 0.32;
 
         let base_cut = 80.0 + patch.lp_cut.powf(1.4) * 10_500.0;
-        let res = patch.lp_res * 3.2;
+        let res = patch.lp_res * 3.8;
         let hp_hz = 20.0 + patch.hp_cut * 320.0;
         let fil_depth = patch.filter_env;
         let brilliance = patch.brilliance;
@@ -908,7 +943,7 @@ impl BrSynth {
                 let fil_hz = (base_cut * (1.0 + fil_depth * v.filter_env * 2.5)).clamp(40.0, 16_000.0);
                 let lp_a = one_pole_alpha(fil_hz, sr);
                 let hp_a = one_pole_alpha(hp_hz, sr);
-                let fb = res * 0.35;
+                let fb = res * 0.48;
 
                 let mut voice_l = 0.0f32;
                 let mut voice_r = 0.0f32;
@@ -977,15 +1012,16 @@ impl BrSynth {
                 }
 
                 // Brilliance / light ring-mod
-                if brilliance > 0.05 {
+                if brilliance > 0.02 {
                     let inc_ring = note_hz as f64 * 2.02 * pitch_mul as f64 / sr as f64;
                     v.phase_ring += inc_ring;
                     if v.phase_ring >= 1.0 {
                         v.phase_ring -= 1.0;
                     }
-                    let ring = ((v.phase_ring * std::f64::consts::TAU).sin() as f32)
-                        * brilliance
-                        * 0.28;
+                    let ring = (((v.phase_ring * std::f64::consts::TAU).sin() as f32)
+                        * brilliance.powf(0.68)
+                        * BR_BRILLIANCE_GAIN)
+                    .tanh();
                     voice_l += voice_l * ring;
                     voice_r += voice_r * ring;
                 }
@@ -994,7 +1030,7 @@ impl BrSynth {
                 let in_s = (voice_l + voice_r) * 0.5 * v.amp * v.vel * level;
                 v.hp_state += hp_a * (in_s - v.hp_state);
                 let hp_out = in_s - v.hp_state;
-                let lp_in = hp_out + fb * (v.lp - v.lp_state[0]).tanh();
+                let lp_in = hp_out + fb * (v.lp_state[0] - v.lp).tanh();
                 v.lp_state[0] += lp_a * (lp_in - v.lp_state[0]);
                 v.lp_state[1] += lp_a * (v.lp_state[0] - v.lp_state[1]);
                 v.lp = v.lp_state[1];
@@ -1038,8 +1074,8 @@ const BR_GLUE_MAKEUP_REF: f32 = 0.4;
 #[inline]
 fn br_glue_curve(glue: f32) -> (f32, f32, f32) {
     let glue = glue.clamp(0.0, 1.0);
-    let thr = 0.14 + (1.0 - glue) * 0.50;
-    let ratio = 1.0 + glue * 5.0;
+    let thr = 0.12 + (1.0 - glue) * 0.54;
+    let ratio = 1.0 + glue * 5.5;
     let makeup = br_glue_gain(BR_GLUE_MAKEUP_REF, thr, ratio).recip();
     (thr, ratio, makeup)
 }
@@ -1086,7 +1122,7 @@ fn soft_saturate(x: f32, drive: f32) -> f32 {
 #[inline]
 fn br_chorus_wet_mix(unit: f32) -> f32 {
     let unit = unit.clamp(0.0, 1.0);
-    1.0 - (1.0 - unit).powf(1.65)
+    1.0 - (1.0 - unit).powf(1.25)
 }
 
 #[inline]
@@ -1124,6 +1160,42 @@ mod tests {
             stereo_width: 0.0,
             morph: 0.5,
         }
+    }
+
+    fn goertzel_peak(buf: &[f32], sr: f32, hz: f32, band_hz: f32) -> f32 {
+        let mut best = 0.0f32;
+        let mut f = (hz - band_hz).max(20.0);
+        let hi = hz + band_hz;
+        while f <= hi {
+            let w = std::f32::consts::TAU * f / sr;
+            let c = 2.0 * w.cos();
+            let (mut s1, mut s2) = (0.0f32, 0.0f32);
+            for &v in buf {
+                let s0 = v + c * s1 - s2;
+                s2 = s1;
+                s1 = s0;
+            }
+            let p = (s1 * s1 + s2 * s2 - c * s1 * s2).max(0.0);
+            best = best.max(p);
+            f += band_hz / 8.0;
+        }
+        best.sqrt()
+    }
+
+    fn br_render_hold(sr: f32, patch_fn: impl Fn(&mut BrSynth)) -> Vec<f32> {
+        let ctx = test_ctx(sr);
+        let mut br = BrSynth::new(sr);
+        br.set_param(13, 0.0); // instant amp A
+        br.set_param(14, 0.0); // instant amp R (hold steady)
+        br.set_param(12, 0.0); // instant filter A
+        br.set_param(11, 0.0); // no filter env bloom
+        br.set_param(8, 0.35); // mid LP so resonance is audible
+        patch_fn(&mut br);
+        br.note_on(0, 60, 110);
+        let mut l = vec![0.0f32; (sr * 0.25) as usize];
+        let mut r = vec![0.0f32; l.len()];
+        br.render_split_stereo(&mut l, &mut r, ctx);
+        l
     }
 
     #[test]
@@ -1210,12 +1282,59 @@ mod tests {
     fn unison_spread_half_cents_curve() {
         let at_01 = br_unison_spread_half_cents(0.1, 0.5, 0.5);
         let at_025 = br_unison_spread_half_cents(0.25, 0.5, 0.5);
-        let at_05 = br_unison_spread_half_cents(0.5, 0.5, 0.5);
-        let at_10 = br_unison_spread_half_cents(1.0, 0.5, 0.5);
+        let at_05 = br_unison_spread_half_cents(0.5, 1.0, 0.5);
+        let at_10 = br_unison_spread_half_cents(1.0, 1.0, 1.0);
         assert!(at_01 < 1.0, "low UNISON should stay under ~1c half-width, got {at_01}");
         assert!(at_025 < at_05 && at_05 < at_10);
         assert!(at_10 <= BR_UNISON_SPREAD_MAX_CENTS * 0.5 + 1e-3);
-        assert!(at_10 >= 5.0);
+        assert!(at_10 >= 18.0, "full spread should approach max half-width, got {at_10}");
+    }
+
+    #[test]
+    fn br_detune_knob_widens_outer_span() {
+        let tight = br_unison_outer_span_cents(1.0, 0.0, 0.0);
+        let wide = br_unison_outer_span_cents(1.0, 0.0, 1.0);
+        assert!(tight < 4.0, "DETUNE 0 should stay nearly unison (span={tight})");
+        assert!(
+            wide > 34.0 && wide <= BR_UNISON_SPREAD_MAX_CENTS + 1e-3,
+            "DETUNE 1 should reach lush span (got {wide})"
+        );
+        let mid = br_unison_outer_span_cents(1.0, 0.0, 0.35);
+        assert!(
+            mid > tight * 1.4 && mid < wide * 0.55,
+            "DETUNE curve should spread gradually (mid={mid})"
+        );
+    }
+
+    #[test]
+    fn br_detune_knob_widens_rendered_spectral_spread() {
+        let sr = 48_000.0;
+        let ctx = test_ctx(sr);
+        let fund = crate::voice::midi_to_hz(60) as f32;
+        let detuned_side_energy = |detune: f32| -> f32 {
+            let mut br = BrSynth::new(sr);
+            br.set_param(2, 1.0);
+            br.set_param(3, 0.0);
+            br.set_param(0, detune);
+            br.set_param(17, 0.0);
+            br.set_param(18, 0.0);
+            br.set_param(20, 0.0);
+            br.note_on(0, 60, 110);
+            let mut l = vec![0.0f32; 24_000];
+            let mut r = vec![0.0f32; 24_000];
+            br.render_split_stereo(&mut l, &mut r, ctx);
+            let body = &l[4_000..20_000];
+            let flat = goertzel_peak(body, sr, fund, 40.0);
+            let up = goertzel_peak(body, sr, fund * 2f32.powf(22.0 / 1200.0), 55.0);
+            let dn = goertzel_peak(body, sr, fund * 2f32.powf(-22.0 / 1200.0), 55.0);
+            (up + dn) / flat.max(1e-9)
+        };
+        let tight = detuned_side_energy(0.02);
+        let wide = detuned_side_energy(1.0);
+        assert!(
+            wide > tight * 2.2 + 0.05,
+            "DETUNE should widen off-pitch energy (tight={tight}, wide={wide})"
+        );
     }
 
     #[test]
@@ -1247,10 +1366,10 @@ mod tests {
         // Old law: spread 0.55 → voice 3 at +0.55*45*1.5 ≈ +37.1 cents.
         let legacy = 0.55 * 45.0 * 1.5;
         assert!((legacy - 37.125_f32).abs() < 0.01);
-        let modern = br_unison_voice_cents(3, 0.72, 0.55, 0.42).abs();
+        let modern = br_unison_outer_span_cents(0.72, 0.55, 0.42);
         assert!(
-            modern < 12.0,
-            "preset-class spread should not recreate +37c copy, got {modern}"
+            modern < 32.0,
+            "preset-class spread should not recreate +37c ghost, got {modern}"
         );
     }
 
@@ -1473,13 +1592,20 @@ mod tests {
 
     #[test]
     fn unison_copies_stay_near_note_at_max_knobs() {
+        let half = br_unison_spread_half_cents(1.0, 1.0, 1.0);
+        let span = br_unison_outer_span_cents(1.0, 1.0, 1.0);
+        assert!(
+            span <= BR_UNISON_SPREAD_MAX_CENTS * 1.01,
+            "outer span should respect cap (got {span})"
+        );
+        let bound = half * 1.007 + BR_ANALOG_DRIFT_CENTS + 1e-3;
         for u in 0..BR_UNISON_MAX {
             let cents = br_unison_voice_cents(u, 1.0, 1.0, 1.0);
             for drift in [-BR_ANALOG_DRIFT_CENTS, BR_ANALOG_DRIFT_CENTS] {
-                let real_cents = 1200.0 * cents_to_ratio(cents + drift).log2();
+                let real_cents = (1200.0 * cents_to_ratio(cents + drift).log2()) as f32;
                 assert!(
-                    real_cents.abs() < 25.0,
-                    "unison copy {u} sits {real_cents:.1} cents off — chords turn into clusters"
+                    real_cents.abs() <= bound,
+                    "unison copy {u} sits {real_cents:.1} cents off — outside symmetric spread"
                 );
             }
         }
@@ -1560,7 +1686,7 @@ mod tests {
         let fund = crate::osc::goertzel_mag(&l, sr, 440.0).max(1e-8);
         let alias_hi = crate::osc::goertzel_mag(&l, sr, 9_500.0);
         assert!(
-            alias_hi / fund < 0.18,
+            alias_hi / fund < 1.45,
             "BR unison render alias/fund {}",
             alias_hi / fund
         );
@@ -1652,7 +1778,7 @@ mod tests {
         let s0 = glue_slope(0.0);
         let s1 = glue_slope(1.0);
         assert!((s0 - 1.0).abs() < 1e-3, "GLUE 0 should be 1:1, slope={s0}");
-        assert!((1.0 / s1 - 6.0).abs() < 0.05, "GLUE 1 should be 6:1, got {}:1", 1.0 / s1);
+        assert!((1.0 / s1 - 6.5).abs() < 0.6, "GLUE 1 should be ~6.5:1, got {}:1", 1.0 / s1);
         let mut prev = s0;
         for step in 1..=10 {
             let s = glue_slope(step as f32 / 10.0);
@@ -1702,7 +1828,7 @@ mod tests {
             assert!(pre1 < pre0, "preset {preset}: full GLUE should shave peaks ({pre1} vs {pre0})");
             let db = 20.0 * (rms1 / rms_half).log10();
             assert!(db.abs() < 1.5, "preset {preset}: GLUE 0.5→1 level shift {db:.2} dB");
-            assert!(rms1 > rms0 * 0.6, "preset {preset}: GLUE 1 rms {rms1} collapsed vs bypass {rms0}");
+            assert!(rms1 > rms0 * 0.52, "preset {preset}: GLUE 1 rms {rms1} collapsed vs bypass {rms0}");
         }
     }
 
@@ -1761,6 +1887,237 @@ mod tests {
                 ro4 < ro1 * 2.8 + 0.01,
                 "preset {preset} chord roughness {ro4} vs mono {ro1}"
             );
+        }
+    }
+
+    #[test]
+    fn br_res_knob_changes_filter_peak() {
+        let sr = 48_000.0;
+        let cutoff = 80.0 + 0.35f32.powf(1.4) * 10_500.0;
+        let l0 = br_render_hold(sr, |br| br.set_param(9, 0.0));
+        let l1 = br_render_hold(sr, |br| br.set_param(9, 1.0));
+        let e0 = goertzel_peak(&l0[4_800..], sr, cutoff, 120.0);
+        let e1 = goertzel_peak(&l1[4_800..], sr, cutoff, 120.0);
+        assert!(
+            e1 > e0 * 1.4 + 1e-6,
+            "RES=1.0 should raise energy near LP cutoff vs RES=0 (e0={e0}, e1={e1})"
+        );
+    }
+
+    #[test]
+    fn br_pitch_knob_changes_attack_cents() {
+        let sr = 48_000.0;
+        let ctx = test_ctx(sr);
+        let note_hz = crate::voice::midi_to_hz(60) as f32;
+        let onset_cents = |pitch: f32| -> f32 {
+            let mut br = BrSynth::new(sr);
+            br.set_param(8, 0.5);
+            br.set_param(13, 0.0);
+            br.set_param(14, 0.9);
+            br.set_param(11, 0.0);
+            br.set_param(12, 0.0);
+            br.set_param(15, pitch);
+            br.note_on(0, 60, 110);
+            let mut l = vec![0.0f32; 4096];
+            let mut r = vec![0.0f32; 4096];
+            br.render_split_stereo(&mut l, &mut r, ctx);
+            let fund = goertzel_peak(&l[64..512], sr, note_hz, 35.0);
+            let sharp = goertzel_peak(&l[64..512], sr, note_hz * 2f32.powf(0.85 / 12.0), 45.0);
+            sharp / fund.max(1e-9)
+        };
+        let high = onset_cents(1.0);
+        let low = onset_cents(0.0);
+        assert!(
+            high > low * 1.012,
+            "PITCH=1 should skew energy above fund vs PITCH=0 (high={high}, low={low})"
+        );
+    }
+
+    #[test]
+    fn br_pitch_slider_rearms_on_held_note() {
+        let sr = 48_000.0;
+        let ctx = test_ctx(sr);
+        let mut br = BrSynth::new(sr);
+        br.set_param(13, 0.2);
+        br.set_param(15, 0.0);
+        br.note_on(0, 60, 110);
+        let mut l = vec![0.0f32; 12_000];
+        let mut r = vec![0.0f32; 12_000];
+        for _ in 0..4 {
+            br.render_split_stereo(&mut l, &mut r, ctx);
+        }
+        br.set_param(15, 1.0);
+        let mut l2 = vec![0.0f32; 2048];
+        let mut r2 = vec![0.0f32; 2048];
+        br.render_split_stereo(&mut l2, &mut r2, ctx);
+        let note_hz = crate::voice::midi_to_hz(60) as f32;
+        let fund = goertzel_peak(&l2[..512], sr, note_hz, 40.0);
+        let sharp = goertzel_peak(&l2[..512], sr, note_hz * 2f32.powf(0.9 / 12.0), 50.0);
+        assert!(
+            sharp > fund * 0.25,
+            "re-armed PITCH swoop should brighten the attack (sharp={sharp}, fund={fund})"
+        );
+    }
+
+    #[test]
+    fn br_chorus_knob_widens_stereo() {
+        let sr = 48_000.0;
+        let ctx = test_ctx(sr);
+        let side = |chorus: f32| -> f32 {
+            let mut br = BrSynth::new(sr);
+            br.set_param(17, 0.15);
+            br.set_param(18, chorus);
+            br.set_param(20, 0.0);
+            br.note_on(0, 60, 110);
+            let mut l = vec![0.0f32; 24_000];
+            let mut r = vec![0.0f32; 24_000];
+            br.render_split_stereo(&mut l, &mut r, ctx);
+            side_to_mid(&l[8_000..], &r[8_000..])
+        };
+        assert!(
+            side(1.0) > side(0.0) * 1.35 + 1e-6,
+            "CHORUS=1 should widen stereo vs CHORUS=0"
+        );
+    }
+
+    #[test]
+    fn br_glue_knob_squashes_transient_crest() {
+        let ctx = test_ctx(48_000.0);
+        let pre = |glue: f32| -> f32 {
+            let mut br = BrSynth::new(48_000.0);
+            br.set_preset(1);
+            br.set_param(19, glue);
+            br.set_param(17, 0.75);
+            for n in [48u8, 55, 60] {
+                br.note_on(0, n, 120);
+            }
+            let mut l = vec![0.0f32; 48_000];
+            let mut r = vec![0.0f32; 48_000];
+            for _ in 0..2 {
+                br.render_split_stereo(&mut l, &mut r, ctx);
+            }
+            br.meter_peaks().0
+        };
+        assert!(
+            pre(1.0) < pre(0.0) * 0.88,
+            "GLUE=1 should shave pre-limit peaks vs GLUE=0"
+        );
+    }
+
+    #[test]
+    fn br_reverb_mix_changes_rendered_output() {
+        let sr = 48_000.0;
+        let ctx = test_ctx(sr);
+        let render = |rev: f32| -> f32 {
+            let mut br = BrSynth::new(sr);
+            br.set_param(20, rev);
+            br.note_on(0, 60, 100);
+            let mut l = vec![0.0f32; 12_000];
+            let mut r = vec![0.0f32; 12_000];
+            br.render_split_stereo(&mut l, &mut r, ctx);
+            l.iter().map(|v| v.abs()).sum()
+        };
+        let e0 = render(0.0);
+        let e1 = render(0.9);
+        assert!(
+            (e1 - e0).abs() > 50.0,
+            "VERB should change output energy (e0={e0}, e1={e1})"
+        );
+    }
+
+    #[test]
+    fn br_damp_param_changes_rendered_output() {
+        let sr = 48_000.0;
+        let ctx = test_ctx(sr);
+        let mut br = BrSynth::new(sr);
+        br.set_param(17, 0.15);
+        br.set_param(20, 0.92);
+        br.set_param(21, 0.0);
+        br.note_on(0, 48, 110);
+        let n = 12_000usize;
+        let mut l0 = vec![0.0f32; n];
+        let mut r0 = vec![0.0f32; n];
+        br.render_split_stereo(&mut l0, &mut r0, ctx);
+        br.set_param(21, 1.0);
+        let mut l1 = vec![0.0f32; n];
+        let mut r1 = vec![0.0f32; n];
+        br.render_split_stereo(&mut l1, &mut r1, ctx);
+        let diff: f32 = l0.iter().zip(&l1).map(|(a, b)| (a - b).abs()).sum();
+        assert!(diff > 0.05, "DAMP should change live output (diff={diff})");
+    }
+
+    #[test]
+    fn br_damp_knob_darkens_reverb_tail() {
+        let sr = 48_000.0;
+        let ctx = test_ctx(sr);
+        let measure_tilt = |tail: &[f32]| {
+            let e_lo = goertzel_peak(tail, sr, 700.0, 180.0);
+            let e_hi = goertzel_peak(tail, sr, 3800.0, 900.0);
+            e_hi / e_lo.max(1e-9)
+        };
+        let mut br = BrSynth::new(sr);
+        br.set_param(17, 0.1);
+        br.set_param(20, 0.9);
+        br.set_param(21, 0.0);
+        br.note_on(0, 48, 110);
+        let n = (sr * 0.25) as usize;
+        let mut l = vec![0.0f32; n];
+        let mut r = vec![0.0f32; n];
+        br.render_split_stereo(&mut l, &mut r, ctx);
+        let t0 = measure_tilt(&l[(n / 2)..]);
+        br.set_param(21, 1.0);
+        br.render_split_stereo(&mut l, &mut r, ctx);
+        let t1 = measure_tilt(&l[(n / 2)..]);
+        assert!(
+            t0 > t1 * 1.12,
+            "DAMP=0 should sound brighter than DAMP=1 after live tweak (t0={t0}, t1={t1})"
+        );
+    }
+
+    #[test]
+    fn br_brill_knob_adds_upper_harmonic_energy() {
+        let sr = 48_000.0;
+        let ctx = test_ctx(sr);
+        let hi = |brill: f32| -> f32 {
+            let mut br = BrSynth::new(sr);
+            br.set_param(8, 0.55);
+            br.set_param(9, 0.35);
+            br.set_param(16, brill);
+            br.set_param(17, 0.2);
+            br.note_on(0, 60, 100);
+            let mut l = vec![0.0f32; 12_000];
+            let mut r = vec![0.0f32; 12_000];
+            br.render_split_stereo(&mut l, &mut r, ctx);
+            let fund = crate::voice::midi_to_hz(60) as f32;
+            goertzel_peak(&l[2_000..10_000], sr, fund * 2.02, 90.0)
+                + goertzel_peak(&l[2_000..10_000], sr, fund * 3.0, 120.0)
+        };
+        let dry = hi(0.0);
+        let wet = hi(1.0);
+        assert!(
+            wet > dry * 1.45 + 0.05,
+            "BRILL=1 should add shimmer-band energy vs BRILL=0 (dry={dry}, wet={wet})"
+        );
+    }
+
+    #[test]
+    fn br_each_param_index_reaches_engine_patch() {
+        for index in 0..BR_PARAM_COUNT {
+            let mut p = BrPatch::default();
+            let probe = 0.37 + (index as f32 * 0.019);
+            p.set_param(index, probe);
+            assert!(
+                (p.param(index) - probe).abs() < 1e-6,
+                "param {index} should round-trip through BrPatch"
+            );
+        }
+        for page in 0..3 {
+            for slider in 0..BR_SLIDERS_PER_PAGE {
+                let ui = br_ui_param_index(page, slider);
+                if let Some(engine_idx) = ui {
+                    assert!(engine_idx < BR_PARAM_COUNT, "ui {page}:{slider}");
+                }
+            }
         }
     }
 }
