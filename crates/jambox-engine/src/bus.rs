@@ -21,12 +21,21 @@ use crate::mailbox::LatestMailbox;
 const COMMAND_CAPACITY: usize = 1024;
 /// Clip swaps in flight.
 const CLIP_CAPACITY: usize = 64;
+/// Library / deck PCM previews.
+const PREVIEW_CAPACITY: usize = 4;
 /// Status snapshots (the reader keeps the newest).
 const STATUS_CAPACITY: usize = 8;
 /// MIDI events waiting for the sender thread.
 const MIDI_OUT_CAPACITY: usize = 1024;
 
 /// A clip handed to the audio thread, or `None` to clear the slot.
+/// PCM handed to the audio thread for Library preview playback.
+#[derive(Debug, Clone)]
+pub enum PreviewUpdate {
+    Play(Arc<Vec<f32>>),
+    Stop,
+}
+
 pub struct ClipUpdate {
     pub slot: u8,
     pub clip: Option<Box<Clip>>,
@@ -52,6 +61,7 @@ pub struct StatusPacket {
 pub struct ControlSide {
     pub commands: Producer<Command>,
     pub clips: Producer<ClipUpdate>,
+    pub previews: Producer<PreviewUpdate>,
     pub status: Consumer<StatusPacket>,
     pub garbage: Consumer<Box<Clip>>,
     pub latest: Arc<LatestMailbox>,
@@ -65,6 +75,10 @@ impl ControlSide {
 
     pub fn send_clip(&mut self, update: ClipUpdate) -> bool {
         self.clips.push(update).is_ok()
+    }
+
+    pub fn send_preview(&mut self, update: PreviewUpdate) -> bool {
+        self.previews.push(update).is_ok()
     }
 
     /// Newest status the audio thread published, if any.
@@ -103,6 +117,7 @@ pub struct AudioSide {
     pub control_commands: Consumer<Command>,
     pub midi_commands: Consumer<Command>,
     pub clips: Consumer<ClipUpdate>,
+    pub previews: Consumer<PreviewUpdate>,
     pub status: Producer<StatusPacket>,
     pub garbage: Producer<Box<Clip>>,
     pub midi_out: Producer<MidiEvent>,
@@ -114,6 +129,7 @@ pub fn channel() -> (ControlSide, MidiInSide, MidiOutSide, AudioSide) {
     let (control_tx, control_rx) = RingBuffer::<Command>::new(COMMAND_CAPACITY);
     let (midi_tx, midi_rx) = RingBuffer::<Command>::new(COMMAND_CAPACITY);
     let (clip_tx, clip_rx) = RingBuffer::<ClipUpdate>::new(CLIP_CAPACITY);
+    let (preview_tx, preview_rx) = RingBuffer::<PreviewUpdate>::new(PREVIEW_CAPACITY);
     let (status_tx, status_rx) = RingBuffer::<StatusPacket>::new(STATUS_CAPACITY);
     let (garbage_tx, garbage_rx) = RingBuffer::<Box<Clip>>::new(CLIP_CAPACITY);
     let (midi_out_tx, midi_out_rx) = RingBuffer::<MidiEvent>::new(MIDI_OUT_CAPACITY);
@@ -123,6 +139,7 @@ pub fn channel() -> (ControlSide, MidiInSide, MidiOutSide, AudioSide) {
         ControlSide {
             commands: control_tx,
             clips: clip_tx,
+            previews: preview_tx,
             status: status_rx,
             garbage: garbage_rx,
             latest: Arc::clone(&latest),
@@ -135,6 +152,7 @@ pub fn channel() -> (ControlSide, MidiInSide, MidiOutSide, AudioSide) {
             control_commands: control_rx,
             midi_commands: midi_rx,
             clips: clip_rx,
+            previews: preview_rx,
             status: status_tx,
             garbage: garbage_tx,
             midi_out: midi_out_tx,

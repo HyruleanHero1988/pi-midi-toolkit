@@ -180,6 +180,13 @@ pub enum Request {
         slot: u8,
         value: f32,
     },
+    /// Decode and play a short Library preview (control thread decodes).
+    TrackPreview {
+        path: String,
+        #[serde(default = "default_preview_secs")]
+        max_secs: f32,
+    },
+    TrackPreviewStop,
     Status,
     Midi {
         kind: String,
@@ -316,6 +323,12 @@ pub enum Request {
         stick_y: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         aftertouch: Option<String>,
+        /// `"bipolar"` (full range, rest = neutral) or `"distance"` (rest = 0,
+        /// either direction raises it). Missing keeps the last value.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stick_x_range: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stick_y_range: Option<String>,
     },
     /// Per kit-voice note-repeat map for hardware pads. `slots[i]`: 0 = off,
     /// 1 = 1/4, 2 = 1/8, 3 = 1/8T, 4 = 1/16, 5 = legacy (→ 1/8), 6 = 1/2, 7 = 1.
@@ -365,6 +378,10 @@ pub enum Request {
     Ui {
         action: String,
     },
+}
+
+fn default_preview_secs() -> f32 {
+    30.0
 }
 
 const fn default_velocity() -> u8 {

@@ -53,9 +53,9 @@ What makes this sound big is several slightly out-of-tune copies of each note (u
 
 ## How to open and play it
 
-1. **Open BR from the HOME tile.** The tile is labeled **BR**. It is not in the top jam tab row (SYN, FM, SEQ, PAD, KAO, CHD), so POWER and REC stay fully visible on the 800×480 bar. That change landed in [PR #132](https://github.com/HyruleanHero1988/pi-midi-toolkit/pull/132).
-2. **Pick a preset, then a page.** SWELL, ROAR, and ENGINE sit on the left; OSC, TONE, and FX on the right. Picking a preset reloads every slider from that factory patch and writes `SWELL — Slow brass — hold chords, ride filter` (or the matching hint) to the status line.
-3. **Play from the keybed or the on-screen keyboard.** OCT- and OCT+ shift the on-screen keys. If a hardware keybed is connected, the on-screen keys do not play. Playing harder is louder (velocity). A sustain pedal holds notes. Hardware knobs 1–8 follow the sliders on the current page, in the same order, including the corrected FX wiring. On FX, knobs 7 and 8 do nothing because those two rows are blank.
+1. **Open BR from the HOME tile.** The tile is labeled **BR**. BR is **not** in the top jam tab row (SYN, FM, SEQ, PAD, KAO, CHD) so **POWER** and **REC** stay fully visible on the 800×480 bar. That change landed in [PR #132](https://github.com/HyruleanHero1988/pi-midi-toolkit/pull/132).
+2. **Pick a preset, then a page.** SWELL, ROAR, and ENGINE sit on the left; OSC, TONE, and FX on the right. Picking a preset reloads every slider from that factory patch and writes the preset hint on the status line (for example `SWELL — Slow brass — hold chords, ride filter`).
+3. **Play from the keybed or the on-screen keyboard.** OCT- and OCT+ shift the on-screen keys. If a hardware keybed is connected, the on-screen keys do not play. Playing harder is louder (velocity). A sustain pedal holds notes. Hardware knobs 1–8 follow the sliders on the current page, in the same order as on screen, including the corrected FX wiring. On FX, knobs 7 and 8 do nothing because those two rows are blank.
 
 Opening BR turns on the BR engine and turns off FM. BR stays the melody engine if you leave for SEQ or most other pages; it turns off when you switch to SYNTH or FM. There is no SAVE button for BR patches, and these sliders are not stored in the session file, so a tweak lasts until you pick another preset or restart PiDI.
 
@@ -93,12 +93,12 @@ Hint in the code: "Distant motorway pad — wide, filtered, saturated." This is 
 | AMP A | 0.62 (0.41 s) | 0.22 (0.032 s) | 0.48 (0.17 s) |
 | AMP R | 0.88 (6.22 s) | 0.95 (9.12 s) | 0.75 (3.05 s) |
 | PITCH | 0.45 (0.25 st, 0.23 s) | 0.22 (0.12 st, 0.15 s) | 0.55 (0.30 st, 0.26 s) |
-| DRIVE | 0.52 (pre 5.9) | 0.78 (pre 8.6) | 0.65 (pre 7.2) |
-| CHORUS | 0.48 (0.30 Hz) | 0.38 (0.26 Hz) | 0.72 (0.39 Hz) |
-| GLUE | 0.55 (3.75:1) | 0.68 (4.40:1) | 0.52 (3.60:1) |
+| BRILL | 0.18 | 0.32 | 0.12 |
+| DRIVE | 0.52 (pre 9.8) | 0.78 (pre 14.7) | 0.65 (pre 12.2) |
+| CHORUS | 0.48 (0.32 Hz, 8.8 ms) | 0.38 (0.28 Hz, 7.6 ms) | 0.72 (0.40 Hz, 11.6 ms) |
+| GLUE | 0.55 (3.75:1) | 0.32 (2.60:1) | 0.52 (3.60:1) |
 | VERB | 0.58 | 0.72 | 0.82 |
 | DAMP | 0.72 (1660 Hz) | 0.82 (1210 Hz) | 0.65 (1975 Hz) |
-| BRILL | 0.18 | 0.32 | 0.12 |
 
 ## OSC page
 
@@ -138,9 +138,9 @@ On-screen labels, in order: DRIVE, CHORUS, GLUE, VERB, DAMP, BRILL. Rows 7 and 8
 
 | Label | Range | What it does | Up / down | For big sounds |
 | --- | --- | --- | --- | --- |
-| DRIVE | 0–1 maps to a pre-gain of **1 + knob^1.1 × 10**, then soft clip and stereo-linked auto-level. Chords automatically get poly headroom so they do not grind as hard as a single loud note. | Pushes the signal into saturation so extra harmonics appear — grit, heat, and the sense that something is working too hard. This is the exhaust rasp. Stereo width survives this stage, so WIDTH and unison panning still read after you turn drive up. | Up: dirtier, more harmonic edge, louder into the later effects. Down: cleaner, more polite. | Turn this up for motorcycle growl. ROAR is 0.78 (pre-gain about 8.6). The limiter will hold the ceiling. |
-| CHORUS | 0–1. Off below 0.001. Rate is a slow 0.12–0.50 Hz swirl (one cycle every 2–8 seconds). Delay sits around 22 ms with only 1 ms of wobble, and three staggered taps spread the sound left and right. The wet mix eases in gently from the bottom of the slider. | A slow, small pitch/time wobble that makes one sound feel like several, and spreads it across the speakers. This is motion and ensemble thickening, not a room. | Up: more swirl, more stereo, a slightly detuned shimmer. Down: more still and centered. Off at 0. | ENGINE uses 0.72 for that wide motorway wash. Too much can feel seasick; too little feels dry and close. |
-| GLUE | 0–1. Threshold falls from 0.64 to 0.14 as the knob rises; ratio rises from 1:1 to 6:1 (`1 + knob × 5`). Attack is about 4 ms, release about 65 ms. | A compressor that evens out loud and quiet parts so the sound feels solid and “glued” together, more like a finished record than a raw wave. | Up: more even, more dense, peaks get squashed harder. Down: more dynamics, more up-and-down in level. | Medium-high glue (the presets are 0.52–0.68) is part of sounding loud without the limiter doing all the work. |
+| DRIVE | 0–1 maps to a pre-gain of **1 + knob^1.1 × 18**, then soft clip and stereo-linked auto-level. Chords automatically get poly headroom so they do not grind as hard as a single loud note. | Pushes the signal into saturation so extra harmonics appear — grit, heat, and the sense that something is working too hard. This is the exhaust rasp. Stereo width survives this stage, so WIDTH and unison panning still read after you turn drive up. | Up: dirtier, more harmonic edge, louder into the later effects. Down: cleaner, more polite. | Turn this up for motorcycle growl. ROAR is 0.78 (pre-gain about 14.7). The limiter will hold the ceiling. |
+| CHORUS | 0–1. Off below 0.001. Rate is a slow 0.12–0.50 Hz swirl (one cycle every 2–8 seconds). Delay sits around 22 ms with only 1 ms of wobble, and three staggered BBD-style taps spread the sound left and right. The wet mix eases in gently from the bottom of the slider. | A slow, small pitch/time wobble that makes one sound feel like several, and spreads it across the speakers. This is motion and ensemble thickening, not a room. | Up: more swirl, more stereo, a slightly detuned shimmer. Down: more still and centered. Off at 0. | ENGINE uses 0.72 for that wide motorway wash. Too much can feel seasick; too little feels dry and close. |
+| GLUE | 0–1. Threshold falls from 0.64 to 0.14 as the knob rises; ratio rises from 1:1 to 6:1 (`1 + knob × 5`). Attack is about 4 ms, release about 65 ms. | A compressor that evens out loud and quiet parts so the sound feels solid and “glued” together, more like a finished record than a raw wave. | Up: more even, more dense, peaks get squashed harder. Down: more dynamics, more up-and-down in level. | Factory glue spans 0.32–0.55 (ROAR is 0.32 at 2.60:1). That helps sound loud without the limiter doing all the work. |
 | VERB | 0–1. Off below 0.01. Size is 0.25–0.95; the delay line itself is 1.8 s long. | How much of the dark reverb is mixed in, and how large that space is. Reverb is the sound of the note continuing in a room or a canyon after the dry sound. | Up: wetter, bigger, further away. Down: drier and closer. Off at 0. | High reverb is the mountain-road distance. ENGINE is 0.82. Pair it with DAMP so the space stays dark, not bright and splashy. |
 | DAMP | 0–1 maps to a reverb tone control of 4900 Hz down to 400 Hz (`400 + (1 − knob) × 4500`). Higher knob means a lower cutoff, so the reverb gets darker. | A low-pass on the reverb only (not the dry sound). This is why the engine calls it a dark verb: the reflections lose treble. | Up: darker, gloomier, more distant space. Down: brighter, more audible shimmer in the tail. | Keep this high for far-away mountains. ROAR is the darkest at 1210 Hz (knob 0.82). |
 | BRILL | 0–1. The effect is skipped at or below 0.05. | Adds a thin metallic edge on the voice itself by multiplying the tone with a sine almost two octaves up (2.02 times the note). 2.02 is slightly off a clean octave, so the shimmer is a little inharmonic — a razor, not a pretty bell. | Up: more metallic, more “razor” in the highs. Down: plainer. At or below 0.05: off. | A little goes a long way. ROAR is the brightest at 0.32. For a darker distance, keep this low or off. |

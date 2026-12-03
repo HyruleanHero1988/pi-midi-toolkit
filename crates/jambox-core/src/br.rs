@@ -71,7 +71,7 @@ pub static BR_PRESETS: [BrPreset; BR_PRESET_COUNT] = [
             brilliance: 0.32,
             drive: 0.78,
             chorus: 0.38,
-            comp: 0.68,
+            comp: 0.32,
             reverb: 0.72,
             reverb_damp: 0.82,
         },
@@ -554,14 +554,12 @@ impl BrMasterFx {
         let dt = 1.0 / sr;
         let drive = patch.drive;
         let chorus_amt = patch.chorus;
-        let comp = patch.comp;
         let rev_mix = patch.reverb;
         let damp = patch.reverb_damp;
 
         self.pre_limit_peak = 0.0;
         self.out_peak = 0.0;
-        let comp_thr = 0.14 + (1.0 - comp) * 0.50;
-        let comp_ratio = 1.0 + comp * 5.0;
+        let (comp_thr, comp_ratio, comp_makeup) = br_glue_curve(patch.comp);
         let rev_size = 0.25 + rev_mix * 0.7;
         let damp_fc = 400.0 + (1.0 - damp) * 4_500.0;
         let damp_a = one_pole_alpha(damp_fc, sr);
@@ -624,12 +622,7 @@ impl BrMasterFx {
                 1.0 - (-1.0 / (0.065 * sr)).exp()
             };
             self.comp_env += c_coeff * (mag - self.comp_env);
-            let over = (self.comp_env / comp_thr).max(1.0);
-            let gain_red = if over > 1.0 {
-                over.powf(1.0 / comp_ratio).recip()
-            } else {
-                1.0
-            };
+            let gain_red = br_glue_gain(self.comp_env, comp_thr, comp_ratio) * comp_makeup;
             wet_l *= gain_red;
             wet_r *= gain_red;
 
@@ -1034,6 +1027,33 @@ pub fn br_poly_gain(amp_weight: f32) -> f32 {
     let w = amp_weight.max(1.0);
     // Milder than pure 1/sqrt so a single note stays loud; 4 equal voices ≈ 0.58.
     (1.0 / w.sqrt()).clamp(0.35, 1.0)
+}
+
+/// Envelope level the glue makeup restores to unity, near a typical driven
+/// note, so raising GLUE tightens dynamics instead of acting as a volume cut.
+const BR_GLUE_MAKEUP_REF: f32 = 0.4;
+
+/// GLUE knob → (threshold, ratio, makeup). GLUE 0 is 1:1 (bypass), GLUE 1 is
+/// 6:1 with a lower threshold.
+#[inline]
+fn br_glue_curve(glue: f32) -> (f32, f32, f32) {
+    let glue = glue.clamp(0.0, 1.0);
+    let thr = 0.14 + (1.0 - glue) * 0.50;
+    let ratio = 1.0 + glue * 5.0;
+    let makeup = br_glue_gain(BR_GLUE_MAKEUP_REF, thr, ratio).recip();
+    (thr, ratio, makeup)
+}
+
+/// Glue gain for a `ratio`:1 compressor: above `thr`, output level is
+/// `thr · (env/thr)^(1/ratio)`, so ratio 1 is transparent and larger ratios squash.
+#[inline]
+fn br_glue_gain(env: f32, thr: f32, ratio: f32) -> f32 {
+    let over = env / thr.max(1e-6);
+    if over > 1.0 {
+        over.powf(ratio.max(1.0).recip() - 1.0)
+    } else {
+        1.0
+    }
 }
 
 #[inline]
@@ -1617,6 +1637,73 @@ mod tests {
             headroom < full * 0.6,
             "poly headroom should cut chord IMD in the saturator ({headroom} vs {full})"
         );
+    }
+
+    /// Static input→output slope above threshold, i.e. 1/ratio.
+    fn glue_slope(glue: f32) -> f32 {
+        let (thr, ratio, _) = br_glue_curve(glue);
+        let out = |env: f32| env * br_glue_gain(env, thr, ratio);
+        let (a, b) = (thr * 2.0, thr * 8.0);
+        (out(b) / out(a)).ln() / (b / a).ln()
+    }
+
+    #[test]
+    fn br_glue_ratio_rises_with_knob() {
+        let s0 = glue_slope(0.0);
+        let s1 = glue_slope(1.0);
+        assert!((s0 - 1.0).abs() < 1e-3, "GLUE 0 should be 1:1, slope={s0}");
+        assert!((1.0 / s1 - 6.0).abs() < 0.05, "GLUE 1 should be 6:1, got {}:1", 1.0 / s1);
+        let mut prev = s0;
+        for step in 1..=10 {
+            let s = glue_slope(step as f32 / 10.0);
+            assert!(s < prev, "slope must fall as GLUE rises: {s} !< {prev} at step {step}");
+            prev = s;
+        }
+    }
+
+    #[test]
+    fn br_glue_zero_is_transparent_and_makeup_holds_reference() {
+        let (thr, ratio, makeup) = br_glue_curve(0.0);
+        assert!((makeup - 1.0).abs() < 1e-6);
+        for env in [0.05f32, 0.3, 0.9, 2.0] {
+            assert!((br_glue_gain(env, thr, ratio) - 1.0).abs() < 1e-6);
+        }
+        for glue in [0.25f32, 0.5, 1.0] {
+            let (thr, ratio, makeup) = br_glue_curve(glue);
+            let g = br_glue_gain(BR_GLUE_MAKEUP_REF, thr, ratio) * makeup;
+            assert!((g - 1.0).abs() < 1e-5, "GLUE {glue}: unity at makeup ref, got {g}");
+        }
+    }
+
+    #[test]
+    fn br_glue_knob_is_not_a_volume_cut() {
+        fn rms(x: &[f32]) -> f32 {
+            (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).sqrt()
+        }
+        let ctx = test_ctx(48_000.0);
+        for preset in 0..BR_PRESET_COUNT {
+            let render = |glue: f32| {
+                let mut br = BrSynth::new(48_000.0);
+                br.set_preset(preset);
+                br.set_param(19, glue);
+                for n in [48u8, 52, 55, 60] {
+                    br.note_on(0, n, 110);
+                }
+                let mut l = vec![0.0f32; 24_000];
+                let mut r = vec![0.0f32; 24_000];
+                for _ in 0..3 {
+                    br.render_split_stereo(&mut l, &mut r, ctx);
+                }
+                (rms(&l), br.meter_peaks().0)
+            };
+            let (rms0, pre0) = render(0.0);
+            let (rms_half, _) = render(0.5);
+            let (rms1, pre1) = render(1.0);
+            assert!(pre1 < pre0, "preset {preset}: full GLUE should shave peaks ({pre1} vs {pre0})");
+            let db = 20.0 * (rms1 / rms_half).log10();
+            assert!(db.abs() < 1.5, "preset {preset}: GLUE 0.5→1 level shift {db:.2} dB");
+            assert!(rms1 > rms0 * 0.6, "preset {preset}: GLUE 1 rms {rms1} collapsed vs bypass {rms0}");
+        }
     }
 
     #[test]

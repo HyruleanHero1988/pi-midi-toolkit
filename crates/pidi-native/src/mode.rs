@@ -6,6 +6,7 @@ pub enum UiMode {
     Synth,
     Fm,
     Br,
+    Space,
     Drums,
     Seq,
     /// Backbone drum-grid editor — full page linked from SEQ (not an overlay).
@@ -15,6 +16,7 @@ pub enum UiMode {
     Chords,
     Arp,
     Songs,
+    Library,
     Presets,
     Fx,
     Effects,
@@ -28,11 +30,12 @@ pub enum UiMode {
 }
 
 impl UiMode {
-    pub const ALL: [UiMode; 22] = [
+    pub const ALL: [UiMode; 24] = [
         UiMode::Home,
         UiMode::Synth,
         UiMode::Fm,
         UiMode::Br,
+        UiMode::Space,
         UiMode::Drums,
         UiMode::Seq,
         UiMode::SeqGrid,
@@ -41,6 +44,7 @@ impl UiMode {
         UiMode::Chords,
         UiMode::Arp,
         UiMode::Songs,
+        UiMode::Library,
         UiMode::Presets,
         UiMode::Fx,
         UiMode::Effects,
@@ -59,6 +63,7 @@ impl UiMode {
             Self::Synth => "SYN",
             Self::Fm => "FM",
             Self::Br => "BR",
+            Self::Space => "3D",
             Self::Drums => "KIT",
             Self::Seq => "SEQ",
             Self::SeqGrid => "GRD",
@@ -67,6 +72,7 @@ impl UiMode {
             Self::Chords => "CHD",
             Self::Arp => "ARP",
             Self::Songs => "SNG",
+            Self::Library => "LIB",
             Self::Presets => "PRE",
             Self::Fx => "FX",
             Self::Effects => "EFX",
@@ -86,6 +92,7 @@ impl UiMode {
             Self::Synth => "SYNTH",
             Self::Fm => "FM",
             Self::Br => "BR",
+            Self::Space => "3D SPACE",
             Self::Drums => "DRUMS",
             Self::Seq => "SEQ",
             Self::SeqGrid => "BACKBONE GRID",
@@ -94,6 +101,7 @@ impl UiMode {
             Self::Chords => "CHORDS",
             Self::Arp => "ARP",
             Self::Songs => "SONGS",
+            Self::Library => "LIBRARY",
             Self::Presets => "PRESETS",
             Self::Fx => "FX",
             Self::Effects => "EFFECTS",
@@ -122,7 +130,7 @@ mod tests {
 
     #[test]
     fn all_modes_round_trip() {
-        assert_eq!(UiMode::ALL.len(), 22);
+        assert_eq!(UiMode::ALL.len(), 24);
         for (i, mode) in UiMode::ALL.iter().enumerate() {
             assert_eq!(UiMode::from_index(i), Some(*mode));
             assert_eq!(mode.index(), i);

@@ -437,6 +437,13 @@ pub struct NativeModel {
     pub melody_fm: bool,
     /// Blade Runner engine — mutually exclusive with `melody_fm` and wavetable.
     pub melody_br: bool,
+    /// Binaural SPACE engine — wavetable + KEMAR HRTF on the keys bus.
+    pub melody_space: bool,
+    pub space_pad_x: f32,
+    pub space_pad_y: f32,
+    pub space_elev: f32,
+    pub space_dist: f32,
+    space_slider_tap: Option<(usize, Instant)>,
     pub br_page: usize,
     pub br_preset: usize,
     pub br_params: [f32; jambox_core::BR_PARAM_COUNT],
@@ -521,6 +528,11 @@ pub struct NativeModel {
     pub song_files: Vec<PathBuf>,
     pub song_selected: usize,
     pub song_scroll: usize,
+    /// K1 absolute position for LIBRARY list scroll (0..1).
+    pub(crate) library_knob_unit: f32,
+    /// Frames of on-screen button highlight after MPK/touch press.
+    pub library_btn_flash: [u8; 8],
+    pub library: crate::library::LibraryState,
     pub song_playing: bool,
     pub song_loop: bool,
     pub song_viz_open: bool,
@@ -749,6 +761,8 @@ pub struct NativeModel {
     pub midi_assign_pick: usize,
     pub midi_stick_x: midi_core::MidiDest,
     pub midi_stick_y: midi_core::MidiDest,
+    pub midi_stick_x_range: midi_core::StickRange,
+    pub midi_stick_y_range: midi_core::StickRange,
     pub midi_aftertouch: midi_core::MidiDest,
     /// Profile default last applied, so a user toggle survives a hotplug swap.
     full_vel_profile_default: bool,
@@ -913,6 +927,12 @@ impl NativeModel {
             fm_user_live: false,
             melody_fm: false,
             melody_br: false,
+            melody_space: false,
+            space_pad_x: 0.5,
+            space_pad_y: 1.0,
+            space_elev: jambox_core::SpacePosition::default().elev,
+            space_dist: jambox_core::SpacePosition::default().distance,
+            space_slider_tap: None,
             br_page: 0,
             br_preset: 0,
             br_params: Self::br_params_from_preset(0),
@@ -981,6 +1001,9 @@ impl NativeModel {
             song_files: Vec::new(),
             song_selected: 0,
             song_scroll: 0,
+            library_knob_unit: 0.5,
+            library_btn_flash: [0; 8],
+            library: crate::library::LibraryState::new(crate::paths::track_library_dir()),
             song_playing: false,
             song_loop: false,
             song_viz_open: false,
@@ -1140,6 +1163,8 @@ impl NativeModel {
             midi_assign_pick: 1,
             midi_stick_x: midi_core::MidiDest::default_for(midi_core::MidiSource::StickX),
             midi_stick_y: midi_core::MidiDest::default_for(midi_core::MidiSource::StickY),
+            midi_stick_x_range: midi_core::StickRange::default_for(midi_core::MidiSource::StickX),
+            midi_stick_y_range: midi_core::StickRange::default_for(midi_core::MidiSource::StickY),
             midi_aftertouch: midi_core::MidiDest::default_for(midi_core::MidiSource::Aftertouch),
             full_vel_profile_default: true,
             drum_repeat_lock: false,
@@ -1298,18 +1323,28 @@ impl NativeModel {
             self.push_br_params(outbox);
             outbox.synth("br_enable", 1.0);
             outbox.synth("fm_enable", 0.0);
+            outbox.synth("space_enable", 0.0);
         } else if self.melody_fm {
             self.push_fm_params(outbox);
             outbox.synth("fm_enable", 1.0);
             outbox.synth("br_enable", 0.0);
+            outbox.synth("space_enable", 0.0);
+        } else if self.melody_space {
+            self.push_space_params(outbox);
+            outbox.synth("space_enable", 1.0);
+            outbox.synth("fm_enable", 0.0);
+            outbox.synth("br_enable", 0.0);
         } else {
             outbox.synth("fm_enable", 0.0);
             outbox.synth("br_enable", 0.0);
+            outbox.synth("space_enable", 0.0);
         }
         if self.mode == UiMode::Fm {
             outbox.knob_map("fm");
         } else if self.mode == UiMode::Br {
             outbox.knob_map("br");
+        } else if self.mode == UiMode::Space {
+            outbox.knob_map("space");
         } else if self.mode == UiMode::Drums {
             outbox.knob_map("drums");
         } else if self.mode == UiMode::Fx {
@@ -1333,12 +1368,19 @@ impl NativeModel {
         if mode == UiMode::Fm {
             self.melody_fm = true;
             self.melody_br = false;
+            self.melody_space = false;
         } else if mode == UiMode::Br {
             self.melody_br = true;
             self.melody_fm = false;
+            self.melody_space = false;
+        } else if mode == UiMode::Space {
+            self.melody_space = true;
+            self.melody_fm = false;
+            self.melody_br = false;
         } else if mode == UiMode::Synth {
             self.melody_fm = false;
             self.melody_br = false;
+            self.melody_space = false;
         }
         self.set_mode(mode);
         self.sync_melody_engine(outbox);
@@ -1366,6 +1408,10 @@ impl NativeModel {
             let preset = jambox_core::BR_PRESETS[self.br_preset % jambox_core::BR_PRESET_COUNT];
             self.status_line = format!("{} — {}", preset.label, preset.hint);
         }
+        if mode == UiMode::Space {
+            self.status_line =
+                "Headphones — drag XY source; ELEV and DIST reshape the HRTF".into();
+        }
         if mode == UiMode::Ports {
             outbox.midi_ports();
         }
@@ -1376,6 +1422,10 @@ impl NativeModel {
             } else {
                 format!("{} songs", self.song_files.len())
             };
+        }
+        if mode == UiMode::Library {
+            self.library.on_enter();
+            self.status_line = self.library.status_line.clone();
         }
         if mode == UiMode::Presets {
             let dir = presets::presets_dir_from_env();
@@ -1402,6 +1452,7 @@ impl NativeModel {
                 | UiMode::Synth
                 | UiMode::Fm
                 | UiMode::Br
+                | UiMode::Space
                 | UiMode::Seq
                 | UiMode::SeqGrid
                 | UiMode::Pads
@@ -1409,6 +1460,7 @@ impl NativeModel {
                 | UiMode::Chords
                 | UiMode::Arp
                 | UiMode::Songs
+                | UiMode::Library
                 | UiMode::Presets
                 | UiMode::Fx
                 | UiMode::Effects
@@ -2458,6 +2510,7 @@ impl NativeModel {
             "syn" | "synth" => UiMode::Synth,
             "fm" => UiMode::Fm,
             "br" => UiMode::Br,
+            "3d" | "space" | "3d space" => UiMode::Space,
             "kit" | "drums" => UiMode::Drums,
             "seq" => UiMode::Seq,
             "grd" | "seqgrid" | "seq_grid" | "backbone_grid" => UiMode::SeqGrid,
@@ -2466,6 +2519,7 @@ impl NativeModel {
             "chd" | "chords" => UiMode::Chords,
             "arp" => UiMode::Arp,
             "sng" | "songs" => UiMode::Songs,
+            "lib" | "library" => UiMode::Library,
             "pre" | "presets" => UiMode::Presets,
             "fx" => UiMode::Fx,
             "efx" | "effects" => UiMode::Effects,
@@ -2608,6 +2662,14 @@ impl NativeModel {
             self.tick_kaoss_full_exit();
         }
         self.tick_song_playhead(dt);
+        if self.mode == UiMode::Library {
+            self.library.tick_usb();
+            for flash in &mut self.library_btn_flash {
+                if *flash > 0 {
+                    *flash -= 1;
+                }
+            }
+        }
         self.tick_kaoss_gate(outbox);
         // Finger-down/move is not enough: the engine snaps bend home on a
         // near-zero target, and nothing else refreshes it while the contact
@@ -2707,7 +2769,7 @@ impl NativeModel {
             outbox.full_vel(self.full_vel);
             self.push_scale_lock(outbox);
             self.push_kaoss_y_range(outbox);
-            outbox.midi_assign(self.midi_stick_x, self.midi_stick_y, self.midi_aftertouch);
+            self.send_midi_assign(outbox);
             outbox.channel_map(self.channel_map_bits);
             self.sync_drum_repeat_map(outbox);
             // Engine process defaults to MODE_KEYS / pads_to_fx=true. Restore the
@@ -2900,6 +2962,44 @@ impl NativeModel {
         self.mark_dirty();
     }
 
+    fn send_midi_assign(&self, outbox: &mut Outbox) {
+        outbox.midi_assign(
+            self.midi_stick_x,
+            self.midi_stick_y,
+            self.midi_aftertouch,
+            self.midi_stick_x_range,
+            self.midi_stick_y_range,
+        );
+    }
+
+    /// Travel mapping for a source row. Aftertouch has no stick travel, so it
+    /// always reads as distance.
+    pub fn midi_range_for(&self, source: usize) -> midi_core::StickRange {
+        match source % midi_core::MidiSource::ALL.len() {
+            0 => self.midi_stick_x_range,
+            1 => self.midi_stick_y_range,
+            _ => midi_core::StickRange::Distance,
+        }
+    }
+
+    fn toggle_midi_range(&mut self, source: usize, outbox: &mut Outbox) {
+        let source = source % midi_core::MidiSource::ALL.len();
+        match source {
+            0 => self.midi_stick_x_range = self.midi_stick_x_range.toggled(),
+            1 => self.midi_stick_y_range = self.midi_stick_y_range.toggled(),
+            _ => return,
+        }
+        self.midi_assign_pick = source;
+        self.send_midi_assign(outbox);
+        self.status_line = format!(
+            "{} range: {}",
+            midi_core::MidiSource::from_index(source).title(),
+            self.midi_range_for(source).title()
+        );
+        self.session_dirty = true;
+        self.mark_dirty();
+    }
+
     pub fn midi_dest_for(&self, source: usize) -> midi_core::MidiDest {
         match source % midi_core::MidiSource::ALL.len() {
             0 => self.midi_stick_x,
@@ -2915,7 +3015,7 @@ impl NativeModel {
             _ => self.midi_aftertouch = dest,
         }
         self.midi_assign_pick = source % midi_core::MidiSource::ALL.len();
-        outbox.midi_assign(self.midi_stick_x, self.midi_stick_y, self.midi_aftertouch);
+        self.send_midi_assign(outbox);
         self.status_line = format!(
             "{} → {}",
             midi_core::MidiSource::from_index(self.midi_assign_pick).title(),
@@ -3622,6 +3722,8 @@ impl NativeModel {
         self.kaoss_y_vel = (lo, hi);
         self.midi_stick_x = s.midi_stick_x;
         self.midi_stick_y = s.midi_stick_y;
+        self.midi_stick_x_range = s.midi_stick_x_range;
+        self.midi_stick_y_range = s.midi_stick_y_range;
         self.midi_aftertouch = s.midi_aftertouch;
         self.drum_repeat_lock = s.drum_repeat_lock;
         self.set_drum_repeat_slots(&s.drum_repeat);
@@ -3689,7 +3791,7 @@ impl NativeModel {
         outbox.full_vel(self.full_vel);
         self.push_scale_lock(outbox);
         self.push_kaoss_y_range(outbox);
-        outbox.midi_assign(self.midi_stick_x, self.midi_stick_y, self.midi_aftertouch);
+        self.send_midi_assign(outbox);
         self.sync_drum_repeat_map(outbox);
         outbox.emit_mode("clips", self.pads_out.wire());
         outbox.emit_mode("kaoss", self.kaoss_out.wire());
@@ -3854,6 +3956,8 @@ impl NativeModel {
             kaoss_y_vel_max: self.kaoss_y_vel.1,
             midi_stick_x: self.midi_stick_x,
             midi_stick_y: self.midi_stick_y,
+            midi_stick_x_range: self.midi_stick_x_range,
+            midi_stick_y_range: self.midi_stick_y_range,
             midi_aftertouch: self.midi_aftertouch,
             drum_repeat_lock: self.drum_repeat_lock,
             drum_repeat: self.drum_repeat_save_slots(),
@@ -3969,6 +4073,15 @@ impl NativeModel {
         self.mark_dirty();
     }
 
+    pub fn fire_library_button(&mut self, index: usize, outbox: &mut Outbox) {
+        if index < self.library_btn_flash.len() {
+            self.library_btn_flash[index] = 14;
+        }
+        self.library.apply_button(index, outbox);
+        self.status_line = self.library.status_line.clone();
+        self.mark_dirty();
+    }
+
     pub fn on_midi_notice(&mut self, notice: &MidiNotice, outbox: &mut Outbox) {
         let kind = notice.kind.to_ascii_lowercase();
         let note = notice.note.unwrap_or(0);
@@ -3982,6 +4095,9 @@ impl NativeModel {
             return;
         }
         if self.apply_fm_midi(notice, outbox) {
+            return;
+        }
+        if crate::library_midi::apply(self, notice, outbox) {
             return;
         }
         if self.apply_phrase_pad_midi(notice, outbox) {
@@ -4084,7 +4200,7 @@ impl NativeModel {
             .unwrap_or(from_connected)
     }
 
-    fn profile_for_notice(&self, notice: &MidiNotice) -> midi_core::ControllerProfile {
+    pub(crate) fn profile_for_notice(&self, notice: &MidiNotice) -> midi_core::ControllerProfile {
         if let Some(id) = notice.controller.as_deref() {
             midi_core::installed_profiles()
                 .into_iter()
@@ -4632,7 +4748,12 @@ impl NativeModel {
             }
         } else if self.mode == UiMode::Songs && self.song_viz_open {
             Layout::hit_song_viz(px, py)
-        } else if self.mode == UiMode::Songs && self.layout.song_list.contains(px, py) {
+        } else if self.mode == UiMode::Library
+            && self.layout.library_list_rect().contains(px, py)
+        {
+            Hit::ScrollArea(ScrollKind::SongList)
+        } else if self.mode == UiMode::Songs && self.layout.song_list.contains(px, py)
+        {
             Hit::ScrollArea(ScrollKind::SongList)
         } else if self.mode == UiMode::Log {
             let log_top = crate::layout::HUD_H + 70;
@@ -5292,6 +5413,46 @@ impl NativeModel {
                     self.apply_br_slider(index, px, py, outbox);
                 }
             }
+            Hit::SpaceSlider(index) => {
+                let now = Instant::now();
+                let double = matches!(
+                    self.space_slider_tap,
+                    Some((prev, at)) if prev == index && now.duration_since(at) <= Self::SLIDER_DOUBLE_TAP
+                );
+                if double {
+                    self.space_slider_tap = None;
+                    self.tap_ui(slot, id, gesture, px, py);
+                    self.set_space_slider_unit(index, Self::space_slider_default(index), outbox);
+                } else {
+                    self.space_slider_tap = Some((index, now));
+                    self.fingers[slot] = Finger {
+                        active: true,
+                        id,
+                        gesture,
+                        x: 0.0,
+                        y: 0.0,
+                        px,
+                        py,
+                        surface: Surface::SpaceSlider { index },
+                        gate_on: false,
+                    };
+                    self.apply_space_slider(index, px, py, outbox);
+                }
+            }
+            Hit::SpacePad => {
+                self.fingers[slot] = Finger {
+                    active: true,
+                    id,
+                    gesture,
+                    x: 0.0,
+                    y: 0.0,
+                    px,
+                    py,
+                    surface: Surface::SpacePad,
+                    gate_on: false,
+                };
+                self.apply_space_pad(px, py, outbox);
+            }
             Hit::SynthKey { note } => {
                 if self.hardware_keybed_connected() {
                     return;
@@ -5867,6 +6028,28 @@ impl NativeModel {
                 self.tap_ui(slot, id, gesture, px, py);
                 self.factory_reset_synth(outbox);
             }
+            Hit::LibraryRow(row) => {
+                self.fingers[slot] = Finger {
+                    active: true,
+                    id,
+                    gesture,
+                    x: 0.0,
+                    y: 0.0,
+                    px,
+                    py,
+                    surface: Surface::UiTap,
+                    gate_on: false,
+                };
+                self.library.select_row(row);
+                let vis = self.layout.library_visible_rows();
+                self.library.ensure_selection_visible(vis);
+                self.status_line = self.library.status_line.clone();
+                self.mark_dirty();
+            }
+            Hit::LibraryBtn(index) => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.fire_library_button(index, outbox);
+            }
             Hit::SongRow(row) => {
                 self.fingers[slot] = Finger {
                     active: true,
@@ -6030,6 +6213,10 @@ impl NativeModel {
                     self.midi_dest_for(self.midi_assign_pick).title()
                 );
                 self.mark_dirty();
+            }
+            Hit::MidiRange(index) => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.toggle_midi_range(index, outbox);
             }
             Hit::MidiDest(index) => {
                 self.tap_ui(slot, id, gesture, px, py);
@@ -6753,6 +6940,14 @@ impl NativeModel {
                 let px = self.fingers[slot].px;
                 self.apply_br_slider(index, px, py, outbox);
             }
+            Surface::SpaceSlider { index } => {
+                let px = self.fingers[slot].px;
+                self.apply_space_slider(index, px, py, outbox);
+            }
+            Surface::SpacePad => {
+                let px = self.fingers[slot].px;
+                self.apply_space_pad(px, py, outbox);
+            }
             Surface::FmGraph { .. } => {}
             Surface::KitSlider { index, drum } => {
                 self.apply_kit_slider(index, py, true, drum, outbox);
@@ -6972,6 +7167,8 @@ impl NativeModel {
             | Surface::SynthSlider { .. }
             | Surface::FmSlider { .. }
             | Surface::BrSlider { .. }
+            | Surface::SpaceSlider { .. }
+            | Surface::SpacePad
             | Surface::KitSlider { .. }
             | Surface::FxSlider { .. }
             | Surface::EffectDetailSlider { .. }
@@ -7505,6 +7702,15 @@ impl NativeModel {
                 self.set_br_slider_unit(knob, unit, outbox);
                 true
             }
+            UiMode::Space => {
+                if knob >= Layout::SPACE_SLIDER_COUNT {
+                    return false;
+                }
+                let cur = self.space_slider_value(knob);
+                let unit = midi_core::apply_knob_cc(profile.knob_encoding, cur, raw);
+                self.set_space_slider_unit(knob, unit, outbox);
+                true
+            }
             UiMode::Env => {
                 if knob >= Layout::ENV_SLIDER_COUNT {
                     return false;
@@ -7694,6 +7900,121 @@ impl NativeModel {
                 jambox_core::pack_br_param(i, unit),
             );
         }
+    }
+
+    fn push_space_params(&self, outbox: &mut Outbox) {
+        outbox.synth("morph", self.synth_params[0]);
+        outbox.synth("tone", self.synth_params[1]);
+        outbox.synth("level", self.synth_params[2]);
+        outbox.synth("attack", self.synth_params[3]);
+        outbox.synth("space_pad_x", self.space_pad_x);
+        outbox.synth("space_pad_y", self.space_pad_y);
+        outbox.synth(
+            "space_param",
+            jambox_core::pack_space_param(jambox_core::SPACE_UI_ELEV, self.space_elev),
+        );
+        outbox.synth(
+            "space_param",
+            jambox_core::pack_space_param(jambox_core::SPACE_UI_DIST, self.space_dist),
+        );
+    }
+
+    pub fn space_slider_value(&self, index: usize) -> f32 {
+        match index {
+            0 => self.synth_params[2],
+            1 => self.synth_params[0],
+            2 => self.synth_params[1],
+            3 => self.space_elev,
+            4 => self.space_dist,
+            5 => self.synth_params[3],
+            _ => 0.0,
+        }
+    }
+
+    fn space_slider_default(index: usize) -> f32 {
+        match index {
+            0 => 0.82,
+            1 | 2 => 0.5,
+            3 => jambox_core::SpacePosition::default().elev,
+            4 => jambox_core::SpacePosition::default().distance,
+            5 => 0.02,
+            _ => 0.0,
+        }
+    }
+
+    fn apply_space_pad(&mut self, px: i32, py: i32, outbox: &mut Outbox) {
+        let pad = self.layout.space_pad_rect();
+        let x = ((px - pad.x) as f32 / pad.w.max(1) as f32).clamp(0.0, 1.0);
+        let y =
+            (1.0 - (py - pad.y) as f32 / pad.h.max(1) as f32).clamp(0.0, 1.0);
+        self.space_pad_x = x;
+        self.space_pad_y = y;
+        outbox.synth("space_pad_x", x);
+        outbox.synth("space_pad_y", y);
+        let pos = jambox_core::SpacePosition {
+            pad_x: x,
+            pad_y: y,
+            elev: self.space_elev,
+            distance: self.space_dist,
+        };
+        self.status_line = format!(
+            "SOURCE az {:.0}°  elev {:.0}°",
+            pos.azimuth_deg(),
+            pos.elevation_deg()
+        );
+        self.mark_dirty();
+    }
+
+    fn apply_space_slider(&mut self, index: usize, px: i32, py: i32, outbox: &mut Outbox) {
+        let track = self.layout.space_slider(index);
+        let Some(value) = Self::horizontal_slider_t(track, px, py) else {
+            return;
+        };
+        self.set_space_slider_unit(index, value, outbox);
+    }
+
+    fn set_space_slider_unit(&mut self, index: usize, value: f32, outbox: &mut Outbox) {
+        if index >= Layout::SPACE_SLIDER_COUNT {
+            return;
+        }
+        let value = value.clamp(0.0, 1.0);
+        let label = jambox_core::SPACE_SLIDER_LABELS[index];
+        match index {
+            0 => {
+                self.synth_params[2] = value;
+                outbox.synth("level", value);
+            }
+            1 => {
+                self.synth_params[0] = value;
+                outbox.synth("morph", value);
+                self.sync_wave_bank();
+            }
+            2 => {
+                self.synth_params[1] = value;
+                outbox.synth("tone", value);
+            }
+            3 => {
+                self.space_elev = value;
+                outbox.synth(
+                    "space_param",
+                    jambox_core::pack_space_param(jambox_core::SPACE_UI_ELEV, value),
+                );
+            }
+            4 => {
+                self.space_dist = value;
+                outbox.synth(
+                    "space_param",
+                    jambox_core::pack_space_param(jambox_core::SPACE_UI_DIST, value),
+                );
+            }
+            5 => {
+                self.synth_params[3] = value;
+                outbox.synth("attack", value);
+            }
+            _ => return,
+        }
+        self.status_line = format!("{label} {:.2}", value);
+        self.mark_dirty();
     }
 
     fn select_br_preset(&mut self, index: usize, outbox: &mut Outbox) {
@@ -9722,7 +10043,7 @@ impl NativeModel {
         );
     }
 
-    fn nudge_kaoss_bpm(&mut self, delta: f32, outbox: &mut Outbox) {
+    pub(crate) fn nudge_kaoss_bpm(&mut self, delta: f32, outbox: &mut Outbox) {
         // Whole-BPM steps so ±1 can land on 120 after coarse song tempos, etc.
         self.commit_kaoss_bpm(self.bpm.round() + delta, outbox);
     }
@@ -11258,7 +11579,13 @@ impl NativeModel {
             ScrollKind::KaossPicker => self.kaoss_picker_scroll,
             ScrollKind::KaossSettings => self.kaoss_settings_scroll,
             ScrollKind::Home => self.home_scroll,
-            ScrollKind::SongList => self.song_scroll as i32,
+            ScrollKind::SongList => {
+                if self.mode == UiMode::Library {
+                    self.library.scroll as i32
+                } else {
+                    self.song_scroll as i32
+                }
+            }
             ScrollKind::Log => self.log_scroll as i32,
             ScrollKind::FmPatches => self.fm_patch_scroll,
             ScrollKind::SettingsPicker => self.settings_picker_scroll,
@@ -11293,8 +11620,15 @@ impl NativeModel {
                 self.home_scroll = value.clamp(0, max);
             }
             ScrollKind::SongList => {
-                let list = self.layout.song_list_scroll(self.song_files.len());
-                self.song_scroll = list.clamp_scroll(value.max(0) as usize);
+                if self.mode == UiMode::Library {
+                    let list = self
+                        .layout
+                        .library_list_scroll(self.library.entries.len());
+                    self.library.scroll = list.clamp_scroll(value.max(0) as usize);
+                } else {
+                    let list = self.layout.song_list_scroll(self.song_files.len());
+                    self.song_scroll = list.clamp_scroll(value.max(0) as usize);
+                }
             }
             ScrollKind::Log => {
                 let list = self.layout.log_list_scroll(self.log_lines.len());
@@ -11334,7 +11668,16 @@ impl NativeModel {
                 self.set_scroll_offset(kind, scroll_at_start + delta);
             }
             ScrollKind::SongList => {
-                let list = self.layout.song_list_scroll(self.song_files.len());
+                let count = if self.mode == UiMode::Library {
+                    self.library.entries.len()
+                } else {
+                    self.song_files.len()
+                };
+                let list = if self.mode == UiMode::Library {
+                    self.layout.library_list_scroll(count)
+                } else {
+                    self.layout.song_list_scroll(count)
+                };
                 let next = scroll::ListScroll::scroll_from_drag(
                     scroll_at_start as usize,
                     start_py,
@@ -11342,7 +11685,12 @@ impl NativeModel {
                     list.row_h,
                     list.max_scroll(),
                 );
-                if next != self.song_scroll {
+                if self.mode == UiMode::Library {
+                    if next != self.library.scroll {
+                        self.library.scroll = next;
+                        self.mark_dirty();
+                    }
+                } else if next != self.song_scroll {
                     self.song_scroll = next;
                     self.mark_dirty();
                 }
@@ -11388,14 +11736,27 @@ impl NativeModel {
                 }
             }
             ScrollKind::SongList => {
-                for row in 0..self.layout.song_visible_rows() {
-                    let cell = self.layout.song_row(row);
-                    if cell.contains(px, py) {
-                        let idx = self.song_scroll + row;
-                        if idx < self.song_files.len() {
-                            self.select_song(idx, outbox);
+                if self.mode == UiMode::Library {
+                    for row in 0..self.layout.library_visible_rows() {
+                        let cell = self.layout.library_row(row);
+                        if cell.contains(px, py) {
+                            self.library.select_row(row);
+                            let vis = self.layout.library_visible_rows();
+                            self.library.ensure_selection_visible(vis);
+                            self.status_line = self.library.status_line.clone();
+                            break;
                         }
-                        break;
+                    }
+                } else {
+                    for row in 0..self.layout.song_visible_rows() {
+                        let cell = self.layout.song_row(row);
+                        if cell.contains(px, py) {
+                            let idx = self.song_scroll + row;
+                            if idx < self.song_files.len() {
+                                self.select_song(idx, outbox);
+                            }
+                            break;
+                        }
                     }
                 }
             }
@@ -11616,6 +11977,8 @@ impl NativeModel {
             return;
         };
         self.synth_params = [p.morph, p.tone, p.level, p.attack, p.release];
+        self.env_decay = p.env_decay.clamp(0.0, 1.0);
+        self.env_sustain = p.env_sustain.clamp(0.0, 1.0);
         self.morph_a = p.morph_a;
         self.morph_b = p.morph_b;
         outbox.morph_pair(p.morph_a, p.morph_b);
@@ -11623,6 +11986,8 @@ impl NativeModel {
         outbox.synth("tone", p.tone);
         outbox.synth("level", p.level);
         outbox.synth("attack", p.attack);
+        outbox.synth("decay", self.env_decay);
+        outbox.synth("sustain_level", self.env_sustain);
         outbox.synth("release", p.release);
         self.sync_wave_bank();
         self.apply_preset_drum_repeat(&p, outbox);
@@ -11692,6 +12057,8 @@ impl NativeModel {
             tone: self.synth_params[1],
             level: self.synth_params[2],
             attack: self.synth_params[3],
+            env_decay: self.env_decay,
+            env_sustain: self.env_sustain,
             release: self.synth_params[4],
             morph_a: self.morph_a,
             morph_b: self.morph_b,
@@ -12285,7 +12652,7 @@ impl NativeModel {
     }
 
 
-    fn save_seq_as_song(&mut self) {
+    pub(crate) fn save_seq_as_song(&mut self) {
         let Some((events, length_ticks, _)) = self.seq.snapshot() else {
             self.status_line = "SEQ empty — record first".into();
             return;
@@ -12310,7 +12677,7 @@ impl NativeModel {
         }
     }
 
-    fn delete_selected_song(&mut self) {
+    pub(crate) fn delete_selected_song(&mut self) {
         if self.song_selected >= self.song_files.len() {
             self.status_line = "no song selected".into();
             return;
@@ -12324,7 +12691,7 @@ impl NativeModel {
         }
     }
 
-    fn select_song(&mut self, idx: usize, outbox: &mut Outbox) {
+    pub(crate) fn select_song(&mut self, idx: usize, outbox: &mut Outbox) {
         if idx >= self.song_files.len() {
             return;
         }
@@ -12351,7 +12718,7 @@ impl NativeModel {
         outbox.tempo(self.bpm);
     }
 
-    fn play_selected_song(&mut self, outbox: &mut Outbox) {
+    pub(crate) fn play_selected_song(&mut self, outbox: &mut Outbox) {
         let Some(path) = self.song_files.get(self.song_selected).cloned() else {
             self.status_line = "no songs in songs/".into();
             return;
@@ -12407,7 +12774,7 @@ impl NativeModel {
         true
     }
 
-    fn toggle_song_viz(&mut self) {
+    pub(crate) fn toggle_song_viz(&mut self) {
         if self.song_viz_open {
             self.close_song_viz();
             return;
@@ -12440,7 +12807,7 @@ impl NativeModel {
         self.song_origin = Some(Instant::now() + self.song_launch_delay());
     }
 
-    fn stop_song_clock(&mut self) {
+    pub(crate) fn stop_song_clock(&mut self) {
         self.song_playing = false;
         self.song_origin = None;
         self.song_elapsed_ticks = 0.0;
@@ -19220,6 +19587,113 @@ mod tests {
         model.finger_down(4, model.layout.midi_close().x + 4, model.layout.midi_close().y + 4, &mut out);
         model.finger_up(4, &mut out);
         assert!(!model.midi_panel_open);
+    }
+
+    fn open_midi_panel_for_test(model: &mut NativeModel, out: &mut Outbox) {
+        model.set_mode(UiMode::Settings);
+        let midi = model.layout.settings_midi;
+        model.finger_down(1, midi.x + 4, midi.y + 4, out);
+        model.finger_up(1, out);
+        assert!(model.midi_panel_open);
+    }
+
+    #[test]
+    fn stick_range_toggle_defaults_preserve_current_behavior() {
+        let model = NativeModel::new();
+        assert_eq!(model.midi_stick_x_range, midi_core::StickRange::Bipolar);
+        assert_eq!(model.midi_stick_y_range, midi_core::StickRange::Distance);
+        assert_eq!(model.midi_range_for(2), midi_core::StickRange::Distance);
+    }
+
+    #[test]
+    fn midi_panel_range_button_toggles_each_axis_and_tells_the_engine() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        open_midi_panel_for_test(&mut model, &mut out);
+        let _ = out.take();
+
+        let y = model.layout.midi_range_cell(1);
+        model.finger_down(2, y.x + 4, y.y + 4, &mut out);
+        model.finger_up(2, &mut out);
+        assert_eq!(model.midi_stick_y_range, midi_core::StickRange::Bipolar);
+        assert_eq!(
+            model.midi_stick_x_range,
+            midi_core::StickRange::Bipolar,
+            "X is untouched"
+        );
+        assert!(out.take().iter().any(|r| matches!(
+            r,
+            Request::MidiAssign {
+                stick_y_range: Some(y),
+                stick_x_range: Some(x),
+                ..
+            } if y == "bipolar" && x == "bipolar"
+        )));
+
+        let x = model.layout.midi_range_cell(0);
+        model.finger_down(3, x.x + 4, x.y + 4, &mut out);
+        model.finger_up(3, &mut out);
+        assert_eq!(model.midi_stick_x_range, midi_core::StickRange::Distance);
+        assert!(out.take().iter().any(|r| matches!(
+            r,
+            Request::MidiAssign { stick_x_range: Some(x), .. } if x == "distance"
+        )));
+        assert!(model.status_line.contains("distance"));
+
+        model.finger_down(4, y.x + 4, y.y + 4, &mut out);
+        model.finger_up(4, &mut out);
+        assert_eq!(model.midi_stick_y_range, midi_core::StickRange::Distance);
+    }
+
+    #[test]
+    fn aftertouch_row_has_no_range_button() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        open_midi_panel_for_test(&mut model, &mut out);
+        assert_eq!(model.layout.midi_range_cell(2).w, 0);
+        let row = model.layout.midi_source_row(2);
+        model.finger_down(2, row.x + row.w - 200 - 100, row.y + 20, &mut out);
+        model.finger_up(2, &mut out);
+        assert_eq!(model.midi_assign_pick, 2);
+        assert_eq!(model.midi_stick_x_range, midi_core::StickRange::Bipolar);
+        assert_eq!(model.midi_stick_y_range, midi_core::StickRange::Distance);
+    }
+
+    #[test]
+    fn stick_ranges_persist_through_the_session_and_resync_the_engine() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        open_midi_panel_for_test(&mut model, &mut out);
+        let y = model.layout.midi_range_cell(1);
+        model.finger_down(2, y.x + 4, y.y + 4, &mut out);
+        model.finger_up(2, &mut out);
+        let saved = model.capture_session();
+        assert_eq!(saved.midi_stick_y_range, midi_core::StickRange::Bipolar);
+        let json = serde_json::to_string(&saved).unwrap();
+        let back: SessionState = serde_json::from_str(&json).unwrap();
+
+        let mut fresh = NativeModel::new();
+        let mut out = Outbox::new();
+        fresh.apply_session(&back, &mut out);
+        assert_eq!(fresh.midi_stick_y_range, midi_core::StickRange::Bipolar);
+        assert!(out.take().iter().any(|r| matches!(
+            r,
+            Request::MidiAssign { stick_y_range: Some(y), .. } if y == "bipolar"
+        )));
+    }
+
+    #[test]
+    fn engine_link_resync_resends_the_stick_ranges() {
+        let mut model = NativeModel::new();
+        model.midi_stick_y_range = midi_core::StickRange::Bipolar;
+        let mut out = Outbox::new();
+        model.note_engine_link(false, &mut out);
+        let _ = out.take();
+        model.note_engine_link(true, &mut out);
+        assert!(out.take().iter().any(|r| matches!(
+            r,
+            Request::MidiAssign { stick_y_range: Some(y), .. } if y == "bipolar"
+        )));
     }
 
     #[test]

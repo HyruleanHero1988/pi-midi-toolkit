@@ -125,6 +125,12 @@ pub enum Request {
         slot: u8,
         value: f32,
     },
+    TrackPreview {
+        path: String,
+        #[serde(default = "default_preview_secs")]
+        max_secs: f32,
+    },
+    TrackPreviewStop,
     Status,
     /// Inject MIDI as if it arrived on the hardware input (touch/KAOSS, tests).
     Midi {
@@ -248,6 +254,10 @@ pub enum Request {
         stick_y: Option<String>,
         #[serde(default)]
         aftertouch: Option<String>,
+        #[serde(default)]
+        stick_x_range: Option<String>,
+        #[serde(default)]
+        stick_y_range: Option<String>,
     },
     DrumRepeat {
         slots: [u8; 16],
@@ -288,6 +298,10 @@ pub enum Request {
     Ui {
         action: String,
     },
+}
+
+fn default_preview_secs() -> f32 {
+    30.0
 }
 
 const fn default_velocity() -> u8 {
@@ -643,11 +657,18 @@ pub enum Decoded {
         stick_x: Option<String>,
         stick_y: Option<String>,
         aftertouch: Option<String>,
+        stick_x_range: Option<String>,
+        stick_y_range: Option<String>,
     },
     /// Bank A pads arm punch FX (true) or play the kit (false).
     PunchPads {
         armed: bool,
     },
+    TrackPreview {
+        path: String,
+        max_secs: f32,
+    },
+    TrackPreviewStop,
     DrumRepeat {
         slots: [u8; 16],
         latch: bool,
@@ -734,6 +755,10 @@ fn parse_synth_param(name: &str) -> Option<SynthParam> {
         "br_enable" => SynthParam::BrEnable,
         "br_preset" => SynthParam::BrPreset,
         "br_param" => SynthParam::BrParam,
+        "space_enable" => SynthParam::SpaceEnable,
+        "space_pad_x" => SynthParam::SpacePadX,
+        "space_pad_y" => SynthParam::SpacePadY,
+        "space_param" => SynthParam::SpaceParam,
         _ => return None,
     })
 }
@@ -951,6 +976,11 @@ pub fn decode(request: Request) -> Result<Decoded, String> {
         }),
         Request::StopAllClips => Decoded::Command(Command::StopAllClips),
         Request::ClipGain { slot, value } => Decoded::Command(Command::SetClipGain { slot, value }),
+        Request::TrackPreview { path, max_secs } => Decoded::TrackPreview {
+            path,
+            max_secs: max_secs.clamp(1.0, 120.0),
+        },
+        Request::TrackPreviewStop => Decoded::TrackPreviewStop,
         Request::Status => Decoded::StatusRequest,
         Request::Scope { wave, sub_hz } => Decoded::Scope { wave, sub_hz },
         Request::KaossScale {
@@ -1050,10 +1080,14 @@ pub fn decode(request: Request) -> Result<Decoded, String> {
             stick_x,
             stick_y,
             aftertouch,
+            stick_x_range,
+            stick_y_range,
         } => Decoded::MidiAssign {
             stick_x,
             stick_y,
             aftertouch,
+            stick_x_range,
+            stick_y_range,
         },
         Request::DrumRepeat { slots, latch } => Decoded::DrumRepeat { slots, latch },
         Request::Ui { action } => Decoded::Ui { action },
@@ -1414,11 +1448,32 @@ mod tests {
                 stick_y: Some(y),
                 aftertouch: Some(at),
                 stick_x: None,
+                stick_x_range: None,
+                stick_y_range: None,
             } => {
                 assert_eq!(y, "tone");
                 assert_eq!(at, "vibrato");
             }
             _ => panic!("midi_assign decode"),
+        }
+    }
+
+    #[test]
+    fn midi_assign_carries_the_stick_range_toggle() {
+        let d = decode_line(
+            r#"{"cmd":"midi_assign","stick_x_range":"distance","stick_y_range":"bipolar"}"#,
+        );
+        match d {
+            Decoded::MidiAssign {
+                stick_x_range: Some(x),
+                stick_y_range: Some(y),
+                stick_x: None,
+                stick_y: None,
+                aftertouch: None,
+            } => {
+                assert_eq!((x.as_str(), y.as_str()), ("distance", "bipolar"));
+            }
+            _ => panic!("midi_assign range decode"),
         }
     }
 
