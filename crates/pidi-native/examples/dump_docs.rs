@@ -408,4 +408,19 @@ fn main() {
         tick_n(&mut model, &mut ob, 2);
         dump(&model, &out, "26-mix");
     }
+    {
+        let (mut model, mut ob) = fresh();
+        model.set_mode(UiMode::Space);
+        model.space.azim = 0.5 + 50.0 / 360.0;
+        model.space.elev = 0.5 + 30.0 / 180.0;
+        model.space.dist = 0.55;
+        model.space.spread = 0.3;
+        model.status_line = format!(
+            "SOURCE {}  {}",
+            model.space.value_text(jambox_core::SPACE_UI_AZIM),
+            model.space.value_text(jambox_core::SPACE_UI_DIST)
+        );
+        tick_n(&mut model, &mut ob, 2);
+        dump(&model, &out, "27-space");
+    }
 }
