@@ -11927,6 +11927,8 @@ impl NativeModel {
             return;
         };
         self.synth_params = [p.morph, p.tone, p.level, p.attack, p.release];
+        self.env_decay = p.env_decay.clamp(0.0, 1.0);
+        self.env_sustain = p.env_sustain.clamp(0.0, 1.0);
         self.morph_a = p.morph_a;
         self.morph_b = p.morph_b;
         outbox.morph_pair(p.morph_a, p.morph_b);
@@ -11934,6 +11936,8 @@ impl NativeModel {
         outbox.synth("tone", p.tone);
         outbox.synth("level", p.level);
         outbox.synth("attack", p.attack);
+        outbox.synth("decay", self.env_decay);
+        outbox.synth("sustain_level", self.env_sustain);
         outbox.synth("release", p.release);
         self.sync_wave_bank();
         self.apply_preset_drum_repeat(&p, outbox);
@@ -12003,6 +12007,8 @@ impl NativeModel {
             tone: self.synth_params[1],
             level: self.synth_params[2],
             attack: self.synth_params[3],
+            env_decay: self.env_decay,
+            env_sustain: self.env_sustain,
             release: self.synth_params[4],
             morph_a: self.morph_a,
             morph_b: self.morph_b,
