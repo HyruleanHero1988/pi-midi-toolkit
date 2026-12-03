@@ -32,7 +32,7 @@ pub mod sdl_backend;
 pub mod seq;
 pub mod session;
 pub mod smooth_font;
-pub mod song_list_midi;
+pub mod library_midi;
 pub mod song_viz;
 pub mod songs;
 

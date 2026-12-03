@@ -31,6 +31,7 @@ pub struct LibraryState {
     pub status_line: String,
     pub copy_progress: Option<CopyProgress>,
     pub ram: TrackRamLoader,
+    pub delete_armed: bool,
     local_root: PathBuf,
 }
 
@@ -52,6 +53,7 @@ impl LibraryState {
             status_line: String::new(),
             copy_progress: None,
             ram: TrackRamLoader::with_default_cap(),
+            delete_armed: false,
             local_root,
         };
         s.rescan();
@@ -102,6 +104,7 @@ impl LibraryState {
     }
 
     pub fn on_enter(&mut self) {
+        self.delete_armed = false;
         self.tick_usb();
         if self.source == LibrarySource::Local {
             self.browse_dir = self.local_root.clone();
@@ -188,6 +191,78 @@ impl LibraryState {
         }
         if self.selected >= self.entries.len() {
             self.selected = self.entries.len().saturating_sub(1);
+        }
+        // scroll synced by caller with layout.library_visible_rows()
+    }
+
+    pub fn ensure_selection_visible(&mut self, visible_rows: usize) {
+        if self.entries.is_empty() {
+            return;
+        }
+        if self.selected < self.scroll {
+            self.scroll = self.selected;
+        } else if self.selected >= self.scroll + visible_rows {
+            self.scroll = self.selected.saturating_sub(visible_rows.saturating_sub(1));
+        }
+    }
+
+    pub fn nudge_selection(&mut self, delta: isize, visible_rows: usize) {
+        if self.entries.is_empty() || delta == 0 {
+            return;
+        }
+        let len = self.entries.len();
+        let next = (self.selected as isize + delta).clamp(0, len as isize - 1) as usize;
+        if next != self.selected {
+            self.selected = next;
+            self.ensure_selection_visible(visible_rows);
+            if let Some(e) = self.entries.get(next) {
+                self.status_line = match e.kind {
+                    BrowseKind::Track => e
+                        .meta
+                        .as_ref()
+                        .map(|m| m.list_line())
+                        .unwrap_or_else(|| e.name.clone()),
+                    BrowseKind::Directory => format!("[ {} ]", e.name),
+                    BrowseKind::Parent => "[ .. ]".into(),
+                };
+            }
+        }
+    }
+
+    pub fn selection_is_openable(&self) -> bool {
+        self.entries
+            .get(self.selected)
+            .is_some_and(|e| matches!(e.kind, BrowseKind::Directory | BrowseKind::Parent))
+    }
+
+    pub fn apply_button(&mut self, index: usize, outbox: &mut Outbox) {
+        if index != 7 {
+            self.delete_armed = false;
+        }
+        match index {
+            0 => self.preview_selected(outbox),
+            1 => self.stop_preview(outbox),
+            2 => {
+                if self.selection_is_openable() {
+                    self.activate_selection();
+                } else {
+                    self.cycle_sort();
+                }
+            }
+            3 => self.go_parent(),
+            4 => self.toggle_source(),
+            5 => self.copy_selected(),
+            6 => self.load_selected_to_ram(),
+            7 => {
+                if self.delete_armed {
+                    self.delete_armed = false;
+                    self.delete_selected();
+                } else {
+                    self.delete_armed = true;
+                    self.status_line = "DEL? press again".into();
+                }
+            }
+            _ => {}
         }
     }
 
