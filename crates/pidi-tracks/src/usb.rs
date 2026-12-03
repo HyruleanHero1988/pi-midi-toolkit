@@ -277,6 +277,7 @@ fn mounts() -> Vec<(PathBuf, String)> {
     };
     let mut out = Vec::new();
     for line in data.lines() {
+        // device mountpoint fstype options dump pass — mountpoint uses \040 etc.
         let mut parts = line.split_whitespace();
         let Some(_dev) = parts.next() else {
             continue;
@@ -284,10 +285,45 @@ fn mounts() -> Vec<(PathBuf, String)> {
         let Some(mount) = parts.next() else {
             continue;
         };
+        let Some(_fstype) = parts.next() else {
+            continue;
+        };
         let Some(opts) = parts.next() else {
             continue;
         };
-        out.push((PathBuf::from(mount), opts.to_string()));
+        // Without unescaping, labels like "SCHOOL DATA" never match read_dir paths,
+        // so find_udisks_mount misses the stick and we re-hit udisksctl (lag + false unplug).
+        out.push((PathBuf::from(unescape_proc_mount_path(mount)), opts.to_string()));
+    }
+    out
+}
+
+/// Decode octal escapes used in `/proc/mounts` and `/etc/mtab` path fields.
+fn unescape_proc_mount_path(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = String::with_capacity(raw.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && i + 3 < bytes.len() {
+            let b1 = bytes[i + 1];
+            let b2 = bytes[i + 2];
+            let b3 = bytes[i + 3];
+            if (b1 as char).is_ascii_digit()
+                && (b2 as char).is_ascii_digit()
+                && (b3 as char).is_ascii_digit()
+            {
+                let oct = ((b1 - b'0') as u32) * 64
+                    + ((b2 - b'0') as u32) * 8
+                    + ((b3 - b'0') as u32);
+                if let Some(ch) = char::from_u32(oct) {
+                    out.push(ch);
+                    i += 4;
+                    continue;
+                }
+            }
+        }
+        out.push(bytes[i] as char);
+        i += 1;
     }
     out
 }
@@ -413,12 +449,36 @@ fn udisks_mount_readonly(dev: &str) -> Result<PathBuf, String> {
         } else {
             stderr.trim().to_string()
         };
+        // Stick already mounted (e.g. by a prior poll or the desktop): treat as success.
+        if let Some(path) = parse_udisks_already_mounted(&detail) {
+            return Ok(path);
+        }
         Err(if detail.is_empty() {
             format!("udisksctl exit {}", out.status)
         } else {
             detail
         })
     }
+}
+
+/// `AlreadyMounted: … at \`/media/user/LABEL\`.` (backticks optional).
+pub fn parse_udisks_already_mounted(text: &str) -> Option<PathBuf> {
+    let lower = text.to_ascii_lowercase();
+    if !lower.contains("already mounted") {
+        return None;
+    }
+    // Prefer " at `/path`." / " at /path."
+    if let Some(idx) = text.find(" at ") {
+        let rest = text[idx + 4..].trim();
+        let rest = rest.trim_start_matches('`').trim_end_matches(|c| {
+            c == '`' || c == '.' || c == '\n' || c == '\r'
+        });
+        let path = rest.trim();
+        if path.starts_with('/') {
+            return Some(PathBuf::from(path));
+        }
+    }
+    None
 }
 
 pub fn parse_udisks_mount_stdout(stdout: &str) -> Result<PathBuf, String> {
@@ -488,6 +548,28 @@ mod tests {
             parse_udisks_mount_stdout(out).unwrap(),
             PathBuf::from("/media/pi/MYSTICK")
         );
+    }
+
+    #[test]
+    fn unescape_proc_mount_path_spaces() {
+        assert_eq!(
+            unescape_proc_mount_path(r"/media/ray/SCHOOL\040DATA"),
+            "/media/ray/SCHOOL DATA"
+        );
+        assert_eq!(
+            unescape_proc_mount_path(r"/media/ray/plain"),
+            "/media/ray/plain"
+        );
+    }
+
+    #[test]
+    fn parse_udisks_already_mounted_path() {
+        let err = "Error mounting /dev/sda1: GDBus.Error:org.freedesktop.UDisks2.Error.AlreadyMounted: Device is already mounted at `/media/ray/SCHOOL DATA`.";
+        assert_eq!(
+            parse_udisks_already_mounted(err),
+            Some(PathBuf::from("/media/ray/SCHOOL DATA"))
+        );
+        assert!(parse_udisks_already_mounted("permission denied").is_none());
     }
 
     #[test]

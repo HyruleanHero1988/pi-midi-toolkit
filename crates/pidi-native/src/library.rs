@@ -91,12 +91,15 @@ impl LibraryState {
             }
         }
         if let UsbVolumeState::Present { mount, .. } = self.usb.clone() {
+            let mount_changed = self.last_mount.as_ref() != Some(&mount);
             self.last_mount = Some(mount.clone());
             if self.source == LibrarySource::Usb
                 && !pidi_tracks::volume_still_mounted(&mount)
             {
                 self.handle_unplug();
-            } else if self.source == LibrarySource::Usb {
+            } else if self.source == LibrarySource::Usb && mount_changed {
+                // Rescan only when the mount path changes — tag reads on large MP3s
+                // are expensive and caused multi-second LIB lag every poll.
                 self.browse_dir = mount;
                 self.rescan();
             }
@@ -129,6 +132,12 @@ impl LibraryState {
         self.copy_progress = None;
         self.source = match self.source {
             LibrarySource::Local => {
+                // Force a USB poll so a prior false MountFailed (space-in-label
+                // miss) doesn't leave the LIB/USB button stuck on Local.
+                if !matches!(self.usb, UsbVolumeState::Present { .. }) {
+                    self.usb_poll_at = Instant::now() - MEDIA_SCAN_INTERVAL;
+                    let _ = self.tick_usb();
+                }
                 if let UsbVolumeState::Present { mount, .. } = &self.usb {
                     self.browse_dir = mount.clone();
                     LibrarySource::Usb
