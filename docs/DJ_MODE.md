@@ -12,8 +12,8 @@ and knob handling. The PiDI screen is a touch remote for it.
 ## How to open it
 
 1. From **HOME**, tap the **DJ** tile.
-2. Tap **LOAD** on a deck and pick a track. The list is the same one LIBRARY
-   is browsing (local library or USB). The track is decoded into RAM (up to
+2. Tap **LOAD** on a deck and pick a track (see [Track browser](#track-browser-load)).
+   The list is the same one LIBRARY is browsing (local library or USB). The track is decoded into RAM (up to
    15 minutes) and analysed for BPM and the beat grid in the background, so
    pulling the USB stick afterwards is fine.
 3. Decks keep playing when you leave the page.
@@ -21,6 +21,25 @@ and knob handling. The PiDI screen is a touch remote for it.
 ![DJ page](screens/28-dj.png)
 
 ## Getting tracks in: LIBRARY
+
+LIBRARY, the DJ track picker and SONGS all use the same browser:
+- A title bar with the page indicator `x/y` (page of the selection / pages) on
+  the right.
+- A column header, and as many rows as fit the screen.
+- Chunky **UP** / **DOWN** buttons on the right. There is no drag scrolling.
+
+**UP**/**DOWN** move the selection one row. Stepping past the last row of a
+page selects the first row of the next page, and stepping above the first row
+selects the last row of the previous page. The selection stops at the first
+and last track. Hold UP or DOWN to jump a page at a time (after 0.5 s, then
+every 0.35 s). Tap a row to select it.
+
+In LIBRARY, **K1** moves the selection the same way. LIBRARY switches the
+engine to the `browse` knob map, so K1 no longer moves the synth's MORPH
+behind the list; K2–K8 are unchanged. On a relative encoder each detent is one
+row. On the MPK's absolute knobs every two CC steps is one row, so the knob
+stops at its end values (turn it back and on again to keep going). In SONGS,
+K1 stays MORPH, so the song list is touch-only there.
 
 The list has fixed **ARTIST**, **TITLE** and **LENGTH** (m:ss) columns. Long
 names are cut with `…`. In the USB list, a **STATUS** column shows each
@@ -41,9 +60,9 @@ track's copy state:
 - **COPY ALL** copies every track on the stick into the library, in list order,
   skipping ones already there. Tap **CANCEL** to stop it. **COPY** copies just
   the selected track.
-  - Copies run in the background. A strip under the list shows
-    `COPYING 3/12  45%`, a bar for this file, a bar for the whole job, and
-    **DO NOT REMOVE USB**.
+  - Copies run in the background. The list's title bar shows
+    `COPYING 3/12  45%` and **DO NOT REMOVE USB**, with two thin bars under
+    them: this file (yellow) and the whole job (green).
   - Each file is written to a hidden temp file and renamed only once it is
     complete, so a cancelled or failed copy never leaves a broken track.
   - The SD card always keeps 200 MB free. COPY ALL copies what fits and
@@ -158,7 +177,7 @@ The MPK's top knob row is deck A and the bottom row is deck B. The on-screen
 
 ## Deck strip
 
-- **LOAD, single tap:** opens the track picker. On a loaded deck the picker
+- **LOAD, single tap:** opens the [track browser](#track-browser-load). On a loaded deck the picker
   opens after the double-tap window (300 ms, the same as slider reset), so a
   double-tap never flashes it open. LOAD lights up while it waits.
 - **LOAD, double-tap:** sends that deck back to the start (position 0). If the
@@ -180,6 +199,38 @@ The MPK's top knob row is deck A and the bottom row is deck B. The on-screen
   the next loop's length (1/4 → 1/2 → 1 → 2 → 4 → 8). HALVE goes down to
   `LOOP 1/32`.
 - **Beat boxes:** the four beats of the bar, with the downbeat brighter.
+
+## Track browser (LOAD)
+
+LOAD opens the shared browser over the decks and sliders. The title reads
+`LOAD DECK A  18 TRACKS`, and the columns are **ARTIST**, **TITLE**,
+**LENGTH** and **DECK**. DECK shows `ON A`, `ON B` or `A+B` for a track that is
+already loaded. **TO DECK B** in the title bar switches the target deck.
+
+While the browser is open, **the 8 pads and the on-screen pad grid become
+browser buttons**. The grid relabels to match. The deck pads (PLAY / CUE /
+SYNC / LOOP) come back as soon as the browser closes. The engine runs the
+`dj_browse` knob map meanwhile, so the pads never reach the decks.
+
+| | pad 5 / 1 | pad 6 / 2 | pad 7 / 3 | pad 8 / 4 |
+| --- | --- | --- | --- | --- |
+| **top row** (notes 40–43) | PAGE UP | UP | DOWN | PAGE DOWN |
+| **bottom row** (notes 36–39) | LOAD A/B | PREVIEW / STOP | SORT | CANCEL |
+
+- **LOAD:** loads the selected track into the target deck and closes the
+  browser. The label names the deck (`LOAD A`).
+- **PREVIEW:** plays 25 s of the selected track, the same preview as LIBRARY,
+  through the main output (there is no separate cue output). Press again to
+  stop. Loading or cancelling also stops it.
+- **SORT:** cycles the sort order. The selected track stays selected.
+- **CANCEL:** closes the browser without loading.
+- **UP / DOWN / PAGE UP / PAGE DOWN:** move the selection as in LIBRARY, with
+  the same page flip at the edges.
+- **K1** moves the selection one row at a time, as in LIBRARY. K2–K8 keep
+  mixing (A LEVEL, A FILTER, A TEMPO, MASTER, …), so you can keep the mix
+  going while you pick. XFADE stays where it was until the browser closes.
+- **Touch:** tap a row to select it, then tap it again (or press LOAD) to
+  load. UP / DOWN on the right work as everywhere else.
 
 ![Track picker](screens/28-dj-picker.png)
 
