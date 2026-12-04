@@ -137,6 +137,7 @@ impl StatusCache {
             br_pre_limit_peak: s.br_pre_limit_peak,
             br_out_peak: s.br_out_peak,
             dj: dj_status_reply(&s.dj, self.dj.gen()),
+            preview_playing: s.preview_playing,
         }
     }
 }

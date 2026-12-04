@@ -669,6 +669,9 @@ pub struct StatusReply {
     pub br_out_peak: f32,
     #[serde(default)]
     pub dj: DjStatusReply,
+    /// A Library track preview is playing (PREVIEW shows STOP).
+    #[serde(default)]
+    pub preview_playing: bool,
 }
 
 /// Slow-changing per-deck facts. Re-fetch when [`DjStatusReply::info_gen`] moves.

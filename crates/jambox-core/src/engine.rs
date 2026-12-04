@@ -227,6 +227,8 @@ pub struct EngineStatus {
     /// BR master bus peak after the limiter.
     pub br_out_peak: f32,
     pub dj: crate::dj::DjStatus,
+    /// A Library preview is playing.
+    pub preview_playing: bool,
 }
 
 pub struct JamboxEngine {
@@ -962,6 +964,7 @@ impl JamboxEngine {
             br_pre_limit_peak: br_pre,
             br_out_peak: br_out,
             dj: self.dj.status(),
+            preview_playing: self.track_preview.is_playing(),
             arp_enabled: self.arp.enabled(),
             arp_latched: self.arp.latched(),
             arp_root: self.arp.root(),

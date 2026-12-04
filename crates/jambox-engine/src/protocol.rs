@@ -607,6 +607,8 @@ pub struct StatusReply {
     pub br_out_peak: f32,
     #[serde(default)]
     pub dj: jambox_protocol::DjStatusReply,
+    #[serde(default)]
+    pub preview_playing: bool,
 }
 
 /// What the control thread decides to do with a request.
