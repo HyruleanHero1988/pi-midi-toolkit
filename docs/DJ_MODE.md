@@ -2,9 +2,9 @@
 
 Two decks, **A** and **B**, each playing a track from the library out of RAM.
 Each deck has play/pause, cue, level, a one-knob filter, ±16 % tempo
-(varispeed, so pitch follows), SYNC, beat loops with rolls, and a waveform you
-can drag to seek. An equal-power crossfader mixes the two decks to the single
-stereo output.
+(varispeed, so pitch follows), SYNC, beat loops and hold-to-capture loops,
+and a waveform you can drag to seek. An equal-power crossfader mixes the two
+decks to the single stereo output.
 
 The engine (`jambox-engine`) does all the audio, beat analysis, and MPK pad
 and knob handling. The PiDI screen is a touch remote for it.
@@ -80,31 +80,46 @@ kit. The keys still play the synth.
   - Moving this deck's TEMPO knob or slider takes over from the synced value
     and drops out of sync, so you can ease the track back to its own tempo.
   - Pressing SYNC again also drops out and keeps the matched tempo.
-- **LOOP looks backward.** The loop **end** is the beat-grid line at or before
-  the moment you press, so the loop repeats what you just heard. The start is
-  the end minus the loop length (default 4 beats). On the press the deck jumps
-  back one loop length with a short crossfade, keeping its place in the beat.
-  - **Tap:** a latched loop. Tap again to exit and keep playing from inside the
-    loop.
-  - **Hold for 0.3 s or more:** a roll. On release the deck picks up where the
-    track would have been had it kept playing, so it stays on the beat.
+- **LOOP, tap: a beat loop that looks backward.** The loop **end** is the
+  beat-grid line at or before the moment you press, so the loop repeats what
+  you just heard. The start is the end minus the loop length (default 4
+  beats). LOOP can't tell a tap from a hold until you let go, so the loop
+  starts on release. It lands exactly where it would have been had it started
+  at the press: same loop, same place in the beat. Tap LOOP again to exit and
+  keep playing from inside the loop.
   - Nothing after the press is ever looped. If you press just before a vocal
     comes in, no amount of HALVE or DOUBLE lets the vocal in. Each wrap's
     crossfade finishes exactly at the loop end.
-  - **While previewing with CUE held:** LOOP makes the same backward loop over
-    the preview, but its start never goes before the cue point. The press turns
-    the preview into normal playback (like CUE + PLAY), so releasing CUE keeps
-    the loop or roll running instead of snapping back to the cue.
-- **While a deck is looping, its CUE and SYNC become HALVE and DOUBLE**
-  (1/32 to 8 beats). The labels on screen change to match.
+- **LOOP, hold for 0.3 s or more: capture a loop by hand.** The loop **start**
+  is the exact playhead position when you pressed. The deck keeps playing
+  normally while you hold, and the LOOP pad reads `A CAPTURE`. On release the
+  loop **end** is the exact playhead position at that moment, and the deck
+  loops `[start, end)` straight away.
+  - There is no beat snapping, so a captured loop can be any length. The loop
+    chip shows it in beats, for example `LOOP 3.27`.
+  - A capture shorter than 1/32 beat is stretched to 1/32 beat (for example a
+    hold while paused).
+  - Tap LOOP to exit. A captured loop doesn't change the length of the next
+    tap loop.
+  - A seek, or CUE pressed before you let go of LOOP, cancels the capture.
+- **While previewing with CUE held:** LOOP works over the preview. A tap loop's
+  start never goes before the cue point. A hold captures from the previewed
+  audio. The press turns the preview into normal playback (like CUE + PLAY),
+  so releasing CUE keeps the deck playing and looping instead of snapping back
+  to the cue.
+- **While a deck is looping, its CUE and SYNC become HALVE and DOUBLE.**
+  The labels on screen change to match.
   - The loop end stays fixed and only the start moves. HALVE shortens the loop
     toward the end, and DOUBLE reaches further back into audio already played.
-  - DOUBLE stops at the earliest beat line after the track start (or the cue
-    point, for a loop made during a preview).
+  - Beat loops run from 1/32 to 8 beats. DOUBLE stops at the earliest beat
+    line after the track start (or the cue point, for a loop made during a
+    preview).
+  - Captured loops halve down to 1/32 beat. DOUBLE stops at the track start
+    (or the cue point).
   - Every change is crossfaded. Very short loops get a shorter crossfade (at
     most 1/8 of the loop, at least 0.3 ms), so a 1/32 stutter stays sharp
     without clicks.
-  - For a stutter build, hold LOOP, then tap HALVE several times, then let go.
+  - For a stutter build, tap LOOP, then tap HALVE several times.
 
 ## Knobs K1–K8 (CC 70–77)
 
@@ -152,7 +167,7 @@ The MPK's top knob row is deck A and the bottom row is deck B. The on-screen
   `SEEK m:ss` follow your finger while the deck keeps playing where it was.
   On release the deck jumps there with one short (3 ms) equal-power crossfade.
   A tap without dragging seeks too.
-  - Seeking exits any active loop or roll. A roll does not slip back afterwards.
+  - Seeking exits any active loop and cancels a LOOP hold in progress.
   - On a synced deck the landing point is nudged by under half a beat so it
     stays on the leader's beat.
 - **TEMPO and BPM readouts:** `+12.1%  120.0 (107.0)` means TEMPO is

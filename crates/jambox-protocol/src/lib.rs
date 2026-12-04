@@ -735,8 +735,14 @@ pub struct DjDeckStatusReply {
     pub synced: bool,
     #[serde(default)]
     pub loop_active: bool,
+    /// LOOP held long enough that its release will set the loop end.
     #[serde(default)]
-    pub loop_rolling: bool,
+    pub loop_capturing: bool,
+    /// The running loop was captured by holding LOOP (free length).
+    #[serde(default)]
+    pub loop_captured: bool,
+    #[serde(default)]
+    pub loop_beats: f32,
     #[serde(default)]
     pub loop_exp: i8,
     #[serde(default)]

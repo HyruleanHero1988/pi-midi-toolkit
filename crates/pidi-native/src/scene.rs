@@ -4382,7 +4382,7 @@ fn draw_dj(scene: &mut Scene, model: &NativeModel) {
             jambox_core::DjButton::Cue => 0x504945,
             jambox_core::DjButton::Sync if st.synced => 0x076678,
             jambox_core::DjButton::Sync => 0x3c3836,
-            jambox_core::DjButton::Loop if st.loop_rolling => 0xd79921,
+            jambox_core::DjButton::Loop if st.loop_capturing => 0xd79921,
             jambox_core::DjButton::Loop if st.loop_active => 0xb57614,
             jambox_core::DjButton::Loop => 0x3c3836,
         };
@@ -4588,12 +4588,12 @@ fn draw_dj_deck(scene: &mut Scene, model: &NativeModel, deck: usize) {
     }
 
     let chip = layout.dj_loop_chip(deck);
-    let exp = if st.loop_active {
-        st.loop_exp
+    let length = if st.loop_active {
+        crate::dj::loop_length_label(st)
     } else {
-        model.dj.loop_base(&model.status.dj, deck)
+        jambox_core::loop_label(model.dj.loop_base(&model.status.dj, deck)).to_string()
     };
-    let chip_fill = if st.loop_rolling {
+    let chip_fill = if st.loop_capturing {
         0xd79921
     } else if st.loop_active {
         0xb57614
@@ -4601,7 +4601,7 @@ fn draw_dj_deck(scene: &mut Scene, model: &NativeModel, deck: usize) {
         0x303040
     };
     scene.fill_rect(chip, chip_fill);
-    let chip_label = format!("LOOP {}", jambox_core::loop_label(exp));
+    let chip_label = format!("LOOP {length}");
     scene.text_centered(chip, &chip_label, 0xffffff, 2);
 }
 
@@ -6235,7 +6235,9 @@ mod tests {
                     tempo: if extreme { 0.0 } else { 1.0 },
                     synced: d == 1,
                     loop_active: extreme,
-                    loop_rolling: extreme && d == 0,
+                    loop_capturing: extreme && d == 1,
+                    loop_captured: extreme && d == 1,
+                    loop_beats: 13.37,
                     loop_exp: if extreme { jambox_core::DJ_LOOP_EXP_MIN } else { 2 },
                     loop_start_sec: 890.0,
                     loop_end_sec: 890.1,
@@ -6504,7 +6506,12 @@ mod tests {
         assert_eq!(chars, "LOOP 1/32".chars().count());
         let st = &model.status.dj.decks[0];
         assert_eq!(crate::dj::pad_label(st, 0, jambox_core::DjButton::Cue), "A HALVE");
-        assert_eq!(crate::dj::pad_label(st, 0, jambox_core::DjButton::Loop), "A ROLL 1/32");
+        assert_eq!(crate::dj::pad_label(st, 0, jambox_core::DjButton::Loop), "A LOOP 1/32");
+        let b = &model.status.dj.decks[1];
+        assert_eq!(crate::dj::pad_label(b, 1, jambox_core::DjButton::Loop), "B CAPTURE");
+        let chip_b = model.layout.dj_loop_chip(1);
+        let chars = scene.glyphs.iter().filter(|g| center_in(g, chip_b)).count();
+        assert_eq!(chars, "LOOP 13.4".chars().count());
     }
 
     #[test]

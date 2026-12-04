@@ -1,12 +1,13 @@
-//! Two-deck DJ mixer: varispeed playback from RAM, cue, beat loops with rolls
-//! and slip, one-knob filter, equal-power crossfader, and tempo/phase SYNC.
+//! Two-deck DJ mixer: varispeed playback from RAM, cue, beat loops and
+//! hold-to-capture loops, one-knob filter, equal-power crossfader, and
+//! tempo/phase SYNC.
 //!
 //! Tracks arrive as `Arc<DjTrack>` built on a loader thread. The audio thread
 //! only swaps pointers and hands replaced tracks back to the caller, so nothing
 //! is allocated or freed in [`DjMixer::render`].
 //!
 //! Every discontinuity is masked: play/pause and cue use a short gain ramp,
-//! position jumps (loop wrap, halve, roll release, sync align) use an
+//! position jumps (loop wrap, halve, seek, sync align) use an
 //! equal-power crossfade between the old and new read heads.
 
 use std::f32::consts::FRAC_PI_2;
@@ -22,9 +23,9 @@ pub const DJ_TEMPO_RANGE: f32 = 0.16;
 pub const DJ_LOOP_EXP_MIN: i8 = -5;
 pub const DJ_LOOP_EXP_MAX: i8 = 3;
 pub const DJ_LOOP_EXP_DEFAULT: i8 = 2;
-/// LOOP held at least this long is a roll: release resumes where the track
-/// would have been.
-pub const DJ_ROLL_HOLD_SEC: f64 = 0.3;
+/// LOOP held at least this long captures a free loop from the press to the
+/// release; shorter is a tap (beat loop).
+pub const DJ_LOOP_HOLD_SEC: f64 = 0.3;
 const PLAY_FADE_SEC: f32 = 0.005;
 const JUMP_FADE_SEC: f32 = 0.003;
 const PARAM_SMOOTH_SEC: f32 = 0.015;
@@ -475,6 +476,16 @@ struct LoopState {
     /// Earliest frame the start may reach: the track start, or the cue point
     /// for a loop made during a CUE preview (only that audio was heard).
     floor: f64,
+    /// Captured (held) loop: its length in frames, not on the beat grid.
+    free_len: Option<f64>,
+}
+
+/// LOOP is down and not yet known to be a tap or a hold.
+#[derive(Debug, Clone, Copy)]
+struct LoopPress {
+    clock: u64,
+    pos: f64,
+    floor: f64,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -497,7 +508,12 @@ pub struct DjDeckStatus {
     pub tempo: f32,
     pub synced: bool,
     pub loop_active: bool,
-    pub loop_rolling: bool,
+    /// LOOP held past [`DJ_LOOP_HOLD_SEC`]: release sets the loop end.
+    pub loop_capturing: bool,
+    /// The running loop was captured by a hold (free length).
+    pub loop_captured: bool,
+    /// Running loop length in beats.
+    pub loop_beats: f32,
     pub loop_exp: i8,
     pub loop_start_sec: f32,
     pub loop_end_sec: f32,
@@ -531,9 +547,7 @@ pub struct DjDeck {
     pll: f64,
     lp: Option<LoopState>,
     loop_base: i8,
-    slip: Option<f64>,
-    loop_pressed_at: Option<u64>,
-    loop_press_engaged: bool,
+    loop_press: Option<LoopPress>,
     xf_old: f64,
     xf_left: u32,
     xf_len: u32,
@@ -559,9 +573,7 @@ impl DjDeck {
             pll: 0.0,
             lp: None,
             loop_base: DJ_LOOP_EXP_DEFAULT,
-            slip: None,
-            loop_pressed_at: None,
-            loop_press_engaged: false,
+            loop_press: None,
             xf_old: 0.0,
             xf_left: 0,
             xf_len: 1,
@@ -590,6 +602,9 @@ impl DjDeck {
 
     fn loop_bounds(&self) -> Option<(f64, f64)> {
         let lp = self.lp?;
+        if let Some(len) = lp.free_len {
+            return Some(((lp.end - len).max(lp.floor), lp.end));
+        }
         let period = self.grid()?.period();
         let beats = loop_beats(lp.exp);
         let len = beats * period;
@@ -629,30 +644,32 @@ impl DjDeck {
 
     fn jump_frames(&self, sr: f32) -> u32 {
         let mut n = (JUMP_FADE_SEC * sr) as u32;
-        if let (Some(lp), Some(g)) = (self.lp, self.grid()) {
+        if let Some((start, end)) = self.loop_bounds() {
             // Tiny loops get a shorter fade so most of each pass is the
             // looped audio itself (a 1/32 stutter stays sharp).
-            let eighth = (loop_beats(lp.exp) * g.period() / 8.0) as u32;
+            let eighth = ((end - start) / 8.0) as u32;
             n = n.min(eighth.max(MIN_LOOP_XF));
         }
         n.max(2)
     }
 
-    /// Backward-looking loop: it ends on the grid line at or before the
-    /// playhead (the loop's own resolution for sub-beat loops) and repeats
-    /// audio already heard. Returns false when there is no room before it.
-    fn engage_loop(&mut self, exp: i8, floor: f64, sr: f32) -> bool {
+    /// Backward-looking loop: it ends on the grid line at or before `anchor`
+    /// (the LOOP press; the loop's own resolution for sub-beat loops) and
+    /// repeats audio already heard. The playhead lands where it would be had
+    /// the loop started at the press. Returns false when there is no room.
+    fn engage_loop(&mut self, exp: i8, floor: f64, anchor: f64, sr: f32) -> bool {
         let Some(g) = self.grid() else {
             return false;
         };
         let exp = exp.clamp(DJ_LOOP_EXP_MIN, DJ_LOOP_EXP_MAX);
         let step = loop_beats(exp).min(1.0);
-        let end_beat = (g.beat_at(self.pos) / step).floor() * step;
-        let end = g.frame_of_beat(end_beat).min(self.pos);
+        let end_beat = (g.beat_at(anchor) / step).floor() * step;
+        let end = g.frame_of_beat(end_beat).min(anchor);
         let lp = LoopState {
             end,
             exp,
             floor: floor.max(0.0),
+            free_len: None,
         };
         self.lp = Some(lp);
         match self.loop_bounds() {
@@ -670,18 +687,63 @@ impl DjDeck {
         }
     }
 
+    /// Hold-to-capture: the loop is exactly `[press, now)`, no grid snap.
+    /// Shorter than 1/32 beat stretches the end to that length.
+    fn capture_loop(&mut self, press: LoopPress) -> bool {
+        let Some(g) = self.grid() else {
+            return false;
+        };
+        let min_len = self.min_loop_len(g.period());
+        let start = press.pos.max(press.floor).max(0.0);
+        let end = self.pos.max(start + min_len).min(self.frames());
+        if end - start < MIN_LOOP_FRAMES {
+            return false;
+        }
+        self.lp = Some(LoopState {
+            end,
+            exp: self.loop_base,
+            floor: press.floor.max(0.0),
+            free_len: Some(end - start),
+        });
+        true
+    }
+
+    fn min_loop_len(&self, period: f64) -> f64 {
+        (loop_beats(DJ_LOOP_EXP_MIN) * period).max(MIN_LOOP_FRAMES)
+    }
+
     /// Halve (`-1`) or double (`+1`) a running loop. The end stays put; only
     /// the start moves.
     fn resize_loop(&mut self, delta: i8, sr: f32) {
         let Some(lp) = self.lp else {
             return;
         };
-        let exp = (lp.exp + delta).clamp(DJ_LOOP_EXP_MIN, DJ_LOOP_EXP_MAX);
-        if exp == lp.exp {
-            return;
-        }
+        let next = if let Some(len) = lp.free_len {
+            let Some(g) = self.grid() else {
+                return;
+            };
+            let min_len = self.min_loop_len(g.period());
+            let len = if delta < 0 {
+                if len <= min_len + 1e-9 {
+                    return;
+                }
+                (len / 2.0).max(min_len)
+            } else {
+                (len * 2.0).min(lp.end - lp.floor)
+            };
+            LoopState {
+                free_len: Some(len),
+                ..lp
+            }
+        } else {
+            let exp = (lp.exp + delta).clamp(DJ_LOOP_EXP_MIN, DJ_LOOP_EXP_MAX);
+            if exp == lp.exp {
+                return;
+            }
+            LoopState { exp, ..lp }
+        };
         let before = self.loop_bounds();
-        self.lp = Some(LoopState { exp, ..lp });
+        self.lp = Some(next);
         let (Some((old_start, _)), Some((start, end))) = (before, self.loop_bounds()) else {
             return;
         };
@@ -700,20 +762,12 @@ impl DjDeck {
         }
     }
 
-    fn exit_loop(&mut self, slip_resume: bool, sr: f32) {
-        if self.lp.is_none() {
-            return;
-        }
-        if !slip_resume {
-            if let Some(lp) = self.lp {
+    /// Playback carries on from inside the loop. A beat loop's length
+    /// becomes the next loop's; a captured one leaves it alone.
+    fn exit_loop(&mut self) {
+        if let Some(lp) = self.lp.take() {
+            if lp.free_len.is_none() {
                 self.loop_base = lp.exp;
-            }
-        }
-        self.lp = None;
-        if let Some(shadow) = self.slip.take() {
-            if slip_resume {
-                let xf = (JUMP_FADE_SEC * sr) as u32;
-                self.jump(shadow, xf);
             }
         }
     }
@@ -862,10 +916,8 @@ impl DjMixer {
         if d.track.is_none() {
             return;
         }
-        d.slip = None;
-        d.loop_press_engaged = false;
-        d.loop_pressed_at = None;
-        d.exit_loop(false, sr);
+        d.loop_press = None;
+        d.exit_loop();
         let frames = d.frames();
         let unit = if pos.is_finite() {
             pos.clamp(0.0, 1.0)
@@ -933,6 +985,8 @@ impl DjMixer {
             return;
         }
         if down {
+            // The playhead is about to move: a LOOP held now captures nothing.
+            d.loop_press = None;
             if d.playing {
                 // Return to the cue point and stop (fade out, then relocate).
                 d.playing = false;
@@ -986,6 +1040,9 @@ impl DjMixer {
         }
     }
 
+    /// Tap: a backward beat loop ending at the press. Hold
+    /// ([`DJ_LOOP_HOLD_SEC`] or more): playback runs on, and the release
+    /// closes a loop from the press to the release.
     fn press_loop(&mut self, deck: usize, down: bool) {
         let sr = self.sr;
         let clock = self.clock;
@@ -995,34 +1052,30 @@ impl DjMixer {
         }
         if down {
             if d.lp.is_some() {
-                d.exit_loop(false, sr);
-                d.loop_press_engaged = false;
-            } else {
-                let base = d.loop_base;
-                let pressed_at = d.pos;
-                let floor = if d.cue_preview { d.cue } else { 0.0 };
-                if d.engage_loop(base, floor, sr) {
-                    // A loop made while previewing keeps playing when CUE is
-                    // let go, like CUE held + PLAY.
-                    d.cue_preview = false;
-                    d.slip = Some(pressed_at);
-                    d.loop_pressed_at = Some(clock);
-                    d.loop_press_engaged = true;
-                }
+                d.exit_loop();
+                d.loop_press = None;
+                return;
             }
-        } else if d.loop_press_engaged {
-            d.loop_press_engaged = false;
-            let held = d
-                .loop_pressed_at
-                .take()
-                .map(|t| clock.wrapping_sub(t) as f64 / sr as f64)
-                .unwrap_or(0.0);
-            if held >= DJ_ROLL_HOLD_SEC {
-                d.exit_loop(true, sr);
-            } else {
-                // Tap: latched loop. Slip only applies to rolls.
-                d.slip = None;
-            }
+            let floor = if d.cue_preview { d.cue } else { 0.0 };
+            // A loop made while previewing keeps playing when CUE is let go,
+            // like CUE held + PLAY.
+            d.cue_preview = false;
+            d.loop_press = Some(LoopPress {
+                clock,
+                pos: d.pos,
+                floor,
+            });
+            return;
+        }
+        let Some(press) = d.loop_press.take() else {
+            return;
+        };
+        let held = clock.wrapping_sub(press.clock) as f64 / sr as f64;
+        if held >= DJ_LOOP_HOLD_SEC {
+            d.capture_loop(press);
+        } else {
+            let base = d.loop_base;
+            d.engage_loop(base, press.floor, press.pos, sr);
         }
     }
 
@@ -1173,9 +1226,6 @@ impl DjMixer {
                     d.xf_old += inc;
                     d.xf_left -= 1;
                 }
-                if let Some(shadow) = d.slip.as_mut() {
-                    *shadow += inc;
-                }
                 if let Some((start, end)) = d.loop_bounds() {
                     let len = end - start;
                     if len > 0.0 && d.pos >= end {
@@ -1259,9 +1309,16 @@ impl DjMixer {
                 s.effective_bpm = (g.bpm * d.tempo) as f32;
                 s.beat = g.beat_at(d.pos) as f32;
             }
+            s.loop_capturing = d.lp.is_none()
+                && d.loop_press.is_some_and(|p| {
+                    self.clock.wrapping_sub(p.clock) as f64 / self.sr as f64 >= DJ_LOOP_HOLD_SEC
+                });
             if let Some((start, end)) = d.loop_bounds() {
                 s.loop_active = true;
-                s.loop_rolling = d.slip.is_some();
+                s.loop_captured = d.lp.is_some_and(|l| l.free_len.is_some());
+                if let Some(g) = track.grid {
+                    s.loop_beats = ((end - start) / g.period()) as f32;
+                }
                 s.loop_start_sec = (start / tsr) as f32;
                 s.loop_end_sec = (end / tsr) as f32;
             }
@@ -1562,7 +1619,7 @@ mod tests {
             assert!(p >= start - 200.0 && p < end, "playhead {p} left the loop");
         }
         let status = m.status().decks[0];
-        assert!(status.loop_active && !status.loop_rolling);
+        assert!(status.loop_active && !status.loop_captured);
         assert_eq!(loop_label(status.loop_exp), "4");
         // Second tap exits and the deck plays on past the loop end.
         tap(&mut m, 0, DjButton::Loop);
@@ -1664,7 +1721,7 @@ mod tests {
         });
         seek_and_play(&mut m, 0, 20.37 * 60.0 * SR as f64 / bpm);
         let steady = render(&mut m, 9_600);
-        pad(&mut m, 0, DjButton::Loop, true);
+        tap(&mut m, 0, DjButton::Loop);
         let s = m.status().decks[0];
         assert_eq!(loop_label(s.loop_exp), "1/32");
         let (start, end) = m.deck(0).loop_bounds().unwrap();
@@ -1692,57 +1749,66 @@ mod tests {
             let p = m.deck(0).position();
             assert!(p >= start - len && p < end, "stays in the 1/32 loop: {p}");
         }
-        pad(&mut m, 0, DjButton::Loop, false);
+        tap(&mut m, 0, DjButton::Loop);
         assert!(!m.status().decks[0].loop_active);
     }
 
     #[test]
     fn loop_during_cue_preview_survives_the_cue_release() {
-        for roll in [false, true] {
-            let mut m = looping_mixer(0.0);
-            let cue = 4.0 * PERIOD_120;
-            m.decks[0].pos = cue;
-            pad(&mut m, 0, DjButton::Cue, true); // sets the cue, previews from it
-            let _ = render(&mut m, (2.6 * PERIOD_120) as usize);
-            let press = m.deck(0).position();
-            pad(&mut m, 0, DjButton::Loop, true);
-            if !roll {
-                pad(&mut m, 0, DjButton::Loop, false);
-            }
-            let (start, end) = m.deck(0).loop_bounds().expect("loop over the preview");
-            assert_eq!(end, 6.0 * PERIOD_120, "end on the beat before the press");
-            assert_eq!(start, cue, "4 beats would reach before the cue: clamped");
-            tap(&mut m, 0, DjButton::Sync); // DOUBLE can't reach past it either
-            assert_eq!(m.deck(0).loop_bounds().unwrap(), (cue, end));
-            pad(&mut m, 0, DjButton::Cue, false);
-            let s = m.status().decks[0];
-            assert!(
-                s.playing && s.loop_active,
-                "roll {roll}: CUE release keeps the loop"
-            );
-            assert_eq!(s.loop_rolling, roll);
-            for _ in 0..10 {
-                let _ = render(&mut m, 9_001);
-                let p = m.deck(0).position();
-                assert!(p >= start - 200.0 && p < end, "roll {roll}: playhead {p}");
-            }
-            assert_eq!(m.deck(0).cue, cue, "cue point unchanged");
-            if roll {
-                pad(&mut m, 0, DjButton::Loop, false);
-                let elapsed = 10.0 * 9_001.0;
-                let p = m.deck(0).position();
-                assert!(
-                    (p - (press + elapsed)).abs() < 1.0,
-                    "roll release resumes where the preview would be, not the cue: {p}"
-                );
-                assert!(m.status().decks[0].playing);
-            }
+        let mut m = looping_mixer(0.0);
+        let cue = 4.0 * PERIOD_120;
+        m.decks[0].pos = cue;
+        pad(&mut m, 0, DjButton::Cue, true); // sets the cue, previews from it
+        let _ = render(&mut m, (2.6 * PERIOD_120) as usize);
+        tap(&mut m, 0, DjButton::Loop);
+        let (start, end) = m.deck(0).loop_bounds().expect("loop over the preview");
+        assert_eq!(end, 6.0 * PERIOD_120, "end on the beat before the press");
+        assert_eq!(start, cue, "4 beats would reach before the cue: clamped");
+        tap(&mut m, 0, DjButton::Sync); // DOUBLE can't reach past it either
+        assert_eq!(m.deck(0).loop_bounds().unwrap(), (cue, end));
+        pad(&mut m, 0, DjButton::Cue, false);
+        let s = m.status().decks[0];
+        assert!(s.playing && s.loop_active, "CUE release keeps the loop");
+        for _ in 0..10 {
+            let _ = render(&mut m, 9_001);
+            let p = m.deck(0).position();
+            assert!(p >= start - 200.0 && p < end, "playhead {p}");
         }
+        assert_eq!(m.deck(0).cue, cue, "cue point unchanged");
+    }
+
+    #[test]
+    fn held_loop_during_cue_preview_captures_the_previewed_audio() {
+        let mut m = looping_mixer(0.0);
+        let cue = 4.0 * PERIOD_120 + 1_111.0;
+        m.decks[0].pos = cue;
+        pad(&mut m, 0, DjButton::Cue, true);
+        let _ = render(&mut m, 10_000);
+        let press = m.deck(0).position();
+        pad(&mut m, 0, DjButton::Loop, true);
+        let _ = render(&mut m, 8_000);
+        // Letting go of CUE mid-capture keeps playing (like CUE + PLAY).
+        pad(&mut m, 0, DjButton::Cue, false);
+        let _ = render(&mut m, 12_000);
+        assert!(m.status().decks[0].playing);
+        assert!(m.status().decks[0].loop_capturing);
+        let release = m.deck(0).position();
+        assert!((release - (press + 20_000.0)).abs() < 1e-6, "played on normally");
+        pad(&mut m, 0, DjButton::Loop, false);
+        assert_eq!(m.deck(0).loop_bounds(), Some((press, release)));
+        for _ in 0..4 {
+            tap(&mut m, 0, DjButton::Sync); // DOUBLE stops at the cue
+        }
+        assert_eq!(m.deck(0).loop_bounds(), Some((cue, release)));
+        let _ = render(&mut m, 30_000);
+        let p = m.deck(0).position();
+        assert!(p >= cue && p < release, "loops the preview: {p}");
+        assert_eq!(m.deck(0).cue, cue);
     }
 
     /// A loud constant "vocal" starts right after the press; before it, a
     /// quiet sine. Nothing louder than the sine may come out once the press's
-    /// own 3 ms fade is over, whatever HALVE / DOUBLE / roll does.
+    /// own 3 ms fade is over, whatever HALVE / DOUBLE does.
     #[test]
     fn loop_never_plays_past_the_press_under_any_halve_double_sequence() {
         let first = 501.0;
@@ -1770,13 +1836,9 @@ mod tests {
             let start_at = press - 4_000;
             m.decks[0].pos = start_at as f64;
             tap(&mut m, 0, DjButton::Play);
-            let roll = round % 3 == 0;
             let _ = render(&mut m, press - start_at);
             assert_eq!(m.deck(0).position(), press as f64);
-            pad(&mut m, 0, DjButton::Loop, true);
-            if !roll {
-                pad(&mut m, 0, DjButton::Loop, false);
-            }
+            tap(&mut m, 0, DjButton::Loop);
             let mut out = render(&mut m, 200);
             out.clear();
             for _ in 0..40 {
@@ -1802,10 +1864,6 @@ mod tests {
                 loudest < 0.2 * 1.5,
                 "round {round}: audio past the press leaked ({loudest})"
             );
-            if roll {
-                pad(&mut m, 0, DjButton::Loop, false);
-                assert!(!m.status().decks[0].loop_active, "roll released");
-            }
         }
     }
 
@@ -1834,48 +1892,111 @@ mod tests {
     }
 
     #[test]
-    fn roll_release_resumes_where_the_track_would_be() {
-        let track = Arc::new(DjTrack::with_grid(
-            sine(200.0, 60.0, 0.5),
-            SR,
-            grid(120.0, 321.0),
-        ));
-        let mut m = DjMixer::new(SR as f32);
-        m.set_track(0, Some(Arc::clone(&track)), 1);
-        m.set_track(1, Some(track), 2);
+    fn held_loop_captures_exactly_from_press_to_release() {
+        let first = 321.0;
+        let mut m = looping_mixer(first);
         m.apply(DjCommand::LoopBase { deck: 0, exp: 0 });
-        let start = 321.0 + 16.25 * PERIOD_120;
-        m.decks[0].pos = start;
-        m.decks[1].pos = start;
-        tap(&mut m, 0, DjButton::Play);
-        tap(&mut m, 1, DjButton::Play);
-        let _ = render(&mut m, 5_000);
-        // Stutter build: hold LOOP, then 1 → 1/2 → 1/4 → 1/8 → 1/16 beats.
+        seek_and_play(&mut m, 0, first + 16.37 * PERIOD_120);
+        let _ = render(&mut m, 5_003);
+        let press = m.deck(0).position();
         pad(&mut m, 0, DjButton::Loop, true);
-        assert!(m.status().decks[0].loop_rolling);
-        for _ in 0..4 {
-            let _ = render(&mut m, 6_000);
+        // Still a possible tap: nothing loops, nothing shows yet.
+        let _ = render(&mut m, (0.2 * SR as f64) as usize);
+        assert!(!m.status().decks[0].loop_capturing);
+        let _ = render(&mut m, (0.57 * SR as f64) as usize + 17);
+        let s = m.status().decks[0];
+        assert!(s.loop_capturing && !s.loop_active, "capturing while held");
+        let release = m.deck(0).position();
+        let held = release - press;
+        assert!(
+            (held - (0.77 * SR as f64).floor() - 17.0).abs() < 300.0,
+            "playback ran on normally while held: {held}"
+        );
+        pad(&mut m, 0, DjButton::Loop, false);
+        assert_eq!(m.deck(0).loop_bounds(), Some((press, release)), "no beat snap");
+        let s = m.status().decks[0];
+        assert!(s.loop_active && s.loop_captured && !s.loop_capturing);
+        assert!((s.loop_beats as f64 - held / PERIOD_120).abs() < 1e-4);
+        let mut out = Vec::new();
+        for _ in 0..30 {
+            out.extend(render(&mut m, 3_001));
+            let p = m.deck(0).position();
+            assert!(p >= press && p < release, "loops [press, release): {p}");
+        }
+        assert!(max_step(&out) < 0.05, "wraps are crossfaded: {}", max_step(&out));
+
+        // HALVE / DOUBLE move only the start.
+        tap(&mut m, 0, DjButton::Cue);
+        let (s0, e0) = m.deck(0).loop_bounds().unwrap();
+        assert_eq!(e0, release);
+        assert!((e0 - s0 - held / 2.0).abs() < 1e-6);
+        tap(&mut m, 0, DjButton::Sync);
+        tap(&mut m, 0, DjButton::Sync);
+        let (s1, e1) = m.deck(0).loop_bounds().unwrap();
+        assert_eq!(e1, release);
+        assert!((e1 - s1 - held * 2.0).abs() < 1e-6);
+        for _ in 0..20 {
+            tap(&mut m, 0, DjButton::Sync);
+        }
+        assert_eq!(m.deck(0).loop_bounds(), Some((0.0, release)), "clamped at the track start");
+        for _ in 0..40 {
             tap(&mut m, 0, DjButton::Cue);
         }
-        let _ = render(&mut m, 6_000);
+        let (s2, e2) = m.deck(0).loop_bounds().unwrap();
+        assert!(
+            (e2 - s2 - PERIOD_120 / 32.0).abs() < 1e-6,
+            "1/32 beat is the shortest: {}",
+            e2 - s2
+        );
+        let xf = m.deck(0).jump_frames(SR as f32);
+        assert!(xf as f64 <= (e2 - s2) / 8.0 && xf >= MIN_LOOP_XF, "fade {xf}");
+
+        // Tap LOOP exits; the captured length doesn't become the next tap loop's.
+        tap(&mut m, 0, DjButton::Loop);
+        let s = m.status().decks[0];
+        assert!(!s.loop_active && s.playing);
+        assert_eq!(s.loop_exp, 0);
+        let p = m.deck(0).position();
+        let _ = render(&mut m, 10_000);
+        assert!(m.deck(0).position() > p + 9_000.0, "plays on from inside the loop");
+    }
+
+    #[test]
+    fn too_short_a_capture_stretches_to_a_32nd() {
+        let mut m = looping_mixer(0.0);
+        m.decks[0].pos = 10.123 * PERIOD_120;
+        let at = m.deck(0).position();
+        // Paused: the playhead doesn't move during the hold.
+        pad(&mut m, 0, DjButton::Loop, true);
+        let _ = render(&mut m, (0.4 * SR as f64) as usize);
         pad(&mut m, 0, DjButton::Loop, false);
-        assert!(!m.status().decks[0].loop_active, "roll ends on release");
-        let _ = render(&mut m, 1_000);
-        let a = m.deck(0).position();
-        let b = m.deck(1).position();
-        assert!((a - b).abs() < 1e-6, "slip: {a} vs uninterrupted {b}");
-        let phase_a = m.deck(0).beat().unwrap().rem_euclid(1.0);
-        let phase_b = m.deck(1).beat().unwrap().rem_euclid(1.0);
-        assert!((phase_a - phase_b).abs() < 1e-9, "on beat after the roll");
         assert_eq!(
-            m.status().decks[0].loop_exp,
-            0,
-            "rolls don't change the next loop length"
+            m.deck(0).loop_bounds(),
+            Some((at, at + PERIOD_120 / 32.0)),
+            "end extended to the minimum"
         );
     }
 
     #[test]
-    fn tapped_loop_latches_without_slip() {
+    fn tap_loop_lands_as_if_engaged_at_the_press() {
+        let first = 900.0;
+        let mut m = looping_mixer(first);
+        seek_and_play(&mut m, 0, first + 10.3 * PERIOD_120);
+        pad(&mut m, 0, DjButton::Loop, true);
+        // A real finger stays down a little while.
+        let _ = render(&mut m, (0.12 * SR as f64) as usize);
+        let now = m.deck(0).position();
+        pad(&mut m, 0, DjButton::Loop, false);
+        let (start, end) = m.deck(0).loop_bounds().expect("tap loop");
+        assert_eq!(end, first + 10.0 * PERIOD_120, "end on the beat at or before the press");
+        assert_eq!(end - start, 4.0 * PERIOD_120);
+        let want = start + (now - end).rem_euclid(end - start);
+        assert!((m.deck(0).position() - want).abs() < 1e-6, "same beat phase");
+        assert!(!m.status().decks[0].loop_captured);
+    }
+
+    #[test]
+    fn tapped_loop_latches() {
         let mut m = looping_mixer(0.0);
         seek_and_play(&mut m, 0, 4.0 * PERIOD_120);
         tap(&mut m, 0, DjButton::Loop);
@@ -1946,7 +2067,7 @@ mod tests {
     }
 
     #[test]
-    fn seek_exits_latched_loops_and_rolls() {
+    fn seek_exits_loops_and_cancels_a_capture() {
         let mut m = looping_mixer(0.0);
         seek_and_play(&mut m, 0, 8.6 * PERIOD_120);
         tap(&mut m, 0, DjButton::Loop);
@@ -1956,19 +2077,16 @@ mod tests {
         let _ = render(&mut m, 30_000);
         assert!(m.deck(0).position() > 0.75 * m.deck(0).frames());
 
-        // Mid-roll: seek wins over slip, and releasing LOOP doesn't jump back.
+        // Mid-capture: the seek drops it, so releasing LOOP makes no loop.
         pad(&mut m, 0, DjButton::Loop, true);
         let _ = render(&mut m, SR as usize);
-        assert!(m.status().decks[0].loop_rolling);
+        assert!(m.status().decks[0].loop_capturing);
         seek(&mut m, 0, 0.1);
         let landed = m.deck(0).position();
         pad(&mut m, 0, DjButton::Loop, false);
         let s = m.status().decks[0];
-        assert!(!s.loop_active && !s.loop_rolling);
-        assert!(
-            m.deck(0).position() - landed < 1.0,
-            "no slip back after a seek"
-        );
+        assert!(!s.loop_active && !s.loop_capturing);
+        assert!(m.deck(0).position() - landed < 1.0, "no jump back after a seek");
     }
 
     #[test]

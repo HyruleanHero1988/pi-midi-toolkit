@@ -129,10 +129,22 @@ pub fn pad_label(deck: &DjDeckStatusReply, deck_index: usize, button: DjButton) 
         DjButton::Cue => format!("{letter} CUE"),
         DjButton::Sync if looping => format!("{letter} DOUBLE"),
         DjButton::Sync => format!("{letter} SYNC"),
-        DjButton::Loop if deck.loop_rolling => {
-            format!("{letter} ROLL {}", loop_label(deck.loop_exp))
+        DjButton::Loop if deck.loop_capturing => format!("{letter} CAPTURE"),
+        DjButton::Loop => format!("{letter} LOOP {}", loop_length_label(deck)),
+    }
+}
+
+/// `1/8`, `4`, … for beat loops; a held capture shows its free length in beats.
+pub fn loop_length_label(deck: &DjDeckStatusReply) -> String {
+    if deck.loop_active && deck.loop_captured {
+        let b = deck.loop_beats.max(0.0);
+        if b >= 10.0 {
+            format!("{b:.1}")
+        } else {
+            format!("{b:.2}")
         }
-        DjButton::Loop => format!("{letter} LOOP {}", loop_label(deck.loop_exp)),
+    } else {
+        loop_label(deck.loop_exp).to_string()
     }
 }
 
@@ -466,8 +478,16 @@ mod tests {
         assert_eq!(pad_label(&deck, 0, DjButton::Cue), "A HALVE");
         assert_eq!(pad_label(&deck, 0, DjButton::Sync), "A DOUBLE");
         assert_eq!(pad_label(&deck, 0, DjButton::Loop), "A LOOP 1/8");
-        deck.loop_rolling = true;
-        assert_eq!(pad_label(&deck, 1, DjButton::Loop), "B ROLL 1/8");
+        deck.loop_captured = true;
+        deck.loop_beats = 3.271;
+        assert_eq!(pad_label(&deck, 1, DjButton::Loop), "B LOOP 3.27");
+        deck.loop_beats = 12.04;
+        assert_eq!(pad_label(&deck, 1, DjButton::Loop), "B LOOP 12.0");
+        deck.loop_active = false;
+        deck.loop_captured = false;
+        deck.loop_capturing = true;
+        assert_eq!(pad_label(&deck, 1, DjButton::Loop), "B CAPTURE");
+        assert_eq!(pad_label(&deck, 1, DjButton::Cue), "B CUE");
     }
 
     #[test]
