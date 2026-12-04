@@ -137,6 +137,7 @@ impl StatusCache {
             br_pre_limit_peak: s.br_pre_limit_peak,
             br_out_peak: s.br_out_peak,
             dj: dj_status_reply(&s.dj, self.dj.gen()),
+            preview_playing: s.preview_playing,
         }
     }
 }
@@ -157,7 +158,9 @@ fn dj_status_reply(s: &jambox_core::DjStatus, info_gen: u32) -> jambox_protocol:
         tempo: d.tempo,
         synced: d.synced,
         loop_active: d.loop_active,
-        loop_rolling: d.loop_rolling,
+        loop_capturing: d.loop_capturing,
+        loop_captured: d.loop_captured,
+        loop_beats: d.loop_beats,
         loop_exp: d.loop_exp,
         loop_start_sec: d.loop_start_sec,
         loop_end_sec: d.loop_end_sec,

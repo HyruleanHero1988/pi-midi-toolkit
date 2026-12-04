@@ -2675,7 +2675,12 @@ impl NativeModel {
         } else {
             self.dj.cancel_load_tap();
         }
+        self.library.set_engine_previewing(self.status.preview_playing);
+        let library_changed = self.library.poll_copy();
         if self.mode == UiMode::Library {
+            if library_changed {
+                self.status_line = self.library.status_line.clone();
+            }
             for line in self.library.tick_usb() {
                 self.push_log(line);
             }
