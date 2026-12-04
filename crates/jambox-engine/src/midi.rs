@@ -52,6 +52,11 @@ pub const MODE_SPACE: u8 = 5;
 pub const MODE_PUNCH: u8 = 4;
 /// DJ page: Bank A pads drive the decks, K1–K8 the DJ mixer.
 pub const MODE_DJ: u8 = 6;
+/// DJ page with the track browser open: the pads and K1 drive the browser in
+/// the kiosk, K2–K8 keep mixing.
+pub const MODE_DJ_BROWSE: u8 = 7;
+/// Keys map, but K1 scrolls the kiosk's track browser (LIBRARY).
+pub const MODE_BROWSE: u8 = 8;
 
 pub const FX_VOICE: u8 = 0;
 pub const FX_DRUM: u8 = 1;
@@ -172,6 +177,14 @@ impl MidiMap {
 
     pub fn set_dj(&self) {
         self.mode.store(MODE_DJ, Ordering::Relaxed);
+    }
+
+    pub fn set_dj_browse(&self) {
+        self.mode.store(MODE_DJ_BROWSE, Ordering::Relaxed);
+    }
+
+    pub fn set_browse(&self) {
+        self.mode.store(MODE_BROWSE, Ordering::Relaxed);
     }
 
     pub fn set_punch(&self) {
@@ -450,6 +463,8 @@ impl MidiMap {
             "space" => self.set_space(),
             "punch" => self.set_punch(),
             "dj" => self.set_dj(),
+            "dj_browse" => self.set_dj_browse(),
+            "browse" => self.set_browse(),
             "fx" => {
                 let kind = match fx_kind.unwrap_or("voice") {
                     "drum" => FX_DRUM,
@@ -481,12 +496,17 @@ impl MidiMap {
         event: MidiEvent,
         src_channel: u8,
     ) -> Option<Option<Command>> {
-        if self.mode.load(Ordering::Relaxed) != MODE_DJ {
+        let mode = self.mode.load(Ordering::Relaxed);
+        if mode != MODE_DJ && mode != MODE_DJ_BROWSE {
             return None;
         }
+        let browsing = mode == MODE_DJ_BROWSE;
         let pad = |note: u8, down: bool| {
             if src_channel != DRUM_CHANNEL {
                 return None;
+            }
+            if browsing {
+                return Some(None);
             }
             let command = profile
                 .punch_index_for_pad(note)
@@ -510,6 +530,9 @@ impl MidiMap {
                     return None;
                 }
                 let knob = profile.knob_index(controller)?;
+                if browsing && knob == 0 {
+                    return Some(None);
+                }
                 let param = *jambox_core::DJ_KNOB_PARAMS.get(knob)?;
                 if let jambox_core::DjParam::Tempo(deck) = param {
                     // Relative, so a knob left elsewhere after SYNC picks up
@@ -761,8 +784,11 @@ impl MidiMap {
             return bank2_fx_command(index, unit);
         }
         let knob = profile.knob_index(controller)?;
-        let unit = self.cc_unit(knob, profile.knob_encoding, value);
         let mode = self.mode.load(Ordering::Relaxed);
+        if mode == MODE_BROWSE && knob == 0 {
+            return None;
+        }
+        let unit = self.cc_unit(knob, profile.knob_encoding, value);
         if mode == MODE_PUNCH && profile.punch_index_for_knob(controller).is_some() {
             // Amounts / arming live in the kiosk so a disarmed slide stays dry.
             return None;
@@ -1646,6 +1672,63 @@ mod tests {
         assert!(matches!(level.as_slice(),
             [Command::Dj(DjCommand::Param { param: DjParam::Level(0), value })]
                 if (*value - 32.0 / 127.0).abs() < 0.01));
+    }
+
+    #[test]
+    fn dj_browser_takes_the_pads_and_k1_but_not_the_mixer() {
+        use jambox_core::{DjCommand, DjParam};
+        let map = MidiMap::default();
+        map.apply_knob_map("dj_browse", None, 0);
+        let profile = ControllerProfile::mpk_mini();
+        for note in 36..=43 {
+            let down = MidiEvent::NoteOn {
+                channel: DRUM_CHANNEL,
+                note,
+                velocity: 100,
+            };
+            assert!(dj_ingest(&map, down, 0).is_empty(), "pad {note} is the browser's");
+        }
+        let knob = |index: usize| {
+            dj_ingest(
+                &map,
+                MidiEvent::ControlChange {
+                    channel: 0,
+                    controller: profile.knob_ccs[index],
+                    value: 90,
+                },
+                0,
+            )
+        };
+        assert!(knob(0).is_empty(), "K1 scrolls the browser, XFADE stays put");
+        assert!(matches!(
+            knob(1).as_slice(),
+            [Command::Dj(DjCommand::Param { param: DjParam::Level(0), .. })]
+        ));
+        map.apply_knob_map("dj", None, 0);
+        assert!(matches!(
+            knob(0).as_slice(),
+            [Command::Dj(DjCommand::Param { param: DjParam::Crossfader, .. })]
+        ));
+    }
+
+    #[test]
+    fn library_browse_map_frees_k1_and_keeps_the_rest() {
+        let map = MidiMap::default();
+        map.apply_knob_map("browse", None, 0);
+        let profile = ControllerProfile::mpk_mini();
+        let knob = |index: usize| {
+            map.interpret_with(
+                &profile,
+                MidiEvent::ControlChange {
+                    channel: 0,
+                    controller: profile.knob_ccs[index],
+                    value: 90,
+                },
+                0,
+            )
+        };
+        assert_eq!(knob(0), None, "K1 no longer moves MORPH behind the list");
+        assert!(matches!(knob(1), Some(Command::SetSynth { param: SynthParam::Tone, .. })));
     }
 
     #[test]
