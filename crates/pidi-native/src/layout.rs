@@ -4373,8 +4373,11 @@ impl Layout {
     }
 
     pub const LIBRARY_GRID_H: i32 = 112;
-    /// Reserved strip under list rows for dead space / `[<]` `[>]` page controls.
-    pub const LIBRARY_PAGE_BAR_H: i32 = 40;
+    /// Reserved strip under list rows: `[<]` `[>]` and the copy/eject progress panel.
+    pub const LIBRARY_PAGE_BAR_H: i32 = 64;
+    /// ARTIST / TITLE / LENGTH / STATUS column titles above the rows.
+    pub const LIBRARY_HEADER_H: i32 = 22;
+    const LIBRARY_PAGE_BTN_W: i32 = 72;
 
     pub fn library_list_rect(&self) -> Rect {
         let content_h = SCREEN_H - HUD_H - NAV_H;
@@ -4388,13 +4391,14 @@ impl Layout {
     }
 
     pub fn library_row_step(&self) -> i32 {
-        52
+        40
     }
 
     pub fn library_visible_rows(&self) -> usize {
         let list = self.library_list_rect();
         // Leave the page-bar strip empty so rows don't jump when `[<]`/`[>]` appear.
-        let inner = (list.h - 8 - Self::LIBRARY_PAGE_BAR_H).max(self.library_row_step());
+        let inner = (list.h - 8 - Self::LIBRARY_HEADER_H - Self::LIBRARY_PAGE_BAR_H)
+            .max(self.library_row_step());
         (inner / self.library_row_step()).max(1) as usize
     }
 
@@ -4411,9 +4415,98 @@ impl Layout {
         let step = self.library_row_step();
         Rect {
             x: list.x + 4,
-            y: list.y + 4 + (index as i32) * step,
+            y: list.y + 4 + Self::LIBRARY_HEADER_H + (index as i32) * step,
             w: list.w - 8,
             h: step - 4,
+        }
+    }
+
+    pub fn library_header_rect(&self) -> Rect {
+        let list = self.library_list_rect();
+        Rect {
+            x: list.x + 4,
+            y: list.y + 2,
+            w: list.w - 8,
+            h: Self::LIBRARY_HEADER_H - 2,
+        }
+    }
+
+    /// Column `col` of a row (or of [`Self::library_header_rect`]).
+    pub fn library_col(&self, row: Rect, col: LibraryColumn) -> Rect {
+        const PAD: i32 = 6;
+        const GAP: i32 = 8;
+        const ARTIST_W: i32 = 196;
+        const LENGTH_W: i32 = 88;
+        const STATUS_W: i32 = 104;
+        let title_w = row.w - 2 * PAD - ARTIST_W - LENGTH_W - STATUS_W - 3 * GAP;
+        let (x, w) = match col {
+            LibraryColumn::Artist => (PAD, ARTIST_W),
+            LibraryColumn::Title => (PAD + ARTIST_W + GAP, title_w),
+            LibraryColumn::Length => (PAD + ARTIST_W + GAP + title_w + GAP, LENGTH_W),
+            LibraryColumn::Status => (row.w - PAD - STATUS_W, STATUS_W),
+        };
+        Rect {
+            x: row.x + x,
+            y: row.y,
+            w,
+            h: row.h,
+        }
+    }
+
+    /// Copy / eject panel between `[<]` and `[>]`.
+    pub fn library_transfer_rect(&self) -> Rect {
+        let prev = self.library_page_prev_btn();
+        let next = self.library_page_next_btn();
+        Rect {
+            x: prev.x + prev.w + 8,
+            y: prev.y,
+            w: next.x - 8 - (prev.x + prev.w + 8),
+            h: prev.h,
+        }
+    }
+
+    const LIBRARY_WARN_W: i32 = 216;
+
+    pub fn library_transfer_headline(&self) -> Rect {
+        let r = self.library_transfer_rect();
+        Rect {
+            x: r.x,
+            y: r.y,
+            w: r.w - Self::LIBRARY_WARN_W - 8,
+            h: 18,
+        }
+    }
+
+    /// "DO NOT REMOVE USB".
+    pub fn library_transfer_warning(&self) -> Rect {
+        let r = self.library_transfer_rect();
+        Rect {
+            x: r.x + r.w - Self::LIBRARY_WARN_W,
+            y: r.y,
+            w: Self::LIBRARY_WARN_W,
+            h: 18,
+        }
+    }
+
+    /// Bar 0 = this file, 1 = whole job; label sits left of the bar.
+    pub fn library_transfer_bar_label(&self, bar: usize) -> Rect {
+        let r = self.library_transfer_rect();
+        Rect {
+            x: r.x,
+            y: r.y + 20 + bar as i32 * 18,
+            w: 56,
+            h: 16,
+        }
+    }
+
+    pub fn library_transfer_bar(&self, bar: usize) -> Rect {
+        let r = self.library_transfer_rect();
+        let label = self.library_transfer_bar_label(bar);
+        Rect {
+            x: label.x + label.w + 4,
+            y: label.y + 3,
+            w: r.x + r.w - (label.x + label.w + 4),
+            h: 10,
         }
     }
 
@@ -4422,7 +4515,7 @@ impl Layout {
         let list = self.library_list_rect();
         let h = Self::LIBRARY_PAGE_BAR_H - 8;
         let y = list.y + list.h - Self::LIBRARY_PAGE_BAR_H + 4;
-        let w = (list.w - 24) / 2;
+        let w = Self::LIBRARY_PAGE_BTN_W;
         Rect {
             x: list.x + 8,
             y,
@@ -4435,7 +4528,7 @@ impl Layout {
         let list = self.library_list_rect();
         let h = Self::LIBRARY_PAGE_BAR_H - 8;
         let y = list.y + list.h - Self::LIBRARY_PAGE_BAR_H + 4;
-        let w = (list.w - 24) / 2;
+        let w = Self::LIBRARY_PAGE_BTN_W;
         Rect {
             x: list.x + list.w - 8 - w,
             y,
@@ -5597,6 +5690,23 @@ pub fn fm_name_key_label(index: usize) -> &'static str {
     ""
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LibraryColumn {
+    Artist,
+    Title,
+    Length,
+    Status,
+}
+
+impl LibraryColumn {
+    pub const ALL: [LibraryColumn; 4] = [
+        LibraryColumn::Artist,
+        LibraryColumn::Title,
+        LibraryColumn::Length,
+        LibraryColumn::Status,
+    ];
+}
+
 /// Which performance surface a captured finger owns until lift.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Surface {
@@ -5697,6 +5807,56 @@ pub enum Surface {
 mod tests {
     use super::*;
     use crate::chords;
+
+    #[test]
+    fn library_columns_rows_and_transfer_strip_are_disjoint() {
+        let l = Layout::new();
+        let list = l.library_list_rect();
+        let within = |r: Rect| {
+            r.x >= list.x && r.y >= list.y && r.x + r.w <= list.x + list.w && r.y + r.h <= list.y + list.h
+        };
+        let mut rects = vec![l.library_header_rect()];
+        for row in 0..l.library_visible_rows() {
+            rects.push(l.library_row(row));
+        }
+        rects.push(l.library_page_prev_btn());
+        rects.push(l.library_transfer_rect());
+        rects.push(l.library_page_next_btn());
+        for (i, a) in rects.iter().enumerate() {
+            assert!(within(*a), "{a:?} outside the list");
+            for b in &rects[i + 1..] {
+                assert!(!a.intersects(*b), "{a:?} overlaps {b:?}");
+            }
+        }
+        assert!(l.library_visible_rows() >= 4);
+        for row in [l.library_header_rect(), l.library_row(0)] {
+            let cols: Vec<Rect> = LibraryColumn::ALL.iter().map(|c| l.library_col(row, *c)).collect();
+            for (i, a) in cols.iter().enumerate() {
+                assert!(a.x >= row.x && a.x + a.w <= row.x + row.w && a.w > 0);
+                for b in &cols[i + 1..] {
+                    assert!(!a.intersects(*b), "columns {a:?} / {b:?}");
+                }
+            }
+        }
+        let panel = l.library_transfer_rect();
+        let parts = [
+            l.library_transfer_headline(),
+            l.library_transfer_warning(),
+            l.library_transfer_bar_label(0),
+            l.library_transfer_bar(0),
+            l.library_transfer_bar_label(1),
+            l.library_transfer_bar(1),
+        ];
+        for (i, a) in parts.iter().enumerate() {
+            assert!(
+                a.x >= panel.x && a.y >= panel.y && a.x + a.w <= panel.x + panel.w && a.y + a.h <= panel.y + panel.h,
+                "{a:?} outside the panel"
+            );
+            for b in &parts[i + 1..] {
+                assert!(!a.intersects(*b), "{a:?} overlaps {b:?}");
+            }
+        }
+    }
 
     #[test]
     fn merge_home_tile_order_keeps_saved_and_appends_new() {

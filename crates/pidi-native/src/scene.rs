@@ -4106,10 +4106,15 @@ fn draw_presets(scene: &mut Scene, model: &NativeModel) {
 
 fn library_btn_label(index: usize, lib: &crate::library::LibraryState) -> &'static str {
     match index {
+        0 if lib.previewing() => "STOP",
         0 => "PREVIEW",
-        1 => "STOP",
+        1 if lib.copy_cancelling() => "CANCELLING",
+        1 if lib.copy_running() => "CANCEL",
+        1 => "COPY ALL",
         2 => "SORT",
-        3 => "BACK",
+        3 if lib.ejecting() => "EJECTING",
+        3 if lib.eject_armed() => "CANCEL+EJECT",
+        3 => "EJECT",
         4 => lib.source_short(),
         5 => "COPY",
         6 => "LOAD RAM",
@@ -4126,17 +4131,33 @@ fn library_btn_label(index: usize, lib: &crate::library::LibraryState) -> &'stat
     }
 }
 
-fn library_btn_color(index: usize, flash: u8, delete_armed: bool) -> u32 {
+/// Greyed out: tapping does nothing useful right now.
+fn library_btn_disabled(index: usize, lib: &crate::library::LibraryState) -> bool {
+    match index {
+        1 => lib.copy_cancelling(),
+        3 => lib.ejecting() || !pidi_tracks::usb_is_mounted(&lib.usb),
+        5 => lib.copy_running() || lib.source != crate::library::LibrarySource::Usb,
+        _ => false,
+    }
+}
+
+fn library_btn_color(index: usize, flash: u8, lib: &crate::library::LibraryState) -> u32 {
+    if library_btn_disabled(index, lib) {
+        return 0x32302f;
+    }
     let base: u32 = match index {
+        0 if lib.previewing() => 0xaf3a03,
         0 => 0x3a5040,
-        1 => 0x3c3836,
+        1 if lib.copy_running() => 0xd65d0e,
+        1 => 0x689d6a,
         2 => 0x458588,
+        3 if lib.eject_armed() => 0xb57614,
         3 => 0x3d4f6a,
         4 => 0x3d4f6a,
         5 => 0x689d6a,
         6 => 0x458588,
         7 => {
-            if delete_armed {
+            if lib.delete_armed && lib.source == crate::library::LibrarySource::Local {
                 0xcc241d
             } else {
                 0x9d0006
@@ -4151,11 +4172,38 @@ fn library_btn_color(index: usize, flash: u8, delete_armed: bool) -> u32 {
     }
 }
 
+fn library_status_color(status: crate::library::RowStatus) -> u32 {
+    use crate::library::RowStatus;
+    match status {
+        RowStatus::InLib => 0x8ec07c,
+        RowStatus::Copying(_) => 0xfabd2f,
+        RowStatus::Queued => 0xa89984,
+        RowStatus::Failed | RowStatus::NoSpace => 0xfb4934,
+        RowStatus::None => 0xa89984,
+    }
+}
+
 fn draw_library(scene: &mut Scene, model: &NativeModel) {
+    use crate::layout::LibraryColumn;
     let layout = model.layout;
     let lib = &model.library;
     let list = layout.library_list_rect();
     scene.fill_rect(list, 0x1c1c28);
+    let header = layout.library_header_rect();
+    for (col, title) in LibraryColumn::ALL
+        .into_iter()
+        .zip(["ARTIST", "TITLE", "LENGTH", "STATUS"])
+    {
+        if col == LibraryColumn::Status && lib.source != crate::library::LibrarySource::Usb {
+            continue;
+        }
+        let rect = layout.library_col(header, col);
+        if matches!(col, LibraryColumn::Length | LibraryColumn::Status) {
+            text_right(scene, rect, title, 0x928374, 2);
+        } else {
+            text_in(scene, rect, title, 0x928374, 2);
+        }
+    }
     let page_base = lib.page * crate::library::PAGE_SIZE;
     for row in 0..layout.library_visible_rows() {
         let idx = page_base + lib.scroll + row;
@@ -4167,9 +4215,20 @@ fn draw_library(scene: &mut Scene, model: &NativeModel) {
         }
         let selected = idx == lib.selected;
         scene.fill_rect(cell, if selected { 0x458588 } else { 0x282838 });
-        let label = lib.row_label(idx);
-        let line: String = label.chars().take(72).collect();
-        scene.text(cell.x + 12, cell.y + 18, &line, 0xfbf1c7);
+        let (artist, title, length) = lib.row_columns(idx);
+        text_in(scene, layout.library_col(cell, LibraryColumn::Artist), &artist, 0xd5c4a1, 2);
+        text_in(scene, layout.library_col(cell, LibraryColumn::Title), &title, 0xfbf1c7, 2);
+        text_right(scene, layout.library_col(cell, LibraryColumn::Length), &length, 0xd5c4a1, 2);
+        let status = lib.row_status(idx);
+        if status != crate::library::RowStatus::None {
+            text_right(
+                scene,
+                layout.library_col(cell, LibraryColumn::Status),
+                &status.label(),
+                library_status_color(status),
+                2,
+            );
+        }
     }
     if lib.page_count() > 1 {
         let prev = layout.library_page_prev_btn();
@@ -4179,17 +4238,67 @@ fn draw_library(scene: &mut Scene, model: &NativeModel) {
         scene.text_centered(prev, "[<]", 0xffffff, 2);
         scene.text_centered(next, "[>]", 0xffffff, 2);
     }
+    if let Some(view) = lib.transfer_view() {
+        draw_library_transfer(scene, model, &view);
+    }
     for index in 0..8 {
         let cell = layout.library_btn_cell(index);
         let flash = model.library_btn_flash[index];
-        let bg = library_btn_color(
-            index,
-            flash,
-            lib.delete_armed && index == 7 && lib.source == crate::library::LibrarySource::Local,
-        );
-        scene.fill_rect(cell, bg);
+        scene.fill_rect(cell, library_btn_color(index, flash, lib));
         let label = library_btn_label(index, lib);
-        scene.text_centered(cell, label, 0xffffff, 2);
+        let fg = if library_btn_disabled(index, lib) {
+            0x928374
+        } else {
+            0xffffff
+        };
+        scene.text_centered(cell, label, fg, 2);
+    }
+}
+
+fn draw_library_transfer(
+    scene: &mut Scene,
+    model: &NativeModel,
+    view: &crate::library::TransferView,
+) {
+    use crate::library::TransferKind;
+    let layout = model.layout;
+    let panel = layout.library_transfer_rect();
+    scene.fill_rect(panel, 0x1c1c28);
+    let headline_color = match view.kind {
+        TransferKind::Copying | TransferKind::Ejecting => 0xfabd2f,
+        TransferKind::Cancelling => 0xd5c4a1,
+        TransferKind::Safe => 0x8ec07c,
+        TransferKind::Failed => 0xfb4934,
+    };
+    if view.keep_usb_in {
+        text_in(scene, layout.library_transfer_headline(), &view.headline, headline_color, 2);
+        text_right(scene, layout.library_transfer_warning(), "DO NOT REMOVE USB", 0xfb4934, 2);
+    } else {
+        let whole = Rect {
+            h: 18,
+            ..panel
+        };
+        text_in(scene, whole, &view.headline, headline_color, 2);
+    }
+    if matches!(view.kind, TransferKind::Copying | TransferKind::Cancelling) {
+        for (bar, (label, frac)) in [("FILE", view.file), ("ALL", view.overall)]
+            .into_iter()
+            .enumerate()
+        {
+            text_in(scene, layout.library_transfer_bar_label(bar), label, 0xa89984, 2);
+            let track = layout.library_transfer_bar(bar);
+            scene.fill_rect(track, 0x3c3836);
+            let fill = (track.w as f32 * frac.clamp(0.0, 1.0)).round() as i32;
+            if fill > 0 {
+                scene.fill_rect(
+                    Rect {
+                        w: fill,
+                        ..track
+                    },
+                    if bar == 0 { 0xfabd2f } else { 0x8ec07c },
+                );
+            }
+        }
     }
 }
 
@@ -6248,6 +6357,139 @@ mod tests {
                         panic!("{tag}: stray glyph {:?}", glyph_box(g));
                     };
                     assert!(inside(g, *owner), "{tag}: text spills out of {owner:?}: {:?}", glyph_box(g));
+                }
+            }
+        }
+    }
+
+    fn library_model(style: FontStyle, view: Option<crate::library::TransferView>) -> NativeModel {
+        use crate::library::{LibrarySource, RowStatus};
+        let mut m = NativeModel::new();
+        m.font_style = style;
+        m.set_mode(UiMode::Library);
+        let long = "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW";
+        m.library.source = LibrarySource::Usb;
+        m.library.usb = pidi_tracks::UsbVolumeState::Present {
+            mount: "/media/pi/STICK".into(),
+            label: "STICK".into(),
+            read_only: true,
+            has_audio: true,
+        };
+        m.library.entries = (0..70)
+            .map(|i| {
+                let path: std::path::PathBuf = format!("/media/pi/STICK/{i}.mp3").into();
+                let mut meta = pidi_tracks::TrackMeta::from_path(&path);
+                meta.title = Some(format!("{i} {long}"));
+                meta.artist = (i % 2 == 0).then(|| long.to_string());
+                meta.duration_secs = Some(3_725.0 + i as f32);
+                pidi_tracks::BrowseEntry {
+                    kind: pidi_tracks::BrowseKind::Track,
+                    path,
+                    name: format!("{i}.mp3"),
+                    meta: Some(meta),
+                }
+            })
+            .collect();
+        m.library.test_transfer = view.map(|v| (v, RowStatus::NoSpace));
+        m
+    }
+
+    #[test]
+    fn library_columns_progress_and_buttons_never_overlap() {
+        use crate::layout::LibraryColumn;
+        use crate::library::{TransferKind, TransferView};
+        let views = [
+            None,
+            Some(TransferView {
+                kind: TransferKind::Copying,
+                headline: "COPYING 188/188  100%".into(),
+                file: 0.45,
+                overall: 0.9,
+                keep_usb_in: true,
+            }),
+            Some(TransferView {
+                kind: TransferKind::Ejecting,
+                headline: "EJECTING USB".into(),
+                file: 0.0,
+                overall: 0.0,
+                keep_usb_in: true,
+            }),
+            Some(TransferView {
+                kind: TransferKind::Failed,
+                headline: "EJECT FAILED: USB busy (a file is still open) and more words".into(),
+                file: 0.0,
+                overall: 0.0,
+                keep_usb_in: false,
+            }),
+        ];
+        for style in [FontStyle::Retro, FontStyle::Smooth] {
+            for view in &views {
+                let model = library_model(style, view.clone());
+                let layout = model.layout;
+                let scene = build(&model);
+                let tag = format!("{style:?} {:?}", view.as_ref().map(|v| v.kind));
+                let body: Vec<&GlyphQuad> =
+                    scene.glyphs.iter().filter(|g| g.y >= HUD_H as f32).collect();
+                if style == FontStyle::Retro {
+                    for (i, a) in body.iter().enumerate() {
+                        let (ax0, ay0, ax1, ay1) = glyph_box(a);
+                        for b in &body[i + 1..] {
+                            let (bx0, by0, bx1, by1) = glyph_box(b);
+                            let ow = ax1.min(bx1) - ax0.max(bx0);
+                            let oh = ay1.min(by1) - ay0.max(by0);
+                            assert!(!(ow > 1.5 && oh > 1.5), "{tag}: glyphs overlap");
+                        }
+                    }
+                }
+                let mut boxes: Vec<Rect> = (0..8).map(|i| layout.library_btn_cell(i)).collect();
+                boxes.push(layout.library_page_prev_btn());
+                boxes.push(layout.library_page_next_btn());
+                for col in LibraryColumn::ALL {
+                    boxes.push(layout.library_col(layout.library_header_rect(), col));
+                    for row in 0..layout.library_visible_rows() {
+                        boxes.push(layout.library_col(layout.library_row(row), col));
+                    }
+                }
+                if view.as_ref().is_some_and(|v| v.keep_usb_in) {
+                    boxes.push(layout.library_transfer_headline());
+                    boxes.push(layout.library_transfer_warning());
+                } else {
+                    boxes.push(Rect {
+                        h: 18,
+                        ..layout.library_transfer_rect()
+                    });
+                }
+                for bar in 0..2 {
+                    boxes.push(layout.library_transfer_bar_label(bar));
+                }
+                for g in &body {
+                    let Some(owner) = boxes.iter().find(|r| center_in(g, **r)) else {
+                        panic!("{tag}: stray glyph {:?}", glyph_box(g));
+                    };
+                    assert!(inside(g, *owner), "{tag}: text spills out of {owner:?}");
+                }
+                let status_cell = layout.library_col(layout.library_row(0), LibraryColumn::Status);
+                let status_chars = body.iter().filter(|g| center_in(g, status_cell)).count();
+                if view.is_some() {
+                    assert!(status_chars >= "NOSPACE".len(), "{tag}: NO SPACE fits whole");
+                }
+                let length = layout.library_col(layout.library_row(0), LibraryColumn::Length);
+                assert_eq!(
+                    body.iter().filter(|g| center_in(g, length)).count(),
+                    "62:05".len(),
+                    "{tag}: m:ss fits"
+                );
+                let title = layout.library_col(layout.library_row(0), LibraryColumn::Title);
+                assert!(
+                    body.iter().any(|g| center_in(g, title)),
+                    "{tag}: long titles are cut with an ellipsis, not dropped"
+                );
+                if view.as_ref().is_some_and(|v| v.keep_usb_in) {
+                    let warn = layout.library_transfer_warning();
+                    assert!(
+                        body.iter().filter(|g| center_in(g, warn)).count() >= "DONOTREMOVEUSB".len(),
+                        "{tag}: warning fits whole"
+                    );
                 }
             }
         }

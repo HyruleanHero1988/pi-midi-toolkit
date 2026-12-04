@@ -20,6 +20,41 @@ and knob handling. The PiDI screen is a touch remote for it.
 
 ![DJ page](screens/28-dj.png)
 
+## Getting tracks in: LIBRARY
+
+The list has fixed **ARTIST**, **TITLE** and **LENGTH** (m:ss) columns. Long
+names are cut with `…`. In the USB list, a **STATUS** column shows each
+track's copy state:
+- `IN LIB`: the library folder holds a file with the same name and size. This
+  is checked against the folder itself, after every copy.
+- `45%`: the track being copied right now.
+- `QUEUED`: waiting in the running COPY ALL.
+- `FAILED` / `NO SPACE`: the last copy of this track didn't make it.
+
+| | 1 | 2 | 3 | 4 |
+| --- | --- | --- | --- | --- |
+| **top row** | PREVIEW / STOP | COPY ALL / CANCEL | SORT | EJECT |
+| **bottom row** | LIB / USB | COPY | LOAD RAM | DEL |
+
+- **PREVIEW** plays 25 s of the selected track and turns into **STOP** until
+  the preview ends or you tap it.
+- **COPY ALL** copies every track on the stick into the library, in list order,
+  skipping ones already there. Tap **CANCEL** to stop it. **COPY** copies just
+  the selected track.
+  - Copies run in the background. A strip under the list shows
+    `COPYING 3/12  45%`, a bar for this file, a bar for the whole job, and
+    **DO NOT REMOVE USB**.
+  - Each file is written to a hidden temp file and renamed only once it is
+    complete, so a cancelled or failed copy never leaves a broken track.
+  - The SD card always keeps 200 MB free. COPY ALL copies what fits and
+    reports `NO SPACE: N SKIPPED`. A single COPY that wouldn't fit is refused
+    before it starts.
+- **EJECT** flushes, unmounts and powers off the stick, then shows
+  **SAFE TO REMOVE**. If a copy is running, the first tap asks
+  (`CANCEL+EJECT`) and the second cancels the copy and ejects once it has
+  stopped. A stick that is still busy shows `EJECT FAILED`. An ejected stick
+  stays unmounted until you unplug it.
+
 ## Pads (MPK Bank A, channel 10)
 
 Deck A is on the top row of pads and deck B on the bottom row. The on-screen

@@ -198,6 +198,113 @@ pub fn try_unmount(_state: &UsbVolumeState) -> Result<(), String> {
     Ok(())
 }
 
+/// Flush, unmount the stick at `mount` and power it off so it can be pulled.
+///
+/// The stick is left alone by [`poll_usb_volumes`] until it is unplugged, even
+/// when power-off is not supported and the block device stays visible.
+pub fn eject_usb(mount: &Path) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        eject_usb_linux(mount)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = mount;
+        Err("eject needs Linux".into())
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn eject_usb_linux(mount: &Path) -> Result<(), String> {
+    let data = fs::read_to_string("/proc/mounts").map_err(|e| format!("read mounts: {e}"))?;
+    let dev = mount_device(&data, mount).ok_or_else(|| "USB is not mounted".to_string())?;
+    // SAFETY: sync(2) takes no arguments and cannot fail.
+    unsafe { libc::sync() };
+    let unmounted = if udisksctl_available() {
+        run_tool("udisksctl", &["unmount", "-b", &dev, "--no-user-interaction"])
+    } else {
+        run_tool("umount", &[&mount.to_string_lossy()])
+    };
+    unmounted.map_err(|e| {
+        if e.to_ascii_lowercase().contains("busy") {
+            "USB busy (a file is still open)".to_string()
+        } else {
+            e
+        }
+    })?;
+    let disk = parent_disk(&dev);
+    if let Ok(mut g) = ejected_disks().lock() {
+        g.insert(disk.clone());
+    }
+    if udisksctl_available() {
+        let _ = run_tool(
+            "udisksctl",
+            &["power-off", "-b", &format!("/dev/{disk}"), "--no-user-interaction"],
+        );
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn run_tool(cmd: &str, args: &[&str]) -> Result<(), String> {
+    let out = std::process::Command::new(cmd)
+        .args(args)
+        .output()
+        .map_err(|e| format!("spawn {cmd}: {e}"))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    Err(if err.is_empty() {
+        format!("{cmd} exit {}", out.status)
+    } else {
+        err
+    })
+}
+
+/// `/dev/sda1` → `sda`; a whole-disk device names itself.
+#[cfg(target_os = "linux")]
+fn parent_disk(dev: &str) -> String {
+    let name = dev.trim_start_matches("/dev/").to_string();
+    let sys = PathBuf::from("/sys/class/block").join(&name);
+    if sys.join("partition").exists() {
+        if let Some(parent) = fs::canonicalize(&sys)
+            .ok()
+            .and_then(|p| p.parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()))
+        {
+            return parent;
+        }
+    }
+    name
+}
+
+/// Disks ejected by PiDI that are still plugged in.
+#[cfg(target_os = "linux")]
+fn ejected_disks() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
+    use std::sync::{Mutex, OnceLock};
+    static CELL: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
+    CELL.get_or_init(|| Mutex::new(Default::default()))
+}
+
+/// Drops ejected disks that were unplugged, then hides the ones still present.
+fn skip_ejected(
+    disks: Vec<String>,
+    ejected: &mut std::collections::HashSet<String>,
+) -> Vec<String> {
+    ejected.retain(|d| disks.contains(d));
+    disks.into_iter().filter(|d| !ejected.contains(d)).collect()
+}
+
+/// Block device mounted at `mount`, from `/proc/mounts` text.
+fn mount_device(proc_mounts: &str, mount: &Path) -> Option<String> {
+    proc_mounts.lines().find_map(|line| {
+        let mut parts = line.split_whitespace();
+        let dev = parts.next()?;
+        let at = parts.next()?;
+        (Path::new(&unescape_proc_mount_path(at)) == mount).then(|| dev.to_string())
+    })
+}
+
 /// True when the mountpoint still exists (empty sticks count as present).
 pub fn volume_still_mounted(mount: &Path) -> bool {
     mount.is_dir()
@@ -347,6 +454,9 @@ fn list_removable_partition_devices() -> Vec<String> {
         if removable {
             disks.push(name_str.into_owned());
         }
+    }
+    if let Ok(mut ejected) = ejected_disks().lock() {
+        disks = skip_ejected(disks, &mut ejected);
     }
 
     let mut parts = Vec::new();
@@ -610,6 +720,27 @@ mod tests {
         assert!(is_udisks_media_prefix(Path::new("/media/pi/USB_STICK")));
         assert!(is_udisks_media_prefix(Path::new("/run/media/pi/LABEL")));
         assert!(!is_udisks_media_prefix(Path::new("/home/pi/media/LABEL")));
+    }
+
+    #[test]
+    fn mount_device_matches_escaped_mountpoints() {
+        let mounts = "/dev/mmcblk0p2 / ext4 rw 0 0\n\
+                      /dev/sda1 /media/ray/SCHOOL\\040DATA vfat ro,nosuid 0 0\n";
+        assert_eq!(
+            mount_device(mounts, Path::new("/media/ray/SCHOOL DATA")).as_deref(),
+            Some("/dev/sda1")
+        );
+        assert!(mount_device(mounts, Path::new("/media/ray/OTHER")).is_none());
+    }
+
+    #[test]
+    fn ejected_stick_stays_unmounted_until_it_is_unplugged() {
+        let mut ejected: std::collections::HashSet<String> = ["sda".to_string()].into();
+        let disks = vec!["sda".to_string(), "sdb".to_string()];
+        assert_eq!(skip_ejected(disks, &mut ejected), vec!["sdb".to_string()]);
+        assert!(skip_ejected(vec!["sdb".into()], &mut ejected) == vec!["sdb".to_string()]);
+        assert!(ejected.is_empty(), "unplugged disk is forgotten");
+        assert_eq!(skip_ejected(vec!["sda".into()], &mut ejected), vec!["sda".to_string()]);
     }
 
     #[test]
