@@ -525,9 +525,14 @@ pub struct NativeModel {
     pub preset_selected: usize,
     pub song_files: Vec<PathBuf>,
     pub song_selected: usize,
-    pub song_scroll: usize,
-    /// K1 absolute position for LIBRARY list scroll (0..1).
-    pub(crate) library_knob_unit: f32,
+    /// Tempo read from each song file, for the SONGS BPM column.
+    pub song_bpms: Vec<Option<f32>>,
+    /// K1 stepping the open browser (LIBRARY, DJ LOAD).
+    pub(crate) browser_knob: crate::browser::KnobStepper,
+    /// UP / DOWN held: finger slot and the page-repeat timer.
+    browser_hold: Option<(usize, crate::browser::HoldRepeat)>,
+    /// Knob map last sent to the engine.
+    knob_map_sent: &'static str,
     /// Frames of on-screen button highlight after MPK/touch press.
     pub library_btn_flash: [u8; 8],
     pub library: crate::library::LibraryState,
@@ -996,8 +1001,10 @@ impl NativeModel {
             preset_selected: 0,
             song_files: Vec::new(),
             song_selected: 0,
-            song_scroll: 0,
-            library_knob_unit: 0.5,
+            song_bpms: Vec::new(),
+            browser_knob: Default::default(),
+            browser_hold: None,
+            knob_map_sent: "",
             library_btn_flash: [0; 8],
             library: crate::library::LibraryState::new(crate::paths::track_library_dir()),
             dj: crate::dj::DjUi::default(),
@@ -1188,7 +1195,7 @@ impl NativeModel {
         let presets_dir = presets::presets_dir_from_env();
         self.preset_occupied = presets::list_occupied(&presets_dir);
         let songs_dir = songs::songs_dir_from_env();
-        self.song_files = songs::list_songs(&songs_dir);
+        self.set_song_files(songs::list_songs(&songs_dir));
         if self.wave_names.len() <= 4 {
             self.wave_names = waves::list_wave_names(&waves::waves_dirs_from_env());
         }
@@ -1336,21 +1343,29 @@ impl NativeModel {
             outbox.synth("br_enable", 0.0);
             outbox.synth("space_enable", 0.0);
         }
-        if self.mode == UiMode::Fm {
-            outbox.knob_map("fm");
-        } else if self.mode == UiMode::Br {
-            outbox.knob_map("br");
-        } else if self.mode == UiMode::Space {
-            outbox.knob_map("space");
-        } else if self.mode == UiMode::Drums {
-            outbox.knob_map("drums");
-        } else if self.mode == UiMode::Fx {
-            outbox.knob_map("punch");
-        } else if self.mode == UiMode::Dj {
-            outbox.knob_map("dj");
-        } else {
-            outbox.knob_map("keys");
+        self.send_knob_map(outbox);
+    }
+
+    /// Engine knob/pad map for this page. LIBRARY frees K1 from MORPH for the
+    /// browser; DJ LOAD hands the pads and K1 to the browser.
+    fn knob_map_name(&self) -> &'static str {
+        match self.mode {
+            UiMode::Fm => "fm",
+            UiMode::Br => "br",
+            UiMode::Space => "space",
+            UiMode::Drums => "drums",
+            UiMode::Fx => "punch",
+            UiMode::Dj if self.dj.picker.is_some() => "dj_browse",
+            UiMode::Dj => "dj",
+            UiMode::Library => "browse",
+            _ => "keys",
         }
+    }
+
+    fn send_knob_map(&mut self, outbox: &mut Outbox) {
+        let name = self.knob_map_name();
+        outbox.knob_map(name);
+        self.knob_map_sent = name;
     }
 
     fn switch_mode(&mut self, mode: UiMode, outbox: &mut Outbox) {
@@ -1432,6 +1447,8 @@ impl NativeModel {
             self.dj.close_picker();
             self.status_line = "DJ: LOAD a track on each deck".into();
         }
+        self.browser_knob.reset();
+        self.browser_hold = None;
         if mode == UiMode::Presets {
             let dir = presets::presets_dir_from_env();
             self.preset_occupied = presets::list_occupied(&dir);
@@ -1440,14 +1457,15 @@ impl NativeModel {
 
     fn refresh_song_list(&mut self) {
         let dir = songs::songs_dir_from_env();
-        self.song_files = songs::list_songs(&dir);
+        self.set_song_files(songs::list_songs(&dir));
         if self.song_selected >= self.song_files.len() {
             self.song_selected = self.song_files.len().saturating_sub(1);
         }
-        self.song_scroll = self
-            .layout
-            .song_list_scroll(self.song_files.len())
-            .clamp_scroll(self.song_scroll);
+    }
+
+    fn set_song_files(&mut self, files: Vec<PathBuf>) {
+        self.song_bpms = files.iter().map(|p| songs::load_smf_bpm(p)).collect();
+        self.song_files = files;
     }
 
     fn tracks_nav_history(mode: UiMode) -> bool {
@@ -2674,7 +2692,12 @@ impl NativeModel {
             self.poll_dj_load(Instant::now());
         } else {
             self.dj.cancel_load_tap();
+            self.dj.close_picker();
         }
+        if self.knob_map_name() != self.knob_map_sent {
+            self.send_knob_map(outbox);
+        }
+        self.tick_browser_hold(outbox);
         self.library.set_engine_previewing(self.status.preview_playing);
         let library_changed = self.library.poll_copy();
         if self.mode == UiMode::Library {
@@ -2723,15 +2746,6 @@ impl NativeModel {
             Some(delta) if delta != 0 => {
                 // List scrolls are row indices; fling velocity is pixels/sec.
                 let next = match coast.kind {
-                    ScrollKind::SongList => {
-                        let row_h = if self.mode == UiMode::Library {
-                            self.layout.library_row_step()
-                        } else {
-                            self.layout.song_row_step()
-                        }
-                        .max(1);
-                        self.scroll_offset(coast.kind) + delta / row_h
-                    }
                     ScrollKind::Log => {
                         let row_h = self.layout.log_list_scroll(1).row_h.max(1);
                         self.scroll_offset(coast.kind) + delta / row_h
@@ -4125,7 +4139,7 @@ impl NativeModel {
     /// DJ page: the engine already routed pads/knobs to the decks. Flash the
     /// mirrored grid cell and keep every pad-channel note and knob away from
     /// the other UI handlers (kit focus, phrase pads, synth sliders).
-    fn apply_dj_midi(&mut self, notice: &MidiNotice) -> bool {
+    fn apply_dj_midi(&mut self, notice: &MidiNotice, outbox: &mut Outbox) -> bool {
         if self.mode != UiMode::Dj {
             return false;
         }
@@ -4140,6 +4154,11 @@ impl NativeModel {
             if on {
                 if let Some(index) = notice.note.and_then(|n| profile.punch_index_for_pad(n)) {
                     self.dj.flash_pad(index);
+                    if self.dj.picker.is_some() {
+                        if let Some(action) = crate::dj::BrowseAction::for_cell(index) {
+                            self.dj_browse(action, outbox);
+                        }
+                    }
                     self.mark_dirty();
                 }
             }
@@ -4149,11 +4168,18 @@ impl NativeModel {
             return pad_channel;
         }
         if kind == "control_change" || kind == "cc" {
-            return profile.knobs_on_channel(notice.channel)
-                && notice
-                    .control
-                    .and_then(|cc| profile.knob_index(cc))
-                    .is_some();
+            if !profile.knobs_on_channel(notice.channel) {
+                return false;
+            }
+            let Some(knob) = notice.control.and_then(|cc| profile.knob_index(cc)) else {
+                return false;
+            };
+            if knob == 0 && self.dj.picker.is_some() {
+                let raw = notice.value.unwrap_or(0).min(127) as u8;
+                let steps = self.browser_knob.steps(profile.knob_encoding, raw);
+                self.browser_step(steps, outbox);
+            }
+            return true;
         }
         false
     }
@@ -4169,9 +4195,16 @@ impl NativeModel {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn open_dj_picker_for_test(&mut self, deck: u8) {
+        self.dj.open_picker(deck);
+        self.browser_knob.reset();
+    }
+
     fn open_dj_picker(&mut self, deck: u8) {
         self.library.rescan();
         self.dj.open_picker(deck);
+        self.browser_knob.reset();
         self.status_line = if self.library.entries.is_empty() {
             format!("no tracks in {}", self.library.browse_dir.display())
         } else {
@@ -4184,19 +4217,169 @@ impl NativeModel {
         self.mark_dirty();
     }
 
-    fn load_dj_picker_row(&mut self, row: usize, outbox: &mut Outbox) {
+    fn load_dj_selection(&mut self, outbox: &mut Outbox) {
         let Some(deck) = self.dj.picker else {
             return;
         };
-        let index = self.dj.picker_scroll + row;
+        let index = self.library.selected;
         let Some(entry) = self.library.entries.get(index) else {
+            self.status_line = "no track to load".into();
             return;
         };
         let title = self.library.row_label(index);
         outbox.dj_load(deck, &entry.path, &title);
         self.status_line = format!("deck {} ← {}", crate::dj::deck_letter(deck as usize), title);
+        self.close_dj_picker(outbox);
+    }
+
+    fn close_dj_picker(&mut self, outbox: &mut Outbox) {
+        if self.library.previewing() {
+            self.library.stop_preview(outbox);
+        }
         self.dj.close_picker();
+        self.browser_hold = None;
         self.mark_dirty();
+    }
+
+    /// A browse pad (screen or MPK) while LOAD SONG is open.
+    fn dj_browse(&mut self, action: crate::dj::BrowseAction, outbox: &mut Outbox) {
+        use crate::dj::BrowseAction as A;
+        match action {
+            A::Load => self.load_dj_selection(outbox),
+            A::Preview => {
+                if self.library.previewing() {
+                    self.library.stop_preview(outbox);
+                } else {
+                    self.library.preview_selected(outbox);
+                }
+                self.status_line = self.library.status_line.clone();
+            }
+            A::Sort => {
+                self.library.cycle_sort();
+                self.status_line = self.library.status_line.clone();
+            }
+            A::Cancel => {
+                self.close_dj_picker(outbox);
+                self.status_line = "load cancelled".into();
+            }
+            A::PageUp => self.browser_page(-1, outbox),
+            A::Up => self.browser_step(-1, outbox),
+            A::Down => self.browser_step(1, outbox),
+            A::PageDown => self.browser_page(1, outbox),
+        }
+    }
+
+    /// The shared list browser on this page, if one is showing.
+    pub fn browser_layout(&self) -> Option<crate::browser::BrowserLayout> {
+        match self.mode {
+            UiMode::Library => Some(self.layout.library_browser()),
+            UiMode::Dj if self.dj.picker.is_some() => Some(self.layout.dj_browser()),
+            UiMode::Songs if !self.song_viz_open => Some(self.layout.song_browser()),
+            _ => None,
+        }
+    }
+
+    /// Item count and selection of the list on this page.
+    pub fn browser_cursor(&self) -> (usize, usize) {
+        if self.mode == UiMode::Songs {
+            (self.song_files.len(), self.song_selected)
+        } else {
+            (self.library.entries.len(), self.library.selected)
+        }
+    }
+
+    fn browser_select(&mut self, idx: usize, outbox: &mut Outbox) {
+        let (len, selected) = self.browser_cursor();
+        if idx >= len || idx == selected {
+            return;
+        }
+        if self.mode == UiMode::Songs {
+            self.select_song(idx, outbox);
+        } else {
+            self.library.select_index(idx);
+            self.status_line = self.library.status_line.clone();
+        }
+    }
+
+    fn browser_step(&mut self, delta: isize, outbox: &mut Outbox) {
+        if delta == 0 {
+            return;
+        }
+        let (len, selected) = self.browser_cursor();
+        self.browser_select(crate::browser::step(selected, delta, len), outbox);
+    }
+
+    fn browser_page(&mut self, pages: isize, outbox: &mut Outbox) {
+        let Some(browser) = self.browser_layout() else {
+            return;
+        };
+        let (len, selected) = self.browser_cursor();
+        let next = crate::browser::page_step(selected, pages, browser.rows(), len);
+        self.browser_select(next, outbox);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn on_browser_hit(
+        &mut self,
+        hit: crate::browser::BrowserHit,
+        slot: usize,
+        id: i32,
+        gesture: u32,
+        px: i32,
+        py: i32,
+        outbox: &mut Outbox,
+    ) {
+        use crate::browser::{BrowserHit, HoldRepeat};
+        match hit {
+            BrowserHit::Up | BrowserHit::Down => {
+                let dir = if hit == BrowserHit::Up { -1 } else { 1 };
+                self.tap_ui(slot, id, gesture, px, py);
+                self.fingers[slot].surface = Surface::BrowserHold;
+                self.browser_hold = Some((slot, HoldRepeat::start(dir, Instant::now())));
+                self.browser_step(dir, outbox);
+            }
+            BrowserHit::BarButton => {
+                self.tap_ui(slot, id, gesture, px, py);
+                if let Some(deck) = self.dj.picker {
+                    let deck = 1 - deck.min(1);
+                    self.dj.picker = Some(deck);
+                    self.status_line =
+                        format!("load to deck {}", crate::dj::deck_letter(deck as usize));
+                }
+            }
+            BrowserHit::Row(row) => {
+                self.tap_ui(slot, id, gesture, px, py);
+                let Some(browser) = self.browser_layout() else {
+                    return;
+                };
+                let (len, selected) = self.browser_cursor();
+                let Some(idx) = crate::browser::index_for_row(selected, row, browser.rows(), len)
+                else {
+                    return;
+                };
+                if self.mode == UiMode::Dj && idx == selected {
+                    self.load_dj_selection(outbox);
+                } else {
+                    self.browser_select(idx, outbox);
+                }
+            }
+        }
+    }
+
+    /// Held UP / DOWN pages after a moment, then keeps paging.
+    fn tick_browser_hold(&mut self, outbox: &mut Outbox) {
+        let Some((slot, mut hold)) = self.browser_hold else {
+            return;
+        };
+        let held = self.fingers[slot].active && self.fingers[slot].surface == Surface::BrowserHold;
+        if !held || self.browser_layout().is_none() {
+            self.browser_hold = None;
+            return;
+        }
+        if hold.due(Instant::now()) {
+            self.browser_page(hold.dir, outbox);
+        }
+        self.browser_hold = Some((slot, hold));
     }
 
     fn apply_dj_slider(&mut self, index: usize, px: i32, outbox: &mut Outbox) {
@@ -4236,7 +4419,7 @@ impl NativeModel {
         {
             return;
         }
-        if self.apply_dj_midi(notice) {
+        if self.apply_dj_midi(notice, outbox) {
             return;
         }
         let vel = self.maybe_full_vel(notice.channel, notice.velocity.unwrap_or(0) as u8);
@@ -4899,24 +5082,6 @@ impl NativeModel {
             Layout::hit_song_viz(px, py)
         } else if self.mode == UiMode::Dj && self.dj.picker.is_some() {
             self.layout.hit_dj_picker(px, py)
-        } else if self.mode == UiMode::Library
-            && self.layout.library_list_rect().contains(px, py)
-        {
-            // Page strip sits in list dead space; don't scroll-steal those taps.
-            if self.library.page_count() > 1 {
-                if self.layout.library_page_prev_btn().contains(px, py) {
-                    Hit::LibraryPagePrev
-                } else if self.layout.library_page_next_btn().contains(px, py) {
-                    Hit::LibraryPageNext
-                } else {
-                    Hit::ScrollArea(ScrollKind::SongList)
-                }
-            } else {
-                Hit::ScrollArea(ScrollKind::SongList)
-            }
-        } else if self.mode == UiMode::Songs && self.layout.song_list.contains(px, py)
-        {
-            Hit::ScrollArea(ScrollKind::SongList)
         } else if self.mode == UiMode::Log {
             let log_top = crate::layout::HUD_H + 70;
             let log_bottom = log_top + 18 * 10;
@@ -6190,43 +6355,20 @@ impl NativeModel {
                 self.tap_ui(slot, id, gesture, px, py);
                 self.factory_reset_synth(outbox);
             }
-            Hit::LibraryRow(row) => {
-                self.fingers[slot] = Finger {
-                    active: true,
-                    id,
-                    gesture,
-                    x: 0.0,
-                    y: 0.0,
-                    px,
-                    py,
-                    surface: Surface::UiTap,
-                    gate_on: false,
-                };
-                self.library.select_row(row);
-                let vis = self.layout.library_visible_rows();
-                self.library.ensure_selection_visible(vis);
-                self.status_line = self.library.status_line.clone();
-                self.mark_dirty();
-            }
-            Hit::LibraryPagePrev => {
-                self.tap_ui(slot, id, gesture, px, py);
-                self.library.page_prev();
-                let vis = self.layout.library_visible_rows();
-                self.library.ensure_selection_visible(vis);
-                self.status_line = self.library.status_line.clone();
-                self.mark_dirty();
-            }
-            Hit::LibraryPageNext => {
-                self.tap_ui(slot, id, gesture, px, py);
-                self.library.page_next();
-                let vis = self.layout.library_visible_rows();
-                self.library.ensure_selection_visible(vis);
-                self.status_line = self.library.status_line.clone();
-                self.mark_dirty();
-            }
             Hit::LibraryBtn(index) => {
                 self.tap_ui(slot, id, gesture, px, py);
                 self.fire_library_button(index, outbox);
+            }
+            Hit::Browser(hit) => {
+                self.on_browser_hit(hit, slot, id, gesture, px, py, outbox);
+            }
+            Hit::DjPad(index) if self.dj.picker.is_some() => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.dj.flash_pad(index);
+                if let Some(action) = crate::dj::BrowseAction::for_cell(index) {
+                    self.dj_browse(action, outbox);
+                }
+                self.mark_dirty();
             }
             Hit::DjPad(index) => {
                 self.fingers[slot] = Finger {
@@ -6323,41 +6465,6 @@ impl NativeModel {
                     jambox_core::loop_label(exp)
                 );
                 self.mark_dirty();
-            }
-            Hit::DjPickerRow(row) => {
-                self.tap_ui(slot, id, gesture, px, py);
-                self.load_dj_picker_row(row, outbox);
-            }
-            Hit::DjPickerUp | Hit::DjPickerDown => {
-                self.tap_ui(slot, id, gesture, px, py);
-                let visible = self.layout.dj_picker_visible_rows();
-                let step = visible as isize;
-                let delta = if hit == Hit::DjPickerUp { -step } else { step };
-                self.dj
-                    .scroll_picker(delta, visible, self.library.entries.len());
-                self.mark_dirty();
-            }
-            Hit::DjPickerCancel => {
-                self.tap_ui(slot, id, gesture, px, py);
-                self.dj.close_picker();
-                self.mark_dirty();
-            }
-            Hit::SongRow(row) => {
-                self.fingers[slot] = Finger {
-                    active: true,
-                    id,
-                    gesture,
-                    x: 0.0,
-                    y: 0.0,
-                    px,
-                    py,
-                    surface: Surface::UiTap,
-                    gate_on: false,
-                };
-                let idx = self.song_scroll + row;
-                if idx < self.song_files.len() {
-                    self.select_song(idx, outbox);
-                }
             }
             Hit::SongPlay => {
                 self.fingers[slot] = Finger {
@@ -7249,7 +7356,7 @@ impl NativeModel {
                 self.dj.scrub_to(deck, pos);
                 self.mark_dirty();
             }
-            Surface::DjPad { .. } => {}
+            Surface::DjPad { .. } | Surface::BrowserHold => {}
             Surface::KitSlider { index, drum } => {
                 self.apply_kit_slider(index, py, true, drum, outbox);
             }
@@ -7415,6 +7522,9 @@ impl NativeModel {
             Surface::DjPad { index } => {
                 self.dj.pad(index, false, outbox);
                 self.mark_dirty();
+            }
+            Surface::BrowserHold => {
+                self.browser_hold = None;
             }
             Surface::DjScrub { .. } => {
                 self.dj.finish_scrub(outbox);
@@ -11868,13 +11978,6 @@ impl NativeModel {
             ScrollKind::KaossPicker => self.kaoss_picker_scroll,
             ScrollKind::KaossSettings => self.kaoss_settings_scroll,
             ScrollKind::Home => self.home_scroll,
-            ScrollKind::SongList => {
-                if self.mode == UiMode::Library {
-                    self.library.scroll as i32
-                } else {
-                    self.song_scroll as i32
-                }
-            }
             ScrollKind::Log => self.log_scroll as i32,
             ScrollKind::FmPatches => self.fm_patch_scroll,
             ScrollKind::SettingsPicker => self.settings_picker_scroll,
@@ -11907,15 +12010,6 @@ impl NativeModel {
                     .layout
                     .home_max_scroll(self.home_tile_order.len());
                 self.home_scroll = value.clamp(0, max);
-            }
-            ScrollKind::SongList => {
-                if self.mode == UiMode::Library {
-                    let list = self.layout.library_list_scroll(self.library.page_len());
-                    self.library.scroll = list.clamp_scroll(value.max(0) as usize);
-                } else {
-                    let list = self.layout.song_list_scroll(self.song_files.len());
-                    self.song_scroll = list.clamp_scroll(value.max(0) as usize);
-                }
             }
             ScrollKind::Log => {
                 let list = self.layout.log_list_scroll(self.log_lines.len());
@@ -11954,34 +12048,6 @@ impl NativeModel {
                 let delta = start_py - py;
                 self.set_scroll_offset(kind, scroll_at_start + delta);
             }
-            ScrollKind::SongList => {
-                let count = if self.mode == UiMode::Library {
-                    self.library.page_len()
-                } else {
-                    self.song_files.len()
-                };
-                let list = if self.mode == UiMode::Library {
-                    self.layout.library_list_scroll(count)
-                } else {
-                    self.layout.song_list_scroll(count)
-                };
-                let next = scroll::ListScroll::scroll_from_drag(
-                    scroll_at_start as usize,
-                    start_py,
-                    py,
-                    list.row_h,
-                    list.max_scroll(),
-                );
-                if self.mode == UiMode::Library {
-                    if next != self.library.scroll {
-                        self.library.scroll = next;
-                        self.mark_dirty();
-                    }
-                } else if next != self.song_scroll {
-                    self.song_scroll = next;
-                    self.mark_dirty();
-                }
-            }
             ScrollKind::Log => {
                 let list = self.layout.log_list_scroll(self.log_lines.len());
                 let next = scroll::ListScroll::scroll_from_drag(
@@ -12019,32 +12085,6 @@ impl NativeModel {
                         .kaoss_picker_grid(picker, n, self.kaoss_show_all);
                     if let Some(index) = grid.index_at(px, py, self.kaoss_picker_scroll) {
                         self.apply_kaoss_picker(index, outbox);
-                    }
-                }
-            }
-            ScrollKind::SongList => {
-                if self.mode == UiMode::Library {
-                    for row in 0..self.layout.library_visible_rows() {
-                        let cell = self.layout.library_row(row);
-                        if cell.contains(px, py) {
-                            self.library.select_row(row);
-                            let vis = self.layout.library_visible_rows();
-                            self.library.ensure_selection_visible(vis);
-                            self.status_line = self.library.status_line.clone();
-                            self.mark_dirty();
-                            break;
-                        }
-                    }
-                } else {
-                    for row in 0..self.layout.song_visible_rows() {
-                        let cell = self.layout.song_row(row);
-                        if cell.contains(px, py) {
-                            let idx = self.song_scroll + row;
-                            if idx < self.song_files.len() {
-                                self.select_song(idx, outbox);
-                            }
-                            break;
-                        }
                     }
                 }
             }
@@ -12951,7 +12991,6 @@ impl NativeModel {
             self.refresh_song_list();
             if let Some(pos) = self.song_files.iter().position(|p| p == &path) {
                 self.song_selected = pos;
-                self.song_scroll = pos.saturating_sub(2);
             }
             self.status_line = format!(
                 "saved {}",
@@ -18009,13 +18048,10 @@ mod tests {
         assert_eq!(model.dj.picker, Some(1));
     }
 
-    #[test]
-    fn dj_picker_loads_the_tapped_library_track() {
+    fn picker_model(tracks: usize) -> NativeModel {
         let mut model = NativeModel::new();
         model.set_mode(UiMode::Dj);
-        let mut out = Outbox::new();
-        model.dj.open_picker(1);
-        model.library.entries = (0..3)
+        model.library.entries = (0..tracks)
             .map(|i| pidi_tracks::BrowseEntry {
                 kind: pidi_tracks::BrowseKind::Track,
                 path: PathBuf::from(format!("/music/t{i}.mp3")),
@@ -18023,14 +18059,198 @@ mod tests {
                 meta: None,
             })
             .collect();
-        let row = model.layout.dj_picker_row(2);
+        model.library.selected = 0;
+        model.open_dj_picker_for_test(1);
+        model
+    }
+
+    fn dj_loads(out: &mut Outbox) -> Vec<(u8, String)> {
+        out.take()
+            .into_iter()
+            .filter_map(|r| match r {
+                Request::DjLoad { deck, path, .. } => Some((deck, path)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn dj_picker_row_tap_selects_then_loads() {
+        let mut model = picker_model(3);
+        let mut out = Outbox::new();
+        let row = model.layout.dj_browser().row(2);
+        let mut tap = |model: &mut NativeModel| {
+            model.finger_down(1, row.x + 10, row.y + 10, &mut out);
+            model.finger_up(1, &mut out);
+            dj_loads(&mut out)
+        };
+        assert!(tap(&mut model).is_empty(), "first tap only selects");
+        assert_eq!(model.library.selected, 2);
+        assert_eq!(tap(&mut model), vec![(1, "/music/t2.mp3".to_string())]);
+        assert!(model.dj.picker.is_none(), "picker closes after a pick");
+    }
+
+    #[test]
+    fn dj_picker_owns_the_pads_and_k1_until_it_closes() {
+        let mut model = picker_model(20);
+        let mut out = Outbox::new();
+        model.tick(0.0, &mut out);
+        assert!(
+            out.take().iter().any(|r| matches!(r, Request::KnobMap { mode, .. } if mode == "dj_browse")),
+            "open picker hands pads + K1 to the UI"
+        );
+        let pad = |note: u8| MidiNotice {
+            kind: "note_on".into(),
+            channel: DRUM_CHANNEL,
+            note: Some(note),
+            velocity: Some(100),
+            control: None,
+            value: None,
+            controller: None,
+        };
+        let k1 = |value: u8| MidiNotice {
+            kind: "control_change".into(),
+            channel: 0,
+            note: None,
+            velocity: None,
+            control: Some(70),
+            value: Some(value as u16),
+            controller: None,
+        };
+        let rows = model.layout.dj_browser().rows();
+        // Pad 7 (note 42) is DOWN, pad 8 (43) PAGE DOWN, pad 5 (40) PAGE UP.
+        model.on_midi_notice(&pad(42), &mut out);
+        assert_eq!(model.library.selected, 1);
+        model.on_midi_notice(&pad(43), &mut out);
+        assert_eq!(model.library.selected, 1 + rows);
+        model.on_midi_notice(&pad(40), &mut out);
+        assert_eq!(model.library.selected, 1);
+        // K1 (absolute on the MPK): the first value anchors, then two CC a row.
+        for v in [64, 66, 68, 70] {
+            model.on_midi_notice(&k1(v), &mut out);
+        }
+        assert_eq!(model.library.selected, 4);
+        // On-screen pads relabel the same way: cell 4 (pad 1) is LOAD.
+        let cell = model.layout.dj_pad_cell(4);
+        model.finger_down(1, cell.x + 10, cell.y + 10, &mut out);
+        model.finger_up(1, &mut out);
+        let batch = out.take();
+        assert!(batch.iter().any(|r| matches!(
+            r,
+            Request::DjLoad { deck: 1, path, .. } if path == "/music/t4.mp3"
+        )));
+        assert!(
+            !batch.iter().any(|r| matches!(r, Request::DjPad { .. })),
+            "browse pads never reach the decks"
+        );
+        assert!(model.dj.picker.is_none());
+        model.tick(0.0, &mut out);
+        assert!(
+            out.take().iter().any(|r| matches!(r, Request::KnobMap { mode, .. } if mode == "dj")),
+            "closing restores the deck pads"
+        );
+        // Deck pads work again.
+        model.finger_down(1, cell.x + 10, cell.y + 10, &mut out);
+        model.finger_up(1, &mut out);
+        assert!(out.take().iter().any(|r| matches!(r, Request::DjPad { .. })));
+    }
+
+    #[test]
+    fn dj_picker_cancel_sort_and_deck_toggle() {
+        let mut model = picker_model(5);
+        let mut out = Outbox::new();
+        let pad = |note: u8| MidiNotice {
+            kind: "note_on".into(),
+            channel: DRUM_CHANNEL,
+            note: Some(note),
+            velocity: Some(100),
+            control: None,
+            value: None,
+            controller: None,
+        };
+        let toggle = model.layout.dj_browser().bar_button();
+        model.finger_down(1, toggle.x + 10, toggle.y + 10, &mut out);
+        model.finger_up(1, &mut out);
+        assert_eq!(model.dj.picker, Some(0), "top-bar button swaps the target deck");
+        model.on_midi_notice(&pad(38), &mut out); // pad 3: SORT
+        assert!(model.status_line.starts_with("sort"));
+        model.on_midi_notice(&pad(39), &mut out); // pad 4: CANCEL
+        assert!(model.dj.picker.is_none());
+        assert!(dj_loads(&mut out).is_empty());
+    }
+
+    #[test]
+    fn browser_up_down_step_and_hold_pages() {
+        let mut model = NativeModel::new();
+        model.set_mode(UiMode::Songs);
+        model.song_files = (0..40)
+            .map(|i| PathBuf::from(format!("/nowhere/song-{i:02}.mid")))
+            .collect();
+        model.song_selected = 0;
+        let mut out = Outbox::new();
+        let b = model.layout.song_browser();
+        let rows = b.rows();
+        let down = b.down();
+        let up = b.up();
+        model.finger_down(1, up.x + 10, up.y + 10, &mut out);
+        model.finger_up(1, &mut out);
+        assert_eq!(model.song_selected, 0, "clamps at the first song");
+        for _ in 0..rows {
+            model.finger_down(1, down.x + 10, down.y + 10, &mut out);
+            model.finger_up(1, &mut out);
+        }
+        assert_eq!(model.song_selected, rows, "past the last row: next page, first row");
+        model.finger_down(1, up.x + 10, up.y + 10, &mut out);
+        model.finger_up(1, &mut out);
+        assert_eq!(model.song_selected, rows - 1, "above the first row: previous page, last row");
+        // Hold DOWN: one row now, then a page once the delay passes.
+        model.finger_down(1, down.x + 10, down.y + 10, &mut out);
+        assert_eq!(model.song_selected, rows);
+        std::thread::sleep(crate::browser::HoldRepeat::DELAY + Duration::from_millis(20));
+        model.tick(0.0, &mut out);
+        assert_eq!(model.song_selected, 2 * rows);
+        model.finger_up(1, &mut out);
+        std::thread::sleep(crate::browser::HoldRepeat::REPEAT + Duration::from_millis(20));
+        model.tick(0.0, &mut out);
+        assert_eq!(model.song_selected, 2 * rows, "lifting stops the repeat");
+        // Tapping a row selects that song.
+        let row = b.row(3);
         model.finger_down(1, row.x + 10, row.y + 10, &mut out);
         model.finger_up(1, &mut out);
-        assert!(model.dj.picker.is_none(), "picker closes after a pick");
-        assert!(out.take().iter().any(|r| matches!(
-            r,
-            Request::DjLoad { deck: 1, path, title } if path == "/music/t2.mp3" && title == "t2.mp3"
-        )));
+        assert_eq!(model.song_selected, 2 * rows + 3);
+    }
+
+    #[test]
+    fn library_k1_steps_the_browser_and_frees_morph() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        model.switch_mode(UiMode::Library, &mut out);
+        assert!(out.take().iter().any(|r| matches!(r, Request::KnobMap { mode, .. } if mode == "browse")));
+        model.library.entries = (0..30)
+            .map(|i| pidi_tracks::BrowseEntry {
+                kind: pidi_tracks::BrowseKind::Track,
+                path: PathBuf::from(format!("/music/t{i}.mp3")),
+                name: format!("t{i}.mp3"),
+                meta: None,
+            })
+            .collect();
+        model.library.selected = 0;
+        let k1 = |value: u8| MidiNotice {
+            kind: "control_change".into(),
+            channel: 0,
+            note: None,
+            velocity: None,
+            control: Some(70),
+            value: Some(value as u16),
+            controller: None,
+        };
+        let rows = model.layout.library_browser().rows();
+        assert!(rows >= 6, "LIBRARY shows {rows} rows");
+        model.on_midi_notice(&k1(10), &mut out);
+        model.on_midi_notice(&k1(10 + 2 * rows as u8), &mut out);
+        assert_eq!(model.library.selected, rows, "K1 past the page edge flips the page");
+        model.on_midi_notice(&k1(0), &mut out);
+        assert_eq!(model.library.selected, 0, "clamps at the first track");
     }
 
     #[test]
@@ -20656,28 +20876,6 @@ mod tests {
     }
 
     #[test]
-    fn song_list_touch_scroll_works_without_move_events() {
-        use std::path::PathBuf;
-
-        let mut model = NativeModel::new();
-        let mut out = Outbox::new();
-        model.switch_mode(UiMode::Songs, &mut out);
-        model.song_files = (0..12)
-            .map(|i| PathBuf::from(format!("song-{i:02}.mid")))
-            .collect();
-        let list = model.layout.song_list;
-        let px = list.x + list.w / 2;
-        let py = model.layout.song_row(2).y + 20;
-        model.finger_down(1, px, py, &mut out);
-        assert_eq!(model.song_scroll, 0);
-        model.finger_up_at(1, Some(px), Some(py - 120), &mut out);
-        assert!(
-            model.song_scroll > 0,
-            "lift with vertical delta should scroll the list"
-        );
-    }
-
-    #[test]
     fn back_closes_synth_vib_and_fx_settings() {
         let mut model = NativeModel::new();
         let mut out = Outbox::new();
@@ -20768,30 +20966,6 @@ mod tests {
             "playhead should follow wall-clock time while playing"
         );
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn song_list_touch_scroll_tracks_move_events() {
-        use std::path::PathBuf;
-
-        let mut model = NativeModel::new();
-        let mut out = Outbox::new();
-        model.switch_mode(UiMode::Songs, &mut out);
-        model.song_files = (0..12)
-            .map(|i| PathBuf::from(format!("song-{i:02}.mid")))
-            .collect();
-        let list = model.layout.song_list;
-        let px = list.x + list.w / 2;
-        let py = model.layout.song_row(2).y + 20;
-        model.finger_down(1, px, py, &mut out);
-        for step in 1..=8 {
-            model.finger_move(1, px, py - step * 16, &mut out);
-        }
-        assert!(
-            model.song_scroll > 0,
-            "move stream should advance song_scroll"
-        );
-        model.finger_up(1, &mut out);
     }
 
     #[test]

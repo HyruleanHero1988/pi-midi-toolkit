@@ -18,10 +18,9 @@ const PAD_FLASH_FRAMES: u8 = 10;
 
 #[derive(Debug, Default)]
 pub struct DjUi {
-    /// Deck the picker is loading, if open.
+    /// Deck the picker is loading, if open. The picker browses
+    /// `LibraryState::entries` with `LibraryState::selected` as its cursor.
     pub picker: Option<u8>,
-    /// First visible library entry in the picker.
-    pub picker_scroll: usize,
     pub info: DjInfoReply,
     info_requested: Option<u32>,
     pub pad_flash: [u8; 8],
@@ -50,6 +49,55 @@ pub enum LoadTap {
     Restart,
     /// Empty deck: nothing to restart, so the picker opens right away.
     OpenNow,
+}
+
+/// What a pad does while LOAD SONG is open (the deck pads come back on close).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BrowseAction {
+    /// Load the selected track into the target deck and close.
+    Load,
+    /// Preview the selected track through the cue path; again to stop.
+    Preview,
+    /// Cycle the sort (name / artist / title / length …).
+    Sort,
+    Cancel,
+    PageUp,
+    Up,
+    Down,
+    PageDown,
+}
+
+/// By grid cell: 0–3 are the top row (MPK pads 5–8), 4–7 the bottom row
+/// (pads 1–4), so pad 1 is LOAD.
+pub const BROWSE_PADS: [BrowseAction; 8] = [
+    BrowseAction::PageUp,
+    BrowseAction::Up,
+    BrowseAction::Down,
+    BrowseAction::PageDown,
+    BrowseAction::Load,
+    BrowseAction::Preview,
+    BrowseAction::Sort,
+    BrowseAction::Cancel,
+];
+
+impl BrowseAction {
+    pub fn for_cell(index: usize) -> Option<Self> {
+        BROWSE_PADS.get(index).copied()
+    }
+
+    pub fn label(self, deck: usize, previewing: bool) -> String {
+        match self {
+            BrowseAction::Load => format!("LOAD {}", deck_letter(deck)),
+            BrowseAction::Preview if previewing => "STOP".into(),
+            BrowseAction::Preview => "PREVIEW".into(),
+            BrowseAction::Sort => "SORT".into(),
+            BrowseAction::Cancel => "CANCEL".into(),
+            BrowseAction::PageUp => "PAGE UP".into(),
+            BrowseAction::Up => "UP".into(),
+            BrowseAction::Down => "DOWN".into(),
+            BrowseAction::PageDown => "PAGE DOWN".into(),
+        }
+    }
 }
 
 pub fn deck_letter(deck: usize) -> char {
@@ -358,17 +406,10 @@ impl DjUi {
     pub fn open_picker(&mut self, deck: u8) {
         self.load_tap = None;
         self.picker = Some(deck.min(1));
-        self.picker_scroll = 0;
     }
 
     pub fn close_picker(&mut self) {
         self.picker = None;
-    }
-
-    pub fn scroll_picker(&mut self, delta: isize, visible: usize, total: usize) {
-        let max = total.saturating_sub(visible);
-        let next = (self.picker_scroll as isize + delta).clamp(0, max as isize);
-        self.picker_scroll = next as usize;
     }
 }
 
@@ -491,12 +532,15 @@ mod tests {
     }
 
     #[test]
-    fn picker_scroll_stays_in_range() {
-        let mut ui = DjUi::default();
-        ui.open_picker(1);
-        ui.scroll_picker(5, 5, 7);
-        assert_eq!(ui.picker_scroll, 2);
-        ui.scroll_picker(-10, 5, 7);
-        assert_eq!(ui.picker_scroll, 0);
+    fn browse_pads_put_load_on_pad_one() {
+        // Pad 1 (note 36) is grid cell 4, pad 5 (note 40) is cell 0.
+        assert_eq!(BrowseAction::for_cell(4), Some(BrowseAction::Load));
+        assert_eq!(BrowseAction::for_cell(5), Some(BrowseAction::Preview));
+        assert_eq!(BrowseAction::for_cell(6), Some(BrowseAction::Sort));
+        assert_eq!(BrowseAction::for_cell(7), Some(BrowseAction::Cancel));
+        assert_eq!(BrowseAction::for_cell(0), Some(BrowseAction::PageUp));
+        assert_eq!(BrowseAction::for_cell(3), Some(BrowseAction::PageDown));
+        assert_eq!(BrowseAction::Load.label(1, false), "LOAD B");
+        assert_eq!(BrowseAction::Preview.label(0, true), "STOP");
     }
 }

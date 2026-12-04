@@ -1,13 +1,15 @@
-//! MPK mini — **LIBRARY** mode only (SONGS unchanged from touch-only).
+//! MPK mini — **LIBRARY** mode only.
 //!
-//! Knob 1 (absolute): CC 0→song 1, 2→song 2, 4→song 3… on the current page
-//! (two CC steps per song for precision). Relative knobs still nudge by one.
+//! K1 steps the browser selection one row per detent (relative) or per two CC
+//! values (absolute), flipping pages at the edges. The engine runs the
+//! `browse` knob map here so K1 does not also move MORPH. Pads fire the
+//! eight LIBRARY buttons.
 
 use crate::client::Outbox;
 use crate::mode::UiMode;
 use crate::model::NativeModel;
 use jambox_protocol::MidiNotice;
-use midi_core::{is_wire_pad_channel, relative_cc_delta, KnobEncoding};
+use midi_core::is_wire_pad_channel;
 
 pub fn apply(model: &mut NativeModel, notice: &MidiNotice, outbox: &mut Outbox) -> bool {
     if model.mode != UiMode::Library {
@@ -46,27 +48,12 @@ fn apply_knob_scroll(model: &mut NativeModel, notice: &MidiNotice, outbox: &mut 
         return true;
     }
     let raw = notice.value.unwrap_or(0).min(127) as u8;
-    let vis = model.layout.library_visible_rows();
-    match profile.knob_encoding {
-        KnobEncoding::Absolute => {
-            model.library_knob_unit = raw as f32 / 127.0;
-            model.library.select_from_knob_cc(raw, vis);
-        }
-        KnobEncoding::RelativeSigned => {
-            let delta = relative_cc_delta(raw) as f32 / 4.0;
-            if delta.abs() < 0.08 {
-                return true;
-            }
-            let steps = if delta > 0.0 {
-                delta.ceil() as isize
-            } else {
-                delta.floor() as isize
-            };
-            model.library.nudge_selection(steps, vis);
-        }
+    let steps = model.browser_knob.steps(profile.knob_encoding, raw);
+    if steps == 0 {
+        return true;
     }
+    model.library.nudge_selection(steps);
     model.status_line = model.library.status_line.clone();
-    model.mark_dirty();
     true
 }
 

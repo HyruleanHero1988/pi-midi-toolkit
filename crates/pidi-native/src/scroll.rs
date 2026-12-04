@@ -25,7 +25,6 @@ pub enum ScrollKind {
     SynthMorphPick,
     KaossPicker,
     KaossSettings,
-    SongList,
     Log,
     Home,
     FmPatches,
