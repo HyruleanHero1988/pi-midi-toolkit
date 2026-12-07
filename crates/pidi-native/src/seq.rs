@@ -200,9 +200,18 @@ impl Sequence {
         if self.cycle_len <= 0.0 || bar <= 0.0 {
             return;
         }
-        let bars = (self.cycle_len / bar - 1e-9)
-            .ceil()
-            .clamp(1.0, MAX_CYCLES as f64);
+        let raw_bars = self.cycle_len / bar;
+        // `trim_loop_take` trail can land a few ms past the true bar line (e.g.
+        // 2.04s for a one-bar groove). Ceil used to promote that to two bars and
+        // left a full bar of silence before the loop wrapped.
+        const TRAIL_BAR_FRAC: f64 = 0.12;
+        let fract = raw_bars - raw_bars.floor();
+        let bars = if fract < TRAIL_BAR_FRAC {
+            raw_bars.floor()
+        } else {
+            raw_bars.ceil()
+        }
+        .clamp(1.0, MAX_CYCLES as f64);
         self.cycle_len = bars * bar;
     }
 
@@ -1569,6 +1578,119 @@ mod tests {
             }
             other => panic!("expected upload, got {other:?}"),
         }
+    }
+
+    /// One-bar quarter groove; last hit may sit a few ms past the grid after live play.
+    fn finish_one_bar_quarter_backbone(
+        seq: &mut SeqModel,
+        stop_after_ms: u64,
+        last_hit_at: f64,
+    ) -> u32 {
+        seq.bpm = 120.0;
+        assert!(matches!(seq.toggle_record(), SeqAction::Stop));
+        for t in [0.0_f64, 0.5, 1.0] {
+            seq.push_note_at(true, DRUM, 36, 100, t);
+            seq.push_note_at(false, DRUM, 36, 0, t + 0.02);
+        }
+        seq.push_note_at(true, DRUM, 36, 100, last_hit_at);
+        seq.push_note_at(false, DRUM, 36, 0, last_hit_at + 0.02);
+        seq.take_started = Some(
+            std::time::Instant::now() - std::time::Duration::from_millis(stop_after_ms),
+        );
+        match seq.toggle_record() {
+            SeqAction::Upload { length_ticks, .. } => length_ticks,
+            other => panic!("expected upload, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn backbone_locks_one_bar_when_stop_is_early_on_time_or_late() {
+        let one_bar = PPQ * 4;
+        let late_last = 1.52;
+        for stop_ms in [700_u64, 1800, 3200] {
+            let mut seq = SeqModel::new();
+            let length_ticks = finish_one_bar_quarter_backbone(&mut seq, stop_ms, late_last);
+            assert_eq!(
+                length_ticks, one_bar,
+                "stop after {stop_ms}ms must stay one bar, got {length_ticks} ticks (extra bar gap)"
+            );
+        }
+    }
+
+    #[test]
+    fn backbone_trim_slack_does_not_promote_to_second_bar() {
+        let events = vec![
+            RecEvent {
+                t: 0.0,
+                on: true,
+                channel: DRUM,
+                note: 36,
+                velocity: 100,
+            },
+            RecEvent {
+                t: 0.02,
+                on: false,
+                channel: DRUM,
+                note: 36,
+                velocity: 0,
+            },
+            RecEvent {
+                t: 0.5,
+                on: true,
+                channel: DRUM,
+                note: 36,
+                velocity: 100,
+            },
+            RecEvent {
+                t: 0.52,
+                on: false,
+                channel: DRUM,
+                note: 36,
+                velocity: 0,
+            },
+            RecEvent {
+                t: 1.0,
+                on: true,
+                channel: DRUM,
+                note: 36,
+                velocity: 100,
+            },
+            RecEvent {
+                t: 1.02,
+                on: false,
+                channel: DRUM,
+                note: 36,
+                velocity: 0,
+            },
+            RecEvent {
+                t: 1.52,
+                on: true,
+                channel: DRUM,
+                note: 36,
+                velocity: 100,
+            },
+            RecEvent {
+                t: 1.54,
+                on: false,
+                channel: DRUM,
+                note: 36,
+                velocity: 0,
+            },
+        ];
+        let (_, trimmed_len) = trim_loop_take(&events, 0.35, 0.05, 2.0);
+        assert!(
+            trimmed_len > 2.0 && trimmed_len < 2.1,
+            "trail slack should barely clear one bar, got {trimmed_len}"
+        );
+        let mut seq = Sequence::default();
+        seq.set_backbone(events.clone(), Vec::new(), trimmed_len);
+        seq.snap_cycle_len_to_bars(120.0);
+        let bar = 2.0;
+        assert!(
+            (seq.cycle_len - bar).abs() < 1e-6,
+            "must not snap a ~2.04s take to two bars, got {}",
+            seq.cycle_len
+        );
     }
 
     #[test]
