@@ -1,0 +1,83 @@
+# PiDI swappable synth engines (Clipper porting guide)
+
+PiDI separates **UI** (remote control) from **jambox-core** (DSP + MIDI) and **jambox-engine** (realtime I/O). Keys-bus audio never passes through the kiosk process. Clipper FM-1 ([`isod89/clipper-fm1`](https://github.com/isod89/clipper-fm1), GPL-3.0-only) uses a fixed `engine_t` vtable per algorithm; PiDI mirrors that with enum dispatch in `jambox-core::engines` so the audio callback stays allocation-free.
+
+## Architecture mapping (Clipper → PiDI)
+
+| Clipper | PiDI |
+|--------|------|
+| `engine_t` (`core.h`) | `ClipperEngineId` + engine module (`eng_*.c` → `engines/clipper/*.rs`) |
+| `P_E0..P_E7` (0..127) | `CLIPPER_PARAM_COUNT` (8); UI + MPK K1–K8 via `clipper_param` |
+| `voice_t::s[]`, `ph[]` | Per-voice state struct (e.g. `LofiVoiceState`) |
+| `eng_arena` on engine switch | `ClipperSynth::prepare_switch` (notes off, params reset) |
+| `voice.c` allocation | `ClipperSynth` fixed pool (`MAX_CLIPPER_VOICES` = 8) |
+| Existing Pi modes (wavetable, FM, BR) | Unchanged DSP; `KeysBackend` + `FmEnable` / `BrEnable` flags |
+
+**Runtime selection:** `KeysBackend` (`Wavetable`, `Fm`, `Br`, `Space`, `Clipper`) via `keys_backend` / mode flags. Switching backends calls `all_notes_off` on the previous bus (same glitch policy as FM ↔ BR today). Clipper engine changes inside ENG mode use `clipper_engine` + `prepare_switch`.
+
+**MPK knobs:** In ENG mode the engine uses `knob_map "engines"`; K1–K8 (CC 70–77) are handled in the kiosk like BR sliders and sent as `clipper_param`.
+
+## Adding a new Clipper engine
+
+1. **Read Clipper** — `firmware/src/eng_<name>.c` + any `*_tables.h`. Keep GPL-3.0-only file headers and copyright when copying logic.
+2. **Implement** — `crates/jambox-core/src/engines/clipper/<name>.rs` with `note_on`, `render_block`, optional custom amp (STEP env, etc.).
+3. **Register** — Extend `ClipperEngineId`, set `is_ported()`, `param_labels()`, `default_params()`, and add an arm in `ClipperSynth::render_stereo`.
+4. **Catalog** — Update `CLIPPER_ENGINE_CATALOG` in `catalog.rs` (`ported: true`, effort note).
+5. **UI** — Engine picker on **ENGINES** home tile (`UiMode::Eng`) already lists all engines via PREV/NEXT; ported engines should expose eight row labels.
+6. **Bench** — Extend `jambox-engine bench --clipper` or add a `#[test]` timing guard in `synth.rs` (no WAV rendering in CI).
+
+Constraints: no `dyn` or heap allocs in `render`; use pre-sized scratch inside `ClipperSynth` (`scratch[MAX_CLIPPER_BLOCK]`).
+
+## Ported in this series
+
+| Engine | Clipper # | Module | Listen for |
+|--------|-----------|--------|------------|
+| **LOFI** | 3 | `engines/clipper/lofi.rs` | Chip/8-bit character: pulse, triangle, saw, noise, WRAM tables; SWEEP bend; STEP mode with CRSH decay; ARP patterns. Default preset flavour: **GAME LEAD** / **8BIT ARP** (CHIP=2, WAVE=0). |
+
+## All 23 Clipper engines (effort hints)
+
+Indices match Clipper `ENGINES[]` / editor protocol (`core.h`).
+
+| # | Name | Ported | Effort |
+|---|------|--------|--------|
+| 0 | ANALOG | | Medium — VA osc + filter |
+| 1 | DIGITAL | | Medium |
+| 2 | PHASE | | Medium — phase distortion |
+| 3 | LOFI | **yes** | Done |
+| 4 | SAMPLE | | Large — RAM + pitch |
+| 5 | FORMANT | | Medium |
+| 6 | TRIO | | Medium |
+| 7 | DRAWBAR | | Medium |
+| 8 | GRAIN | | Large — granular arena |
+| 9 | FM6 | | Large — msfa 6-op |
+| 10 | PHYS | | Large — physical models |
+| 11 | NOISE | | Small |
+| 12 | HYBRID | | Large — Clipper voice |
+| 13 | WAVE | | Medium — wavetable RAM |
+| 14 | ACID | | Medium |
+| 15 | STRINGS | | Medium |
+| 16 | MACRO | | Large |
+| 17 | VPS | | Large |
+| 18 | TERRAIN | | Large |
+| 19 | FMX | | XL |
+| 20 | WSEQ | | Large |
+| 21 | JUNO | | Large (+ chorus in FX) |
+| 22 | VECTOR | | Large |
+
+Full strings live in `CLIPPER_ENGINE_CATALOG` (`jambox-core/src/engines/catalog.rs`).
+
+## CPU check (offline)
+
+On a dev host (not the Pi):
+
+```bash
+cargo test -p jambox-core lofi_bench_headroom_pi4_block -- --nocapture
+# or, when ALSA deps are available:
+cargo run -p jambox-engine -- bench --clipper --block 256 --seconds 5 --voices 8
+```
+
+Report **% of one core** and **worst block µs** vs block budget (e.g. 256 @ 48 kHz ≈ 5333 µs).
+
+## Licensing
+
+PiDI is **GPL-3.0-or-later**. Files ported from Clipper remain **GPL-3.0-only** with Clipper copyright notices in the file header (see `lofi.rs`).

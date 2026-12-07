@@ -52,6 +52,7 @@ pub const MODE_SPACE: u8 = 5;
 pub const MODE_PUNCH: u8 = 4;
 /// DJ page: Bank A pads drive the decks, K1–K8 the DJ mixer.
 pub const MODE_DJ: u8 = 6;
+pub const MODE_CLIPPER: u8 = 7;
 
 pub const FX_VOICE: u8 = 0;
 pub const FX_DRUM: u8 = 1;
@@ -172,6 +173,10 @@ impl MidiMap {
 
     pub fn set_dj(&self) {
         self.mode.store(MODE_DJ, Ordering::Relaxed);
+    }
+
+    pub fn set_clipper(&self) {
+        self.mode.store(MODE_CLIPPER, Ordering::Relaxed);
     }
 
     pub fn set_punch(&self) {
@@ -450,6 +455,7 @@ impl MidiMap {
             "space" => self.set_space(),
             "punch" => self.set_punch(),
             "dj" => self.set_dj(),
+            "clipper" | "eng" | "engines" => self.set_clipper(),
             "fx" => {
                 let kind = match fx_kind.unwrap_or("voice") {
                     "drum" => FX_DRUM,
@@ -808,8 +814,8 @@ impl MidiMap {
             };
             return drum_express(param, unit, self.last_drum_note());
         }
-        if mode == MODE_FM || mode == MODE_BR || mode == MODE_SPACE {
-            // FM / BR / 3D SPACE sliders live in the kiosk (like punch amounts)
+        if mode == MODE_FM || mode == MODE_BR || mode == MODE_SPACE || mode == MODE_CLIPPER {
+            // FM / BR / 3D SPACE / ENG sliders live in the kiosk (like punch amounts)
             // so hardware knobs move the on-screen rows and session state.
             return None;
         }

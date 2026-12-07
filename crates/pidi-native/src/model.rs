@@ -439,6 +439,11 @@ pub struct NativeModel {
     pub melody_br: bool,
     /// 3D SPACE: wavetable keys through the binaural spatializer.
     pub melody_space: bool,
+    /// Clipper-ported engine on the keys bus.
+    pub melody_clipper: bool,
+    /// [`jambox_core::ClipperEngineId`] discriminant (0..22).
+    pub eng_engine: usize,
+    pub eng_params: [f32; jambox_core::CLIPPER_PARAM_COUNT],
     /// Spatial controls (slider rows 0..6); row 7 is the shared synth LEVEL.
     pub space: jambox_core::SpaceParams,
     space_slider_tap: Option<(usize, Instant)>,
@@ -927,6 +932,16 @@ impl NativeModel {
             melody_fm: false,
             melody_br: false,
             melody_space: false,
+            melody_clipper: false,
+            eng_engine: jambox_core::ClipperEngineId::Lofi as usize,
+            eng_params: {
+                let p = jambox_core::ClipperEngineId::Lofi.default_params();
+                let mut u = [0.5f32; jambox_core::CLIPPER_PARAM_COUNT];
+                for (i, v) in p.iter().enumerate() {
+                    u[i] = *v as f32 / 127.0;
+                }
+                u
+            },
             space: jambox_core::SpaceParams::default(),
             space_slider_tap: None,
             br_page: 0,
@@ -1331,15 +1346,25 @@ impl NativeModel {
             outbox.synth("space_enable", 1.0);
             outbox.synth("fm_enable", 0.0);
             outbox.synth("br_enable", 0.0);
+            outbox.synth("clipper_enable", 0.0);
+        } else if self.melody_clipper {
+            self.push_eng_params(outbox);
+            outbox.synth("clipper_enable", 1.0);
+            outbox.synth("fm_enable", 0.0);
+            outbox.synth("br_enable", 0.0);
+            outbox.synth("space_enable", 0.0);
         } else {
             outbox.synth("fm_enable", 0.0);
             outbox.synth("br_enable", 0.0);
             outbox.synth("space_enable", 0.0);
+            outbox.synth("clipper_enable", 0.0);
         }
         if self.mode == UiMode::Fm {
             outbox.knob_map("fm");
         } else if self.mode == UiMode::Br {
             outbox.knob_map("br");
+        } else if self.mode == UiMode::Eng {
+            outbox.knob_map("engines");
         } else if self.mode == UiMode::Space {
             outbox.knob_map("space");
         } else if self.mode == UiMode::Drums {
@@ -1368,18 +1393,27 @@ impl NativeModel {
             self.melody_fm = true;
             self.melody_br = false;
             self.melody_space = false;
+            self.melody_clipper = false;
         } else if mode == UiMode::Br {
             self.melody_br = true;
             self.melody_fm = false;
+            self.melody_space = false;
+            self.melody_clipper = false;
+        } else if mode == UiMode::Eng {
+            self.melody_clipper = true;
+            self.melody_fm = false;
+            self.melody_br = false;
             self.melody_space = false;
         } else if mode == UiMode::Space {
             self.melody_space = true;
             self.melody_fm = false;
             self.melody_br = false;
+            self.melody_clipper = false;
         } else if mode == UiMode::Synth {
             self.melody_fm = false;
             self.melody_br = false;
             self.melody_space = false;
+            self.melody_clipper = false;
         }
         self.set_mode(mode);
         self.sync_melody_engine(outbox);
@@ -1406,6 +1440,18 @@ impl NativeModel {
         if mode == UiMode::Br {
             let preset = jambox_core::BR_PRESETS[self.br_preset % jambox_core::BR_PRESET_COUNT];
             self.status_line = format!("{} — {}", preset.label, preset.hint);
+        }
+        if mode == UiMode::Eng {
+            let id = jambox_core::ClipperEngineId::from_index(self.eng_engine);
+            let meta = jambox_core::clipper_engine_meta(id);
+            self.status_line = if meta.ported {
+                format!(
+                    "{} · Clipper #{} — chip 8-bit / game sounds",
+                    meta.name, meta.clipper_index
+                )
+            } else {
+                format!("{} — not ported yet (picker only)", meta.name)
+            };
         }
         if mode == UiMode::Space {
             self.status_line =
@@ -2516,6 +2562,7 @@ impl NativeModel {
             "syn" | "synth" => UiMode::Synth,
             "fm" => UiMode::Fm,
             "br" => UiMode::Br,
+            "eng" | "engines" => UiMode::Eng,
             "3d" | "space" | "3d space" => UiMode::Space,
             "kit" | "drums" => UiMode::Drums,
             "seq" => UiMode::Seq,
@@ -5575,6 +5622,30 @@ impl NativeModel {
                     self.apply_br_slider(index, px, py, outbox);
                 }
             }
+            Hit::EngPrev => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.eng_step_engine(-1, outbox);
+                self.mark_dirty();
+            }
+            Hit::EngNext => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.eng_step_engine(1, outbox);
+                self.mark_dirty();
+            }
+            Hit::EngSlider(index) => {
+                self.fingers[slot] = Finger {
+                    active: true,
+                    id,
+                    gesture,
+                    x: 0.0,
+                    y: 0.0,
+                    px,
+                    py,
+                    surface: Surface::EngSlider { index },
+                    gate_on: false,
+                };
+                self.apply_eng_slider(index, px, py, outbox);
+            }
             Hit::SpaceSlider(index) => {
                 let now = Instant::now();
                 let double = matches!(
@@ -7232,6 +7303,10 @@ impl NativeModel {
                 let px = self.fingers[slot].px;
                 self.apply_br_slider(index, px, py, outbox);
             }
+            Surface::EngSlider { index } => {
+                let px = self.fingers[slot].px;
+                self.apply_eng_slider(index, px, py, outbox);
+            }
             Surface::SpaceSlider { index } => {
                 let px = self.fingers[slot].px;
                 self.apply_space_slider(index, px, py, outbox);
@@ -8011,6 +8086,15 @@ impl NativeModel {
                 self.set_br_slider_unit(knob, unit, outbox);
                 true
             }
+            UiMode::Eng => {
+                if knob >= Layout::ENG_SLIDER_COUNT {
+                    return false;
+                }
+                let cur = self.eng_slider_value(knob);
+                let unit = midi_core::apply_knob_cc(profile.knob_encoding, cur, raw);
+                self.set_eng_slider_unit(knob, unit, outbox);
+                true
+            }
             UiMode::Space => {
                 if knob >= Layout::SPACE_SLIDER_COUNT {
                     return false;
@@ -8202,6 +8286,46 @@ impl NativeModel {
         }
     }
 
+    fn push_eng_params(&self, outbox: &mut Outbox) {
+        outbox.synth("clipper_engine", self.eng_engine as f32);
+        for (i, &unit) in self.eng_params.iter().enumerate() {
+            outbox.synth(
+                "clipper_param",
+                jambox_core::pack_clipper_param(i, unit),
+            );
+        }
+    }
+
+    pub fn eng_slider_value(&self, index: usize) -> f32 {
+        self.eng_params
+            .get(index % jambox_core::CLIPPER_PARAM_COUNT)
+            .copied()
+            .unwrap_or(0.5)
+    }
+
+    pub fn set_eng_slider_unit(&mut self, index: usize, unit: f32, outbox: &mut Outbox) {
+        let index = index % jambox_core::CLIPPER_PARAM_COUNT;
+        self.eng_params[index] = unit.clamp(0.0, 1.0);
+        outbox.synth(
+            "clipper_param",
+            jambox_core::pack_clipper_param(index, self.eng_params[index]),
+        );
+    }
+
+    fn eng_step_engine(&mut self, delta: i32, outbox: &mut Outbox) {
+        let n = jambox_core::CLIPPER_ENGINE_COUNT as i32;
+        let cur = self.eng_engine as i32;
+        let next = (cur + delta).rem_euclid(n) as usize;
+        self.eng_engine = next;
+        let id = jambox_core::ClipperEngineId::from_index(next);
+        let defaults = id.default_params();
+        for (i, v) in defaults.iter().enumerate() {
+            self.eng_params[i] = *v as f32 / 127.0;
+        }
+        self.push_eng_params(outbox);
+        outbox.synth("clipper_engine", next as f32);
+    }
+
     fn push_space_params(&self, outbox: &mut Outbox) {
         outbox.synth("level", self.synth_params[2]);
         for index in 0..jambox_core::SPACE_PARAM_COUNT {
@@ -8324,6 +8448,14 @@ impl NativeModel {
             return jambox_core::BR_PITCH_CENTER_UNIT;
         }
         jambox_core::BrPatch::from_preset(self.br_preset).param(param)
+    }
+
+    fn apply_eng_slider(&mut self, slider: usize, px: i32, py: i32, outbox: &mut Outbox) {
+        let track = self.layout.br_slider(slider);
+        let Some(value) = Self::horizontal_slider_t(track, px, py) else {
+            return;
+        };
+        self.set_eng_slider_unit(slider, value, outbox);
     }
 
     fn apply_br_slider(&mut self, slider: usize, px: i32, py: i32, outbox: &mut Outbox) {

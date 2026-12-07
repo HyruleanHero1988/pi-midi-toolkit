@@ -6,6 +6,8 @@ pub enum UiMode {
     Synth,
     Fm,
     Br,
+    /// Clipper engine host (ported engines + picker).
+    Eng,
     Space,
     Drums,
     Seq,
@@ -32,11 +34,12 @@ pub enum UiMode {
 }
 
 impl UiMode {
-    pub const ALL: [UiMode; 25] = [
+    pub const ALL: [UiMode; 26] = [
         UiMode::Home,
         UiMode::Synth,
         UiMode::Fm,
         UiMode::Br,
+        UiMode::Eng,
         UiMode::Space,
         UiMode::Drums,
         UiMode::Seq,
@@ -66,6 +69,7 @@ impl UiMode {
             Self::Synth => "SYN",
             Self::Fm => "FM",
             Self::Br => "BR",
+            Self::Eng => "ENG",
             Self::Space => "3D",
             Self::Drums => "KIT",
             Self::Seq => "SEQ",
@@ -96,6 +100,7 @@ impl UiMode {
             Self::Synth => "SYNTH",
             Self::Fm => "FM",
             Self::Br => "BR",
+            Self::Eng => "ENGINES",
             Self::Space => "3D SPACE",
             Self::Drums => "DRUMS",
             Self::Seq => "SEQ",
@@ -135,7 +140,7 @@ mod tests {
 
     #[test]
     fn all_modes_round_trip() {
-        assert_eq!(UiMode::ALL.len(), 25);
+        assert_eq!(UiMode::ALL.len(), 26);
         for (i, mode) in UiMode::ALL.iter().enumerate() {
             assert_eq!(UiMode::from_index(i), Some(*mode));
             assert_eq!(mode.index(), i);

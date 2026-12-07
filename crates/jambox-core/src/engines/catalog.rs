@@ -1,0 +1,67 @@
+//! Static metadata for keys backends and Clipper engine ports.
+
+use super::clipper::ClipperEngineId;
+
+pub const KEYS_BACKEND_COUNT: usize = 5;
+
+pub const CLIPPER_LOFI_PARAM_LABELS: [&'static str; 8] =
+    ["CHIP", "WAVE", "DUTY", "CRSH", "SWP", "VIB", "ARP", "TONE"];
+
+#[derive(Debug, Clone, Copy)]
+pub struct ClipperEngineCatalogEntry {
+    pub id: ClipperEngineId,
+    /// Clipper `ENGINES[]` index (editor protocol number).
+    pub clipper_index: u8,
+    pub name: &'static str,
+    pub ported: bool,
+    /// Rough port effort for follow-up tickets (not calendar time).
+    pub effort_note: &'static str,
+}
+
+/// All 23 Clipper synth engines (Clipper 1.2+ `CLIPPER_SYNTH` table).
+pub const CLIPPER_ENGINE_CATALOG: [ClipperEngineCatalogEntry; 23] = [
+    entry(ClipperEngineId::Analog, 0, "ANALOG", "Medium — VA osc + filter"),
+    entry(ClipperEngineId::Digital, 1, "DIGITAL", "Medium — oversampled digital"),
+    entry(ClipperEngineId::Phase, 2, "PHASE", "Medium — phase distortion"),
+    entry(ClipperEngineId::Lofi, 3, "LOFI", "Done in this PR"),
+    entry(ClipperEngineId::Sample, 4, "SAMPLE", "Large — RAM + pitch"),
+    entry(ClipperEngineId::Formant, 5, "FORMANT", "Medium — vowel bank"),
+    entry(ClipperEngineId::Trio, 6, "TRIO", "Medium — 3 detuned"),
+    entry(ClipperEngineId::Drawbar, 7, "DRAWBAR", "Medium — additive"),
+    entry(ClipperEngineId::Grain, 8, "GRAIN", "Large — granular arena"),
+    entry(ClipperEngineId::Fm6, 9, "FM6", "Large — msfa 6-op"),
+    entry(ClipperEngineId::Phys, 10, "PHYS", "Large — Rings/symp arena"),
+    entry(ClipperEngineId::Noise, 11, "NOISE", "Small — filtered noise"),
+    entry(ClipperEngineId::Hybrid, 12, "HYBRID", "Large — 3 osc matrix"),
+    entry(ClipperEngineId::Wave, 13, "WAVE", "Medium — WT RAM"),
+    entry(ClipperEngineId::Acid, 14, "ACID", "Medium — 303-style"),
+    entry(ClipperEngineId::Strings, 15, "STRINGS", "Medium — ensemble"),
+    entry(ClipperEngineId::Macro, 16, "MACRO", "Large — Plaits-style"),
+    entry(ClipperEngineId::Vps, 17, "VPS", "Large — phaseshaping"),
+    entry(ClipperEngineId::Terrain, 18, "TERRAIN", "Large — 2D terrain"),
+    entry(ClipperEngineId::Fmx, 19, "FMX", "XL — 6-op routing"),
+    entry(ClipperEngineId::Wseq, 20, "WSEQ", "Large — wave seq"),
+    entry(ClipperEngineId::Juno, 21, "JUNO", "Large — chorus in FX"),
+    entry(ClipperEngineId::Vector, 22, "VECTOR", "Large — 4-way morph"),
+];
+
+pub const CLIPPER_ENGINE_COUNT: usize = CLIPPER_ENGINE_CATALOG.len();
+
+const fn entry(
+    id: ClipperEngineId,
+    clipper_index: u8,
+    name: &'static str,
+    effort_note: &'static str,
+) -> ClipperEngineCatalogEntry {
+    ClipperEngineCatalogEntry {
+        id,
+        clipper_index,
+        name,
+        ported: matches!(id, ClipperEngineId::Lofi),
+        effort_note,
+    }
+}
+
+pub fn clipper_engine_meta(id: ClipperEngineId) -> &'static ClipperEngineCatalogEntry {
+    &CLIPPER_ENGINE_CATALOG[id as usize % CLIPPER_ENGINE_COUNT]
+}

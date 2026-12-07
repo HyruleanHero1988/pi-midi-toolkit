@@ -19,6 +19,7 @@ use crate::drums::{
     drum_model_for_note, DrumKit, DrumMacros, DrumModel, DRUM_MODEL_COUNT, MAX_DRUM_HITS,
 };
 use crate::br::BrSynth;
+use crate::engines::{ClipperEngineId, ClipperSynth, KeysBackend, KeysEngineHost};
 use crate::space::SpaceSpatializer;
 use crate::fm::FmSynth;
 use crate::fx::{FxParams, FxUnit};
@@ -239,6 +240,9 @@ pub struct JamboxEngine {
     fm_enabled: bool,
     br: BrSynth,
     br_enabled: bool,
+    clipper: ClipperSynth,
+    clipper_enabled: bool,
+    keys_host: KeysEngineHost,
     space: SpaceSpatializer,
     space_enabled: bool,
     drums: DrumKit,
@@ -444,6 +448,9 @@ impl JamboxEngine {
             fm_enabled: false,
             br: BrSynth::new(sr),
             br_enabled: false,
+            clipper: ClipperSynth::new(ClipperEngineId::Lofi),
+            clipper_enabled: false,
+            keys_host: KeysEngineHost::new(),
             space: SpaceSpatializer::new(sr),
             space_enabled: false,
             drums: DrumKit::new(sr),
@@ -714,7 +721,16 @@ impl JamboxEngine {
         self.dj.set_sample_rate(sr);
         self.voices.silence();
         self.fm.silence();
+        self.clipper.silence();
         self.drums.silence();
+    }
+
+    pub fn clipper(&self) -> &ClipperSynth {
+        &self.clipper
+    }
+
+    pub fn keys_backend(&self) -> KeysBackend {
+        self.keys_host.backend()
     }
 
     /// Swap a DJ deck's track (pointer move only). The previous track comes
@@ -955,6 +971,7 @@ impl JamboxEngine {
             position: self.transport.position(),
             bpm: self.transport.bpm() as f32,
             active_voices: (self.voices.active_count()
+                + self.clipper.active_count()
                 + self.fm.active_count()
                 + self.br.active_count()) as u16,
             active_drums: self.drums.active_count() as u16,
@@ -1221,6 +1238,14 @@ impl JamboxEngine {
                 key_bus[i] += group_buf[i];
                 key_bus_r[i] += group_buf_r[i];
             }
+        }
+
+        if self.clipper_enabled || self.clipper.active_count() > 0 {
+            self.clipper.render_stereo(
+                &mut key_bus[..n],
+                &mut key_bus_r[..n],
+                ctx,
+            );
         }
 
         // Drums: per-model insert, then the shared kit bus.
@@ -1833,6 +1858,39 @@ impl JamboxEngine {
         self.voices.note_off_latched(channel, note, bend);
         self.fm.note_off_latched(channel, note, bend);
         self.br.note_off_latched(channel, note, bend);
+        self.clipper.note_off_latched(channel, note, bend);
+    }
+
+    fn apply_keys_backend(&mut self, backend: KeysBackend) {
+        if self.keys_host.backend() == backend {
+            return;
+        }
+        self.voices.all_notes_off_live();
+        self.fm.all_notes_off();
+        self.br.all_notes_off();
+        self.clipper.all_notes_off_live();
+        self.fm_enabled = false;
+        self.br_enabled = false;
+        self.clipper_enabled = false;
+        self.space_enabled = false;
+        self.space.set_enabled(false);
+        match backend {
+            KeysBackend::Wavetable => {}
+            KeysBackend::Fm => {
+                self.fm_enabled = true;
+            }
+            KeysBackend::Br => {
+                self.br_enabled = true;
+            }
+            KeysBackend::Space => {
+                self.space_enabled = true;
+                self.space.set_enabled(true);
+            }
+            KeysBackend::Clipper => {
+                self.clipper_enabled = true;
+            }
+        }
+        self.keys_host.set_backend(backend);
     }
 
     fn sound_on(&mut self, channel: u8, note: u8, velocity: u8, mix: MixSource) {
@@ -1847,6 +1905,8 @@ impl JamboxEngine {
             self.br.note_on(channel, note, velocity);
         } else if self.fm_enabled {
             self.fm.note_on(channel, note, velocity);
+        } else if self.clipper_enabled {
+            self.clipper.note_on(channel, note, velocity);
         } else {
             let group = self.bank.nearer_index();
             self.voices.note_on_mix(channel, note, velocity, group, mix);
@@ -2081,6 +2141,7 @@ impl JamboxEngine {
                 self.voices.set_sustain(on);
                 self.fm.set_sustain(on);
                 self.br.set_sustain(on);
+                self.clipper.set_sustain(on);
             }
             SynthParam::FmEnable => {
                 let enable = value > 0.5;
@@ -2088,13 +2149,18 @@ impl JamboxEngine {
                     if enable {
                         self.voices.all_notes_off_live();
                         self.br.all_notes_off();
+                        self.clipper.all_notes_off_live();
                         self.br_enabled = false;
+                        self.clipper_enabled = false;
                         self.space_enabled = false;
                         self.space.set_enabled(false);
                     } else {
                         self.fm.all_notes_off();
                     }
                     self.fm_enabled = enable;
+                    if enable {
+                        self.keys_host.set_backend(KeysBackend::Fm);
+                    }
                 }
             }
             SynthParam::BrEnable => {
@@ -2103,14 +2169,50 @@ impl JamboxEngine {
                     if enable {
                         self.voices.all_notes_off_live();
                         self.fm.all_notes_off();
+                        self.clipper.all_notes_off_live();
                         self.fm_enabled = false;
+                        self.clipper_enabled = false;
                         self.space_enabled = false;
                         self.space.set_enabled(false);
                     } else {
                         self.br.all_notes_off();
                     }
                     self.br_enabled = enable;
+                    if enable {
+                        self.keys_host.set_backend(KeysBackend::Br);
+                    }
                 }
+            }
+            SynthParam::ClipperEnable => {
+                let enable = value > 0.5;
+                if enable != self.clipper_enabled {
+                    if enable {
+                        self.voices.all_notes_off_live();
+                        self.fm.all_notes_off();
+                        self.br.all_notes_off();
+                        self.fm_enabled = false;
+                        self.br_enabled = false;
+                        self.space_enabled = false;
+                        self.space.set_enabled(false);
+                    } else {
+                        self.clipper.all_notes_off();
+                    }
+                    self.clipper_enabled = enable;
+                    if enable {
+                        self.keys_host.set_backend(KeysBackend::Clipper);
+                    }
+                }
+            }
+            SynthParam::ClipperEngine => {
+                let id = ClipperEngineId::from_index(value.round().max(0.0) as usize);
+                self.keys_host.set_clipper_engine(id, &mut self.clipper);
+            }
+            SynthParam::ClipperParam => {
+                let (index, unit) = crate::engines::unpack_clipper_param(value);
+                self.clipper.set_param(index, unit);
+            }
+            SynthParam::KeysBackend => {
+                self.apply_keys_backend(KeysBackend::from_discriminant(value.round() as u8));
             }
             SynthParam::SpaceEnable => {
                 let enable = value > 0.5;
@@ -2119,11 +2221,16 @@ impl JamboxEngine {
                         self.voices.all_notes_off_live();
                         self.fm.all_notes_off();
                         self.br.all_notes_off();
+                        self.clipper.all_notes_off_live();
                         self.fm_enabled = false;
                         self.br_enabled = false;
+                        self.clipper_enabled = false;
                     }
                     self.space_enabled = enable;
                     self.space.set_enabled(enable);
+                    if enable {
+                        self.keys_host.set_backend(KeysBackend::Space);
+                    }
                 }
             }
             SynthParam::SpaceParam => {

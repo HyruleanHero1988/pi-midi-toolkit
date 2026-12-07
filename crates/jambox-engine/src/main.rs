@@ -92,6 +92,9 @@ enum Cmd {
         /// Also run both DJ decks (synthetic in-memory tracks, filters, sync, a loop).
         #[arg(long)]
         dj: bool,
+        /// Benchmark Clipper LOFI engine only (keys bus subset).
+        #[arg(long)]
+        clipper: bool,
     },
 }
 
@@ -136,7 +139,8 @@ fn main() {
             seconds,
             voices,
             dj,
-        } => bench(sample_rate, block, seconds, voices, dj),
+            clipper,
+        } => bench(sample_rate, block, seconds, voices, dj, clipper),
         Cmd::BrAudit => {
             let code = jambox_core::run_br_audit(std::io::stdout());
             std::process::exit(code);
@@ -357,7 +361,17 @@ fn dj_bench_commands() -> Vec<jambox_core::DjCommand> {
     ]
 }
 
-fn bench(sample_rate: u32, block: usize, seconds: f64, voices: u8, dj: bool) {
+fn bench(sample_rate: u32, block: usize, seconds: f64, voices: u8, dj: bool, clipper: bool) {
+    if clipper {
+        let r = jambox_core::bench_clipper_lofi(sample_rate, block, seconds, voices);
+        println!(
+            "clipper lofi : {:.2}% of one core (worst block {:.1} µs of {:.0} µs)",
+            r.cpu_percent_one_core,
+            r.worst_block_us,
+            r.block_us_budget
+        );
+        return;
+    }
     if dj {
         let mut mixer = jambox_core::DjMixer::new(sample_rate as f32);
         for (deck, track) in dj_bench_setup(sample_rate) {

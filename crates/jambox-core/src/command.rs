@@ -129,6 +129,14 @@ pub enum SynthParam {
     /// Packed BR knob: index 0..21 in the integer part, 0..1 unit ×0.01 in the fraction.
     /// See `br::pack_br_param`.
     BrParam,
+    /// 0 = wavetable melody, 1 = Clipper keys engine host.
+    ClipperEnable,
+    /// Clipper `ENGINES[]` index as a raw number. See `ClipperEngineId`.
+    ClipperEngine,
+    /// Packed Clipper K1-K8 param: index 0..7 + unit ×0.0099. See `pack_clipper_param`.
+    ClipperParam,
+    /// Unified keys backend 0=SYNTH, 1=FM, 2=BR, 3=SPACE, 4=CLIP. See `KeysBackend`.
+    KeysBackend,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
