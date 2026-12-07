@@ -4183,62 +4183,145 @@ fn library_status_color(status: crate::library::RowStatus) -> u32 {
     }
 }
 
+/// What one page puts in the shared browser.
+struct BrowserView<'a> {
+    layout: crate::browser::BrowserLayout,
+    /// `None`: the page draws the title area itself (LIBRARY copy banner).
+    title: Option<(String, u32)>,
+    bar_button: Option<String>,
+    columns: &'a [crate::browser::Column],
+    len: usize,
+    selected: usize,
+    empty: &'a str,
+}
+
+/// Shared list browser: title bar with `x/y`, column header, a full page of
+/// rows and chunky UP / DOWN buttons. `cells` gives each column's text and
+/// colour for an item; `fill` its row colour.
+fn draw_browser(
+    scene: &mut Scene,
+    view: &BrowserView,
+    cells: impl Fn(usize) -> Vec<(String, u32)>,
+    fill: impl Fn(usize, bool) -> u32,
+) {
+    use crate::browser::{self, Align};
+    let b = view.layout;
+    scene.fill_rect(b.rect, 0x1c1c28);
+    scene.fill_rect(b.top_bar(), 0x24242e);
+    if let Some((title, color)) = &view.title {
+        text_in(scene, b.title(view.bar_button.is_some()), title, *color, 2);
+    }
+    if let Some(label) = &view.bar_button {
+        let r = b.bar_button();
+        scene.fill_rect(r, 0x3d4f6a);
+        let line = fit_text(scene, label, r.w - 8, 2);
+        scene.text_centered(r, &line, 0xffffff, 2);
+    }
+    let rows = b.rows();
+    text_right(
+        scene,
+        b.page_label(),
+        &browser::page_label(view.selected, rows, view.len),
+        0xd5c4a1,
+        2,
+    );
+    let draw_cell = |scene: &mut Scene, rect: Rect, col: &browser::Column, s: &str, color: u32| {
+        match col.align {
+            Align::Left => text_in(scene, rect, s, color, 2),
+            Align::Right => text_right(scene, rect, s, color, 2),
+        }
+    };
+    let header = b.header();
+    for (rect, col) in b.columns(header, view.columns).into_iter().zip(view.columns) {
+        draw_cell(scene, rect, col, col.title, 0x928374);
+    }
+    let start = browser::page_start(view.selected, rows);
+    for row in 0..rows {
+        let idx = start + row;
+        let cell = b.row(row);
+        if idx >= view.len {
+            scene.fill_rect(cell, 0x14141c);
+            if row == 0 && view.len == 0 {
+                text_in(scene, cell, view.empty, 0x928374, 2);
+            }
+            continue;
+        }
+        let selected = idx == view.selected;
+        scene.fill_rect(cell, fill(idx, selected));
+        let texts = cells(idx);
+        for ((rect, col), (text, color)) in b
+            .columns(cell, view.columns)
+            .into_iter()
+            .zip(view.columns)
+            .zip(texts)
+        {
+            if !text.is_empty() {
+                draw_cell(scene, rect, col, &text, color);
+            }
+        }
+    }
+    let can_up = view.selected > 0 && view.len > 0;
+    let can_down = view.selected + 1 < view.len;
+    for (rect, label, live) in [(b.up(), "UP", can_up), (b.down(), "DOWN", can_down)] {
+        scene.fill_rect(rect, if live { 0x3d4f6a } else { 0x24242e });
+        scene.text_centered(rect, label, if live { 0xffffff } else { 0x665c54 }, 2);
+    }
+}
+
+fn browser_fill(selected: bool) -> u32 {
+    if selected {
+        0x458588
+    } else {
+        0x282838
+    }
+}
+
 fn draw_library(scene: &mut Scene, model: &NativeModel) {
-    use crate::layout::LibraryColumn;
+    use crate::browser::{ARTIST, LENGTH, STATUS, TITLE};
     let layout = model.layout;
     let lib = &model.library;
-    let list = layout.library_list_rect();
-    scene.fill_rect(list, 0x1c1c28);
-    let header = layout.library_header_rect();
-    for (col, title) in LibraryColumn::ALL
-        .into_iter()
-        .zip(["ARTIST", "TITLE", "LENGTH", "STATUS"])
-    {
-        if col == LibraryColumn::Status && lib.source != crate::library::LibrarySource::Usb {
-            continue;
-        }
-        let rect = layout.library_col(header, col);
-        if matches!(col, LibraryColumn::Length | LibraryColumn::Status) {
-            text_right(scene, rect, title, 0x928374, 2);
+    let usb = lib.source == crate::library::LibrarySource::Usb;
+    let columns: &[crate::browser::Column] = if usb {
+        &[ARTIST, TITLE, LENGTH, STATUS]
+    } else {
+        &[ARTIST, TITLE, LENGTH]
+    };
+    let transfer = lib.transfer_view();
+    let title = format!(
+        "{}  {} TRACKS  SORT {}",
+        lib.source_short(),
+        lib.entries.len(),
+        lib.sort.label().to_uppercase()
+    );
+    let view = BrowserView {
+        layout: layout.library_browser(),
+        title: transfer.is_none().then_some((title, 0xfbf1c7)),
+        bar_button: None,
+        columns,
+        len: lib.entries.len(),
+        selected: lib.selected,
+        empty: if usb {
+            "No tracks on this USB stick"
         } else {
-            text_in(scene, rect, title, 0x928374, 2);
-        }
-    }
-    let page_base = lib.page * crate::library::PAGE_SIZE;
-    for row in 0..layout.library_visible_rows() {
-        let idx = page_base + lib.scroll + row;
-        let cell = layout.library_row(row);
-        if idx >= lib.entries.len() || idx >= page_base + lib.page_len() {
-            // Dead space below rows — keep empty slots dark, don't stretch.
-            scene.fill_rect(cell, 0x14141c);
-            continue;
-        }
-        let selected = idx == lib.selected;
-        scene.fill_rect(cell, if selected { 0x458588 } else { 0x282838 });
-        let (artist, title, length) = lib.row_columns(idx);
-        text_in(scene, layout.library_col(cell, LibraryColumn::Artist), &artist, 0xd5c4a1, 2);
-        text_in(scene, layout.library_col(cell, LibraryColumn::Title), &title, 0xfbf1c7, 2);
-        text_right(scene, layout.library_col(cell, LibraryColumn::Length), &length, 0xd5c4a1, 2);
-        let status = lib.row_status(idx);
-        if status != crate::library::RowStatus::None {
-            text_right(
-                scene,
-                layout.library_col(cell, LibraryColumn::Status),
-                &status.label(),
-                library_status_color(status),
-                2,
-            );
-        }
-    }
-    if lib.page_count() > 1 {
-        let prev = layout.library_page_prev_btn();
-        let next = layout.library_page_next_btn();
-        scene.fill_rect(prev, 0x3d4f6a);
-        scene.fill_rect(next, 0x3d4f6a);
-        scene.text_centered(prev, "[<]", 0xffffff, 2);
-        scene.text_centered(next, "[>]", 0xffffff, 2);
-    }
-    if let Some(view) = lib.transfer_view() {
+            "No tracks yet: plug in a USB stick and COPY"
+        },
+    };
+    draw_browser(
+        scene,
+        &view,
+        |idx| {
+            let (artist, title, length) = lib.row_columns(idx);
+            let status = lib.row_status(idx);
+            vec![
+                (artist, 0xd5c4a1),
+                (title, 0xfbf1c7),
+                (length, 0xd5c4a1),
+                (status.label().to_string(), library_status_color(status)),
+            ]
+        },
+        |_, selected| browser_fill(selected),
+    );
+    if let Some(view) = transfer {
         draw_library_transfer(scene, model, &view);
     }
     for index in 0..8 {
@@ -4255,15 +4338,14 @@ fn draw_library(scene: &mut Scene, model: &NativeModel) {
     }
 }
 
+/// Copy / eject progress in the browser's title bar.
 fn draw_library_transfer(
     scene: &mut Scene,
     model: &NativeModel,
     view: &crate::library::TransferView,
 ) {
     use crate::library::TransferKind;
-    let layout = model.layout;
-    let panel = layout.library_transfer_rect();
-    scene.fill_rect(panel, 0x1c1c28);
+    let b = model.layout.library_browser();
     let headline_color = match view.kind {
         TransferKind::Copying | TransferKind::Ejecting => 0xfabd2f,
         TransferKind::Cancelling => 0xd5c4a1,
@@ -4271,22 +4353,14 @@ fn draw_library_transfer(
         TransferKind::Failed => 0xfb4934,
     };
     if view.keep_usb_in {
-        text_in(scene, layout.library_transfer_headline(), &view.headline, headline_color, 2);
-        text_right(scene, layout.library_transfer_warning(), "DO NOT REMOVE USB", 0xfb4934, 2);
+        text_in(scene, b.banner_headline(), &view.headline, headline_color, 2);
+        text_right(scene, b.banner_warning(), "DO NOT REMOVE USB", 0xfb4934, 2);
     } else {
-        let whole = Rect {
-            h: 18,
-            ..panel
-        };
-        text_in(scene, whole, &view.headline, headline_color, 2);
+        text_in(scene, b.title(false), &view.headline, headline_color, 2);
     }
     if matches!(view.kind, TransferKind::Copying | TransferKind::Cancelling) {
-        for (bar, (label, frac)) in [("FILE", view.file), ("ALL", view.overall)]
-            .into_iter()
-            .enumerate()
-        {
-            text_in(scene, layout.library_transfer_bar_label(bar), label, 0xa89984, 2);
-            let track = layout.library_transfer_bar(bar);
+        for (bar, frac) in [view.file, view.overall].into_iter().enumerate() {
+            let track = b.banner_bar(bar);
             scene.fill_rect(track, 0x3c3836);
             let fill = (track.w as f32 * frac.clamp(0.0, 1.0)).round() as i32;
             if fill > 0 {
@@ -4386,6 +4460,29 @@ fn draw_dj(scene: &mut Scene, model: &NativeModel) {
             jambox_core::DjButton::Loop if st.loop_active => 0xb57614,
             jambox_core::DjButton::Loop => 0x3c3836,
         };
+        let browse = model
+            .dj
+            .picker
+            .and_then(|_| crate::dj::BrowseAction::for_cell(index));
+        let (base, strip, label) = match (browse, model.dj.picker) {
+            (Some(action), Some(target)) => {
+                let target = target as usize;
+                let base = match action {
+                    crate::dj::BrowseAction::Load => crate::dj::deck_color(target),
+                    crate::dj::BrowseAction::Preview if model.library.previewing() => 0xd79921,
+                    crate::dj::BrowseAction::Cancel => 0x7c3a32,
+                    crate::dj::BrowseAction::Preview | crate::dj::BrowseAction::Sort => 0x504945,
+                    _ => 0x3d4f6a,
+                };
+                let label = action.label(target, model.library.previewing());
+                (base, crate::dj::deck_color(target), label)
+            }
+            _ => (
+                base,
+                crate::dj::deck_color(deck),
+                crate::dj::pad_label(st, deck, button),
+            ),
+        };
         let lit = model.dj.pad_flash[index] > 0 || model.dj.pad_held[index];
         scene.fill_rect(cell, if lit { lighten(base, 0x30) } else { base });
         scene.fill_rect(
@@ -4393,9 +4490,8 @@ fn draw_dj(scene: &mut Scene, model: &NativeModel) {
                 h: 4,
                 ..cell
             },
-            crate::dj::deck_color(deck),
+            strip,
         );
-        let label = crate::dj::pad_label(st, deck, button);
         scene.text_centered(cell, &label, 0xffffff, 2);
     }
 }
@@ -4605,83 +4701,110 @@ fn draw_dj_deck(scene: &mut Scene, model: &NativeModel, deck: usize) {
     scene.text_centered(chip, &chip_label, 0xffffff, 2);
 }
 
-fn draw_dj_picker(scene: &mut Scene, model: &NativeModel, deck: usize) {
-    let layout = model.layout;
-    let lib = &model.library;
-    scene.fill_rect(layout.dj_picker_rect(), 0x1c1c28);
-    let title = format!(
-        "LOAD DECK {}  {} tracks",
-        crate::dj::deck_letter(deck),
-        lib.entries.len()
-    );
-    text_in(
-        scene,
-        layout.dj_picker_title(),
-        &title,
-        crate::dj::deck_color(deck) | 0x404040,
-        2,
-    );
-    let cancel = layout.dj_picker_cancel();
-    scene.fill_rect(cancel, 0x504945);
-    scene.text_centered(cancel, "CANCEL", 0xffffff, 2);
+/// Which deck already has this track, for the picker's DECK column.
+const DJ_DECK_COL: crate::browser::Column = crate::browser::Column::new(
+    "DECK",
+    crate::browser::ColWidth::Fixed(64),
+    crate::browser::Align::Right,
+);
 
-    let loaded_path = model.dj.deck_info(deck).map(|i| i.path.as_str()).unwrap_or("");
-    let visible = layout.dj_picker_visible_rows();
-    for row in 0..visible {
-        let idx = model.dj.picker_scroll + row;
-        let cell = layout.dj_picker_row(row);
-        let Some(entry) = lib.entries.get(idx) else {
-            scene.fill_rect(cell, 0x14141c);
-            if row == 0 && lib.entries.is_empty() {
-                text_in(scene, cell, "No tracks yet: copy some in LIBRARY", 0x928374, 2);
-            }
-            continue;
-        };
-        let current = !loaded_path.is_empty() && entry.path.to_string_lossy() == loaded_path;
-        scene.fill_rect(cell, if current { 0x3d4f6a } else { 0x282838 });
-        let label = lib.row_label(idx);
-        text_in(
-            scene,
-            Rect {
-                x: cell.x + 8,
-                w: cell.w - 8,
-                ..cell
-            },
-            &label,
-            0xfbf1c7,
-            2,
-        );
-    }
-    let can_up = model.dj.picker_scroll > 0;
-    let can_down = model.dj.picker_scroll + visible < lib.entries.len();
-    for (rect, label, live) in [
-        (layout.dj_picker_up(), "UP", can_up),
-        (layout.dj_picker_down(), "DOWN", can_down),
-    ] {
-        scene.fill_rect(rect, if live { 0x3d4f6a } else { 0x24242e });
-        scene.text_centered(rect, label, if live { 0xffffff } else { 0x665c54 }, 2);
-    }
+fn draw_dj_picker(scene: &mut Scene, model: &NativeModel, deck: usize) {
+    use crate::browser::{ARTIST, LENGTH, TITLE};
+    let lib = &model.library;
+    let other = crate::dj::deck_letter(1 - deck.min(1));
+    let view = BrowserView {
+        layout: model.layout.dj_browser(),
+        title: Some((
+            format!(
+                "LOAD DECK {}  {} TRACKS",
+                crate::dj::deck_letter(deck),
+                lib.entries.len()
+            ),
+            crate::dj::deck_color(deck) | 0x404040,
+        )),
+        bar_button: Some(format!("TO DECK {other}")),
+        columns: &[ARTIST, TITLE, LENGTH, DJ_DECK_COL],
+        len: lib.entries.len(),
+        selected: lib.selected,
+        empty: "No tracks yet: copy some in LIBRARY",
+    };
+    let loaded: [String; 2] = [0, 1].map(|d| {
+        model
+            .dj
+            .deck_info(d)
+            .map(|i| i.path.clone())
+            .unwrap_or_default()
+    });
+    let on_deck = |idx: usize| {
+        let path = lib.entries[idx].path.to_string_lossy();
+        let on: Vec<char> = (0..2)
+            .filter(|&d| !loaded[d].is_empty() && loaded[d] == path)
+            .map(crate::dj::deck_letter)
+            .collect();
+        match on.as_slice() {
+            [] => String::new(),
+            [d] => format!("ON {d}"),
+            _ => "A+B".into(),
+        }
+    };
+    draw_browser(
+        scene,
+        &view,
+        |idx| {
+            let (artist, title, length) = lib.row_columns(idx);
+            vec![
+                (artist, 0xd5c4a1),
+                (title, 0xfbf1c7),
+                (length, 0xd5c4a1),
+                (on_deck(idx), 0x8ec07c),
+            ]
+        },
+        |_, selected| browser_fill(selected),
+    );
 }
+
+const SONG_NAME: crate::browser::Column = crate::browser::Column::new(
+    "NAME",
+    crate::browser::ColWidth::Flex,
+    crate::browser::Align::Left,
+);
+const SONG_BPM: crate::browser::Column = crate::browser::Column::new(
+    "BPM",
+    crate::browser::ColWidth::Fixed(64),
+    crate::browser::Align::Right,
+);
 
 fn draw_songs(scene: &mut Scene, model: &NativeModel) {
     let layout = model.layout;
-    scene.fill_rect(layout.song_list, 0x1c1c28);
-    for row in 0..layout.song_visible_rows() {
-        let idx = model.song_scroll + row;
-        let cell = layout.song_row(row);
-        if idx >= model.song_files.len() {
-            scene.fill_rect(cell, 0x14141c);
-            continue;
-        }
-        let selected = idx == model.song_selected;
-        scene.fill_rect(cell, if selected { 0x458588 } else { 0x282838 });
-        let name = model.song_files[idx]
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("?");
-        let label: String = name.chars().take(28).collect();
-        scene.text(cell.x + 12, cell.y + 20, &label, 0xfbf1c7);
-    }
+    let view = BrowserView {
+        layout: layout.song_browser(),
+        title: Some((format!("SONGS  {} FILES", model.song_files.len()), 0xfbf1c7)),
+        bar_button: None,
+        columns: &[SONG_NAME, SONG_BPM],
+        len: model.song_files.len(),
+        selected: model.song_selected,
+        empty: "No songs yet: SAVE SEQ or add .mid files",
+    };
+    draw_browser(
+        scene,
+        &view,
+        |idx| {
+            let name = model.song_files[idx]
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("?")
+                .to_string();
+            let bpm = model
+                .song_bpms
+                .get(idx)
+                .copied()
+                .flatten()
+                .map(|b| format!("{b:.0}"))
+                .unwrap_or_default();
+            vec![(name, 0xfbf1c7), (bpm, 0xd5c4a1)]
+        },
+        |_, selected| browser_fill(selected),
+    );
     scene.fill_rect(
         layout.song_play,
         if model.song_playing {
@@ -6256,7 +6379,7 @@ mod tests {
                 })
                 .collect();
             m.dj.open_picker(0);
-            m.dj.picker_scroll = 2;
+            m.library.selected = 8;
         }
         if matches!(case, DjCase::Scrubbing) {
             m.dj.scrub_to(1, 0.999);
@@ -6324,16 +6447,17 @@ mod tests {
                 // belongs to one of them.
                 let mut boxes: Vec<Rect> = (0..8).map(|i| layout.dj_pad_cell(i)).collect();
                 if model.dj.picker.is_some() {
-                    boxes.push(layout.dj_picker_title());
-                    boxes.push(layout.dj_picker_cancel());
-                    boxes.push(layout.dj_picker_up());
-                    boxes.push(layout.dj_picker_down());
-                    for row in 0..layout.dj_picker_visible_rows() {
-                        boxes.push(layout.dj_picker_row(row));
-                    }
-                    for rect in [layout.dj_picker_cancel(), layout.dj_picker_up()] {
+                    let b = layout.dj_browser();
+                    boxes.extend(browser_boxes(b, &DJ_COLUMNS, true));
+                    for rect in [b.bar_button(), b.up(), b.down(), b.page_label()] {
                         assert!(body.iter().any(|g| center_in(g, rect)), "{tag}: {rect:?} unlabeled");
                     }
+                    let page = body.iter().filter(|g| center_in(g, b.page_label())).count();
+                    assert_eq!(page, "2/2".len(), "{tag}: selection 9 of 9 is on page 2/2");
+                    let toggle = body.iter().filter(|g| center_in(g, b.bar_button())).count();
+                    assert!(toggle >= "TODECKB".len(), "{tag}: TO DECK B fits whole, got {toggle}");
+                    let load = body.iter().filter(|g| center_in(g, layout.dj_pad_cell(4))).count();
+                    assert!((5..=6).contains(&load), "{tag}: pad 1 reads LOAD A, got {load}");
                 } else {
                     for index in 0..Layout::DJ_SLIDER_COUNT {
                         let rect = layout.dj_slider(index);
@@ -6396,9 +6520,53 @@ mod tests {
         m
     }
 
+    const DJ_COLUMNS: [crate::browser::Column; 4] = [
+        crate::browser::ARTIST,
+        crate::browser::TITLE,
+        crate::browser::LENGTH,
+        DJ_DECK_COL,
+    ];
+
+    /// Every text box the shared browser draws into, cells before rows.
+    fn browser_boxes(
+        b: crate::browser::BrowserLayout,
+        cols: &[crate::browser::Column],
+        with_button: bool,
+    ) -> Vec<Rect> {
+        let mut boxes = vec![b.title(with_button), b.page_label(), b.up(), b.down()];
+        if with_button {
+            boxes.push(b.bar_button());
+        }
+        boxes.extend(b.columns(b.header(), cols));
+        for row in 0..b.rows() {
+            boxes.extend(b.columns(b.row(row), cols));
+        }
+        boxes
+    }
+
+    fn assert_text_boxed(tag: &str, body: &[&GlyphQuad], boxes: &[Rect], retro: bool) {
+        if retro {
+            for (i, a) in body.iter().enumerate() {
+                let (ax0, ay0, ax1, ay1) = glyph_box(a);
+                for b in &body[i + 1..] {
+                    let (bx0, by0, bx1, by1) = glyph_box(b);
+                    let ow = ax1.min(bx1) - ax0.max(bx0);
+                    let oh = ay1.min(by1) - ay0.max(by0);
+                    assert!(!(ow > 1.5 && oh > 1.5), "{tag}: glyphs overlap");
+                }
+            }
+        }
+        for g in body {
+            let Some(owner) = boxes.iter().find(|r| center_in(g, **r)) else {
+                panic!("{tag}: stray glyph {:?}", glyph_box(g));
+            };
+            assert!(inside(g, *owner), "{tag}: text spills out of {owner:?}");
+        }
+    }
+
     #[test]
     fn library_columns_progress_and_buttons_never_overlap() {
-        use crate::layout::LibraryColumn;
+        use crate::browser::{ARTIST, LENGTH, STATUS, TITLE};
         use crate::library::{TransferKind, TransferView};
         let views = [
             None,
@@ -6428,70 +6596,88 @@ mod tests {
             for view in &views {
                 let model = library_model(style, view.clone());
                 let layout = model.layout;
+                let b = layout.library_browser();
                 let scene = build(&model);
                 let tag = format!("{style:?} {:?}", view.as_ref().map(|v| v.kind));
                 let body: Vec<&GlyphQuad> =
                     scene.glyphs.iter().filter(|g| g.y >= HUD_H as f32).collect();
-                if style == FontStyle::Retro {
-                    for (i, a) in body.iter().enumerate() {
-                        let (ax0, ay0, ax1, ay1) = glyph_box(a);
-                        for b in &body[i + 1..] {
-                            let (bx0, by0, bx1, by1) = glyph_box(b);
-                            let ow = ax1.min(bx1) - ax0.max(bx0);
-                            let oh = ay1.min(by1) - ay0.max(by0);
-                            assert!(!(ow > 1.5 && oh > 1.5), "{tag}: glyphs overlap");
-                        }
-                    }
-                }
                 let mut boxes: Vec<Rect> = (0..8).map(|i| layout.library_btn_cell(i)).collect();
-                boxes.push(layout.library_page_prev_btn());
-                boxes.push(layout.library_page_next_btn());
-                for col in LibraryColumn::ALL {
-                    boxes.push(layout.library_col(layout.library_header_rect(), col));
-                    for row in 0..layout.library_visible_rows() {
-                        boxes.push(layout.library_col(layout.library_row(row), col));
-                    }
-                }
                 if view.as_ref().is_some_and(|v| v.keep_usb_in) {
-                    boxes.push(layout.library_transfer_headline());
-                    boxes.push(layout.library_transfer_warning());
-                } else {
-                    boxes.push(Rect {
-                        h: 18,
-                        ..layout.library_transfer_rect()
-                    });
+                    boxes.push(b.banner_headline());
+                    boxes.push(b.banner_warning());
                 }
-                for bar in 0..2 {
-                    boxes.push(layout.library_transfer_bar_label(bar));
-                }
-                for g in &body {
-                    let Some(owner) = boxes.iter().find(|r| center_in(g, **r)) else {
-                        panic!("{tag}: stray glyph {:?}", glyph_box(g));
-                    };
-                    assert!(inside(g, *owner), "{tag}: text spills out of {owner:?}");
-                }
-                let status_cell = layout.library_col(layout.library_row(0), LibraryColumn::Status);
-                let status_chars = body.iter().filter(|g| center_in(g, status_cell)).count();
+                boxes.extend(browser_boxes(b, &[ARTIST, TITLE, LENGTH, STATUS], false));
+                assert_text_boxed(&tag, &body, &boxes, style == FontStyle::Retro);
+                assert!(b.rows() >= 6, "{tag}: the list fills its height");
+                let row0 = b.columns(b.row(0), &[ARTIST, TITLE, LENGTH, STATUS]);
+                let last = b.columns(b.row(b.rows() - 1), &[ARTIST, TITLE, LENGTH, STATUS]);
+                assert!(
+                    body.iter().any(|g| center_in(g, last[1])),
+                    "{tag}: the bottom row is populated"
+                );
+                let status_chars = body.iter().filter(|g| center_in(g, row0[3])).count();
                 if view.is_some() {
                     assert!(status_chars >= "NOSPACE".len(), "{tag}: NO SPACE fits whole");
                 }
-                let length = layout.library_col(layout.library_row(0), LibraryColumn::Length);
                 assert_eq!(
-                    body.iter().filter(|g| center_in(g, length)).count(),
+                    body.iter().filter(|g| center_in(g, row0[2])).count(),
                     "62:05".len(),
                     "{tag}: m:ss fits"
                 );
-                let title = layout.library_col(layout.library_row(0), LibraryColumn::Title);
                 assert!(
-                    body.iter().any(|g| center_in(g, title)),
+                    body.iter().any(|g| center_in(g, row0[1])),
                     "{tag}: long titles are cut with an ellipsis, not dropped"
                 );
                 if view.as_ref().is_some_and(|v| v.keep_usb_in) {
-                    let warn = layout.library_transfer_warning();
+                    let warn = b.banner_warning();
                     assert!(
                         body.iter().filter(|g| center_in(g, warn)).count() >= "DONOTREMOVEUSB".len(),
                         "{tag}: warning fits whole"
                     );
+                } else if view.is_none() {
+                    assert_eq!(
+                        body.iter().filter(|g| center_in(g, b.page_label())).count(),
+                        "1/12".len(),
+                        "{tag}: 70 tracks at 6 a page"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn song_browser_text_stays_in_its_columns() {
+        for style in [FontStyle::Retro, FontStyle::Smooth] {
+            for count in [0usize, 30] {
+                let mut model = NativeModel::new();
+                model.font_style = style;
+                model.set_mode(UiMode::Songs);
+                model.song_files = (0..count)
+                    .map(|i| format!("/songs/{i:02} WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW.mid").into())
+                    .collect();
+                model.song_bpms = (0..count).map(|i| (i % 2 == 1).then_some(128.0)).collect();
+                model.song_selected = count.saturating_sub(1);
+                let layout = model.layout;
+                let b = layout.song_browser();
+                let scene = build(&model);
+                let tag = format!("{style:?} songs={count}");
+                let list_area = |g: &&GlyphQuad| {
+                    let r = b.rect;
+                    let (cx, cy) = (g.x + g.w / 2.0, g.y + g.h / 2.0);
+                    cx >= r.x as f32 && cx < (r.x + r.w) as f32 && cy >= r.y as f32 && cy < (r.y + r.h) as f32
+                };
+                let body: Vec<&GlyphQuad> = scene.glyphs.iter().filter(list_area).collect();
+                let mut boxes = browser_boxes(b, &[SONG_NAME, SONG_BPM], false);
+                if count == 0 {
+                    // The empty-list hint spans the whole first row.
+                    boxes.insert(0, b.row(0));
+                }
+                assert_text_boxed(&tag, &body, &boxes, style == FontStyle::Retro);
+                if count > 0 {
+                    let rows = b.rows();
+                    let last_page_rows = (count - 1) % rows + 1;
+                    let bpm = b.columns(b.row(last_page_rows - 1), &[SONG_NAME, SONG_BPM])[1];
+                    assert!(body.iter().any(|g| center_in(g, bpm)), "{tag}: BPM shows");
                 }
             }
         }

@@ -1,5 +1,6 @@
 //! 800×480 hit-testing. Coordinates are pixels unless noted as 0..1 pad space.
 
+use crate::browser::BrowserLayout;
 use crate::mode::UiMode;
 
 pub const SCREEN_W: i32 = 800;
@@ -302,7 +303,8 @@ pub enum Hit {
     PresetSave,
     PresetDelete,
     PresetFactory,
-    SongRow(usize),
+    /// The track / song list on LIBRARY, DJ LOAD or SONGS (by mode).
+    Browser(crate::browser::BrowserHit),
     SongPlay,
     SongStop,
     SongViz,
@@ -313,12 +315,7 @@ pub enum Hit {
     SongBpmDown,
     SongSaveSeq,
     SongOut,
-    LibraryRow(usize),
     LibraryBtn(usize),
-    /// LIBRARY page strip under the list (`[<]`).
-    LibraryPagePrev,
-    /// LIBRARY page strip under the list (`[>]`).
-    LibraryPageNext,
     /// DJ: open the track picker for deck 0 (A) / 1 (B); double-tap restarts.
     DjLoad(u8),
     /// DJ: drag on a deck's waveform to seek.
@@ -328,10 +325,6 @@ pub enum Hit {
     DjSlider(usize),
     /// DJ 2×4 grid, same cell order as the MPK Bank A pads.
     DjPad(usize),
-    DjPickerRow(usize),
-    DjPickerUp,
-    DjPickerDown,
-    DjPickerCancel,
     SettingsPanic,
     SettingsAllOff,
     SettingsAudio,
@@ -4189,23 +4182,6 @@ impl Layout {
         }
     }
 
-    pub fn song_list_scroll(&self, item_count: usize) -> crate::scroll::ListScroll {
-        crate::scroll::ListScroll {
-            row_h: self.song_row_step(),
-            item_count,
-            visible_rows: self.song_visible_rows(),
-        }
-    }
-
-    pub fn song_row_step(&self) -> i32 {
-        56
-    }
-
-    pub fn song_visible_rows(&self) -> usize {
-        let inner = (self.song_list.h - 8).max(self.song_row_step());
-        (inner / self.song_row_step()).max(1) as usize
-    }
-
     pub fn song_viz_close() -> Rect {
         Rect {
             x: SCREEN_W - 108,
@@ -4362,22 +4338,19 @@ impl Layout {
         }
     }
 
-    pub fn song_row(&self, index: usize) -> Rect {
-        let step = self.song_row_step();
-        Rect {
-            x: self.song_list.x + 4,
-            y: self.song_list.y + 4 + (index as i32) * step,
-            w: self.song_list.w - 8,
-            h: step - 4,
-        }
+    pub const LIBRARY_GRID_H: i32 = 112;
+
+    pub fn library_browser(&self) -> BrowserLayout {
+        BrowserLayout::new(self.library_list_rect())
     }
 
-    pub const LIBRARY_GRID_H: i32 = 112;
-    /// Reserved strip under list rows: `[<]` `[>]` and the copy/eject progress panel.
-    pub const LIBRARY_PAGE_BAR_H: i32 = 64;
-    /// ARTIST / TITLE / LENGTH / STATUS column titles above the rows.
-    pub const LIBRARY_HEADER_H: i32 = 22;
-    const LIBRARY_PAGE_BTN_W: i32 = 72;
+    pub fn dj_browser(&self) -> BrowserLayout {
+        BrowserLayout::new(self.dj_picker_rect())
+    }
+
+    pub fn song_browser(&self) -> BrowserLayout {
+        BrowserLayout::new(self.song_list)
+    }
 
     pub fn library_list_rect(&self) -> Rect {
         let content_h = SCREEN_H - HUD_H - NAV_H;
@@ -4387,153 +4360,6 @@ impl Layout {
             y: HUD_H + 8,
             w: SCREEN_W - 32,
             h: (content_h - grid_block - 16).max(120),
-        }
-    }
-
-    pub fn library_row_step(&self) -> i32 {
-        40
-    }
-
-    pub fn library_visible_rows(&self) -> usize {
-        let list = self.library_list_rect();
-        // Leave the page-bar strip empty so rows don't jump when `[<]`/`[>]` appear.
-        let inner = (list.h - 8 - Self::LIBRARY_HEADER_H - Self::LIBRARY_PAGE_BAR_H)
-            .max(self.library_row_step());
-        (inner / self.library_row_step()).max(1) as usize
-    }
-
-    pub fn library_list_scroll(&self, item_count: usize) -> crate::scroll::ListScroll {
-        crate::scroll::ListScroll {
-            row_h: self.library_row_step(),
-            item_count,
-            visible_rows: self.library_visible_rows(),
-        }
-    }
-
-    pub fn library_row(&self, index: usize) -> Rect {
-        let list = self.library_list_rect();
-        let step = self.library_row_step();
-        Rect {
-            x: list.x + 4,
-            y: list.y + 4 + Self::LIBRARY_HEADER_H + (index as i32) * step,
-            w: list.w - 8,
-            h: step - 4,
-        }
-    }
-
-    pub fn library_header_rect(&self) -> Rect {
-        let list = self.library_list_rect();
-        Rect {
-            x: list.x + 4,
-            y: list.y + 2,
-            w: list.w - 8,
-            h: Self::LIBRARY_HEADER_H - 2,
-        }
-    }
-
-    /// Column `col` of a row (or of [`Self::library_header_rect`]).
-    pub fn library_col(&self, row: Rect, col: LibraryColumn) -> Rect {
-        const PAD: i32 = 6;
-        const GAP: i32 = 8;
-        const ARTIST_W: i32 = 196;
-        const LENGTH_W: i32 = 88;
-        const STATUS_W: i32 = 104;
-        let title_w = row.w - 2 * PAD - ARTIST_W - LENGTH_W - STATUS_W - 3 * GAP;
-        let (x, w) = match col {
-            LibraryColumn::Artist => (PAD, ARTIST_W),
-            LibraryColumn::Title => (PAD + ARTIST_W + GAP, title_w),
-            LibraryColumn::Length => (PAD + ARTIST_W + GAP + title_w + GAP, LENGTH_W),
-            LibraryColumn::Status => (row.w - PAD - STATUS_W, STATUS_W),
-        };
-        Rect {
-            x: row.x + x,
-            y: row.y,
-            w,
-            h: row.h,
-        }
-    }
-
-    /// Copy / eject panel between `[<]` and `[>]`.
-    pub fn library_transfer_rect(&self) -> Rect {
-        let prev = self.library_page_prev_btn();
-        let next = self.library_page_next_btn();
-        Rect {
-            x: prev.x + prev.w + 8,
-            y: prev.y,
-            w: next.x - 8 - (prev.x + prev.w + 8),
-            h: prev.h,
-        }
-    }
-
-    const LIBRARY_WARN_W: i32 = 216;
-
-    pub fn library_transfer_headline(&self) -> Rect {
-        let r = self.library_transfer_rect();
-        Rect {
-            x: r.x,
-            y: r.y,
-            w: r.w - Self::LIBRARY_WARN_W - 8,
-            h: 18,
-        }
-    }
-
-    /// "DO NOT REMOVE USB".
-    pub fn library_transfer_warning(&self) -> Rect {
-        let r = self.library_transfer_rect();
-        Rect {
-            x: r.x + r.w - Self::LIBRARY_WARN_W,
-            y: r.y,
-            w: Self::LIBRARY_WARN_W,
-            h: 18,
-        }
-    }
-
-    /// Bar 0 = this file, 1 = whole job; label sits left of the bar.
-    pub fn library_transfer_bar_label(&self, bar: usize) -> Rect {
-        let r = self.library_transfer_rect();
-        Rect {
-            x: r.x,
-            y: r.y + 20 + bar as i32 * 18,
-            w: 56,
-            h: 16,
-        }
-    }
-
-    pub fn library_transfer_bar(&self, bar: usize) -> Rect {
-        let r = self.library_transfer_rect();
-        let label = self.library_transfer_bar_label(bar);
-        Rect {
-            x: label.x + label.w + 4,
-            y: label.y + 3,
-            w: r.x + r.w - (label.x + label.w + 4),
-            h: 10,
-        }
-    }
-
-    /// `[<]` / `[>]` sit in the dead space under the rows (inside the list rect).
-    pub fn library_page_prev_btn(&self) -> Rect {
-        let list = self.library_list_rect();
-        let h = Self::LIBRARY_PAGE_BAR_H - 8;
-        let y = list.y + list.h - Self::LIBRARY_PAGE_BAR_H + 4;
-        let w = Self::LIBRARY_PAGE_BTN_W;
-        Rect {
-            x: list.x + 8,
-            y,
-            w,
-            h,
-        }
-    }
-
-    pub fn library_page_next_btn(&self) -> Rect {
-        let list = self.library_list_rect();
-        let h = Self::LIBRARY_PAGE_BAR_H - 8;
-        let y = list.y + list.h - Self::LIBRARY_PAGE_BAR_H + 4;
-        let w = Self::LIBRARY_PAGE_BTN_W;
-        Rect {
-            x: list.x + list.w - 8 - w,
-            y,
-            w,
-            h,
         }
     }
 
@@ -4560,12 +4386,10 @@ impl Layout {
                 return Hit::LibraryBtn(index);
             }
         }
-        for row in 0..self.library_visible_rows() {
-            if self.library_row(row).contains(px, py) {
-                return Hit::LibraryRow(row);
-            }
+        match self.library_browser().hit(px, py, false) {
+            Some(hit) => Hit::Browser(hit),
+            None => Hit::None,
         }
-        Hit::None
     }
 
     pub const DJ_SLIDER_COUNT: usize = 8;
@@ -4761,68 +4585,6 @@ impl Layout {
         }
     }
 
-    pub fn dj_picker_title(&self) -> Rect {
-        let r = self.dj_picker_rect();
-        Rect {
-            x: r.x + 8,
-            y: r.y + 4,
-            w: self.dj_picker_cancel().x - 8 - (r.x + 8),
-            h: 32,
-        }
-    }
-
-    pub fn dj_picker_cancel(&self) -> Rect {
-        let r = self.dj_picker_rect();
-        Rect {
-            x: r.x + r.w - 4 - 132,
-            y: r.y + 4,
-            w: 132,
-            h: 32,
-        }
-    }
-
-    const DJ_PICKER_ROW_STEP: i32 = 46;
-    const DJ_PICKER_SIDE_W: i32 = 96;
-
-    fn dj_picker_list_top(&self) -> i32 {
-        self.dj_picker_rect().y + 40
-    }
-
-    pub fn dj_picker_visible_rows(&self) -> usize {
-        let r = self.dj_picker_rect();
-        let h = r.y + r.h - 4 - self.dj_picker_list_top();
-        (h / Self::DJ_PICKER_ROW_STEP).max(1) as usize
-    }
-
-    pub fn dj_picker_row(&self, row: usize) -> Rect {
-        let r = self.dj_picker_rect();
-        Rect {
-            x: r.x + 4,
-            y: self.dj_picker_list_top() + row as i32 * Self::DJ_PICKER_ROW_STEP,
-            w: r.w - 12 - Self::DJ_PICKER_SIDE_W,
-            h: Self::DJ_PICKER_ROW_STEP - 4,
-        }
-    }
-
-    fn dj_picker_side(&self, lower: bool) -> Rect {
-        let r = self.dj_picker_rect();
-        let top = self.dj_picker_list_top();
-        let h = (r.y + r.h - 4 - top - 4) / 2;
-        Rect {
-            x: r.x + r.w - 4 - Self::DJ_PICKER_SIDE_W,
-            y: top + if lower { h + 4 } else { 0 },
-            w: Self::DJ_PICKER_SIDE_W,
-            h,
-        }
-    }
-
-    pub fn dj_picker_up(&self) -> Rect {
-        self.dj_picker_side(false)
-    }
-
-    pub fn dj_picker_down(&self) -> Rect {
-        self.dj_picker_side(true)
-    }
 
     pub fn hit_dj(&self, px: i32, py: i32) -> Hit {
         for index in 0..8 {
@@ -4851,19 +4613,8 @@ impl Layout {
 
     /// Hits while the picker is open: list controls, else the live pad grid.
     pub fn hit_dj_picker(&self, px: i32, py: i32) -> Hit {
-        if self.dj_picker_cancel().contains(px, py) {
-            return Hit::DjPickerCancel;
-        }
-        if self.dj_picker_up().contains(px, py) {
-            return Hit::DjPickerUp;
-        }
-        if self.dj_picker_down().contains(px, py) {
-            return Hit::DjPickerDown;
-        }
-        for row in 0..self.dj_picker_visible_rows() {
-            if self.dj_picker_row(row).contains(px, py) {
-                return Hit::DjPickerRow(row);
-            }
+        if let Some(hit) = self.dj_browser().hit(px, py, true) {
+            return Hit::Browser(hit);
         }
         if self.dj_picker_rect().contains(px, py) {
             return Hit::None;
@@ -4920,12 +4671,10 @@ impl Layout {
         if self.song_out.contains(px, py) {
             return Hit::SongOut;
         }
-        for index in 0..self.song_visible_rows() {
-            if self.song_row(index).contains(px, py) {
-                return Hit::SongRow(index);
-            }
+        match self.song_browser().hit(px, py, false) {
+            Some(hit) => Hit::Browser(hit),
+            None => Hit::None,
         }
-        Hit::None
     }
 
     pub fn hit_song_viz(px: i32, py: i32) -> Hit {
@@ -5690,23 +5439,6 @@ pub fn fm_name_key_label(index: usize) -> &'static str {
     ""
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LibraryColumn {
-    Artist,
-    Title,
-    Length,
-    Status,
-}
-
-impl LibraryColumn {
-    pub const ALL: [LibraryColumn; 4] = [
-        LibraryColumn::Artist,
-        LibraryColumn::Title,
-        LibraryColumn::Length,
-        LibraryColumn::Status,
-    ];
-}
-
 /// Which performance surface a captured finger owns until lift.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Surface {
@@ -5788,6 +5520,8 @@ pub enum Surface {
         dragging: bool,
     },
     UiTap,
+    /// Browser UP / DOWN held down (pages after a moment).
+    BrowserHold,
     DjPad {
         index: usize,
     },
@@ -5807,56 +5541,6 @@ pub enum Surface {
 mod tests {
     use super::*;
     use crate::chords;
-
-    #[test]
-    fn library_columns_rows_and_transfer_strip_are_disjoint() {
-        let l = Layout::new();
-        let list = l.library_list_rect();
-        let within = |r: Rect| {
-            r.x >= list.x && r.y >= list.y && r.x + r.w <= list.x + list.w && r.y + r.h <= list.y + list.h
-        };
-        let mut rects = vec![l.library_header_rect()];
-        for row in 0..l.library_visible_rows() {
-            rects.push(l.library_row(row));
-        }
-        rects.push(l.library_page_prev_btn());
-        rects.push(l.library_transfer_rect());
-        rects.push(l.library_page_next_btn());
-        for (i, a) in rects.iter().enumerate() {
-            assert!(within(*a), "{a:?} outside the list");
-            for b in &rects[i + 1..] {
-                assert!(!a.intersects(*b), "{a:?} overlaps {b:?}");
-            }
-        }
-        assert!(l.library_visible_rows() >= 4);
-        for row in [l.library_header_rect(), l.library_row(0)] {
-            let cols: Vec<Rect> = LibraryColumn::ALL.iter().map(|c| l.library_col(row, *c)).collect();
-            for (i, a) in cols.iter().enumerate() {
-                assert!(a.x >= row.x && a.x + a.w <= row.x + row.w && a.w > 0);
-                for b in &cols[i + 1..] {
-                    assert!(!a.intersects(*b), "columns {a:?} / {b:?}");
-                }
-            }
-        }
-        let panel = l.library_transfer_rect();
-        let parts = [
-            l.library_transfer_headline(),
-            l.library_transfer_warning(),
-            l.library_transfer_bar_label(0),
-            l.library_transfer_bar(0),
-            l.library_transfer_bar_label(1),
-            l.library_transfer_bar(1),
-        ];
-        for (i, a) in parts.iter().enumerate() {
-            assert!(
-                a.x >= panel.x && a.y >= panel.y && a.x + a.w <= panel.x + panel.w && a.y + a.h <= panel.y + panel.h,
-                "{a:?} outside the panel"
-            );
-            for b in &parts[i + 1..] {
-                assert!(!a.intersects(*b), "{a:?} overlaps {b:?}");
-            }
-        }
-    }
 
     #[test]
     fn merge_home_tile_order_keeps_saved_and_appends_new() {
@@ -6011,33 +5695,57 @@ mod tests {
     }
 
     #[test]
-    fn dj_picker_fits_above_the_grid() {
+    fn every_browser_fits_its_page_and_fills_the_height() {
+        use crate::browser::BrowserHit;
         let layout = Layout::new();
         let picker = layout.dj_picker_rect();
-        assert_on_screen("picker", picker);
         assert!(picker.y + picker.h <= layout.dj_pad_cell(0).y);
-        assert!(layout.dj_picker_visible_rows() >= 5);
-        let mut parts = vec![
-            ("title", layout.dj_picker_title()),
-            ("cancel", layout.dj_picker_cancel()),
-            ("up", layout.dj_picker_up()),
-            ("down", layout.dj_picker_down()),
-        ];
-        for row in 0..layout.dj_picker_visible_rows() {
-            parts.push(("row", layout.dj_picker_row(row)));
-        }
-        for (i, (a_label, a)) in parts.iter().enumerate() {
-            let inner = a.intersection(picker) == Some(*a);
-            assert!(inner, "{a_label} {a:?} outside picker {picker:?}");
-            for (b_label, b) in &parts[i + 1..] {
-                assert!(!a.intersects(*b), "{a_label} {a:?} overlaps {b_label} {b:?}");
+        for (name, b, min_rows) in [
+            ("library", layout.library_browser(), 6),
+            ("dj", layout.dj_browser(), 6),
+            ("songs", layout.song_browser(), 9),
+        ] {
+            assert_on_screen(name, b.rect);
+            assert!(b.rows() >= min_rows, "{name}: {} rows", b.rows());
+            let mut parts = vec![
+                ("bar", b.top_bar()),
+                ("header", b.header()),
+                ("up", b.up()),
+                ("down", b.down()),
+            ];
+            for row in 0..b.rows() {
+                parts.push(("row", b.row(row)));
             }
+            for (i, (a_label, a)) in parts.iter().enumerate() {
+                assert!(a.intersection(b.rect) == Some(*a), "{name}: {a_label} {a:?} outside");
+                for (b_label, c) in &parts[i + 1..] {
+                    assert!(!a.intersects(*c), "{name}: {a_label} {a:?} overlaps {b_label} {c:?}");
+                }
+            }
+            // No room left for another row: the list really fills the space.
+            let last = b.row(b.rows() - 1);
+            assert!(
+                b.rect.y + b.rect.h - (last.y + last.h) < crate::browser::BrowserLayout::ROW_STEP,
+                "{name}: empty space under the rows"
+            );
+            for part in [b.title(true), b.bar_button(), b.page_label()] {
+                assert!(part.intersection(b.top_bar()) == Some(part));
+            }
+            assert!(!b.title(true).intersects(b.bar_button()));
+            assert!(!b.bar_button().intersects(b.page_label()));
+            assert!(!b.banner_headline().intersects(b.banner_warning()));
         }
         let centre = |r: Rect| (r.x + r.w / 2, r.y + r.h / 2);
-        let (x, y) = centre(layout.dj_picker_row(2));
-        assert_eq!(layout.hit_dj_picker(x, y), Hit::DjPickerRow(2));
-        let (x, y) = centre(layout.dj_picker_cancel());
-        assert_eq!(layout.hit_dj_picker(x, y), Hit::DjPickerCancel);
+        let b = layout.dj_browser();
+        let (x, y) = centre(b.row(2));
+        assert_eq!(layout.hit_dj_picker(x, y), Hit::Browser(BrowserHit::Row(2)));
+        let (x, y) = centre(b.down());
+        assert_eq!(layout.hit_dj_picker(x, y), Hit::Browser(BrowserHit::Down));
+        let (x, y) = centre(b.bar_button());
+        assert_eq!(layout.hit_dj_picker(x, y), Hit::Browser(BrowserHit::BarButton));
+        let lib = layout.library_browser();
+        let (x, y) = centre(lib.up());
+        assert_eq!(layout.hit_library(x, y), Hit::Browser(BrowserHit::Up));
     }
 
     #[test]
@@ -6227,10 +5935,6 @@ mod tests {
             layout.song_list.h + 24 >= layout.content.h,
             "song list should use the full content height, h={}",
             layout.song_list.h
-        );
-        assert!(
-            layout.song_visible_rows() >= 6,
-            "full-height list should show more than the old 5 rows"
         );
         assert!(
             layout.song_viz.w > 0 && layout.song_viz.h > 0,

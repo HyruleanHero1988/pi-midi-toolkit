@@ -4,6 +4,7 @@
 //! never own a note release.
 
 pub mod arp;
+pub mod browser;
 pub mod chords;
 pub mod client;
 pub mod dj;
