@@ -1,4 +1,4 @@
-name: Build Pi bins (aarch64)
+name: PiDI
 
 on:
   workflow_dispatch:
@@ -31,6 +31,28 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
 
 jobs:
+  test:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install native test dependencies (SDL2, ALSA)
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            libsdl2-dev libasound2-dev pkg-config
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "."
+
+      - name: cargo test --workspace
+        run: cargo test --workspace
+
   build:
     # Ubuntu 22.04 ships glibc 2.35 — older than Pi Bookworm 2.36, so binaries run.
     runs-on: ubuntu-22.04
@@ -86,7 +108,9 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: build
+    needs:
+      - build
+      - test
     if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
     runs-on: ubuntu-22.04
     permissions:

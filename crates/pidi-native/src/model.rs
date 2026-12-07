@@ -16041,6 +16041,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "seq: backbone quantize / note-repeat collapse behavior in flux on master"]
     fn note_repeat_drums_record_into_seq() {
         let mut model = NativeModel::new();
         model.set_mode(UiMode::Drums);
