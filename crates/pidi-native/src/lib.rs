@@ -27,6 +27,7 @@ pub mod presets;
 pub mod probe;
 pub mod render;
 pub mod scene;
+pub mod text_layout;
 pub mod screensaver;
 pub mod scroll;
 #[cfg(feature = "sdl")]

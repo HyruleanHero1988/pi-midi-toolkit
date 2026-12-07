@@ -7,6 +7,7 @@ use crate::font::{self, FontStyle, GLYPH_H, GLYPH_STRIDE, GLYPH_W};
 use crate::kaoss_ui;
 use crate::kaoss_viz;
 use crate::layout::{Layout, Rect, HUD_H};
+use crate::text_layout::{fit_single_line, TextAlign};
 use crate::mode::UiMode;
 use crate::model::{NativeModel, RepeatDivisionChoice, LED_COLS, LED_ROWS};
 use crate::phrases;
@@ -157,6 +158,15 @@ pub enum PaintOp<'a> {
     Stroke(&'a Stroke),
 }
 
+/// One bounded text draw (tests only): glyphs must stay inside `rect`.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TextSlot {
+    pub rect: Rect,
+    pub glyph_start: usize,
+    pub glyph_end: usize,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Scene {
     pub clear: u32,
@@ -167,6 +177,8 @@ pub struct Scene {
     order: Vec<DrawOp>,
     /// Optional scissor for scroll viewports (content must not paint over chrome).
     clip: Option<Rect>,
+    #[cfg(test)]
+    pub(crate) text_slots: Vec<TextSlot>,
 }
 
 /// Unpack 0xRRGGBB (or 0xAARRGGBB) into RGBA floats for GLES.
@@ -465,30 +477,37 @@ impl Scene {
         scale
     }
 
-    pub fn text_centered(&mut self, rect: Rect, s: &str, color: u32, scale: i32) {
-        let max_w = (rect.w - 4).max(1);
-        let max_h = (rect.h - 4).max(1);
-        let measure = |scene: &Scene, text: &str, scale: i32| scene.measure_text(text, scale);
-
-        let mut scale = scale.max(1);
-        let mut draw = s.to_string();
-        let (mut w, mut h) = measure(self, &draw, scale);
-        while scale > 1 && (w > max_w || h > max_h) {
-            scale -= 1;
-            let m = measure(self, &draw, scale);
-            w = m.0;
-            h = m.1;
-        }
-        while w > max_w && draw.chars().count() > 1 {
-            draw.pop();
-            let m = measure(self, &draw, scale);
-            w = m.0;
-            h = m.1;
-        }
-
-        let x = rect.x + (rect.w - w).max(0) / 2;
+    /// Draw `s` inside `rect`, shrinking and ellipsizing as needed.
+    pub fn text_cell(
+        &mut self,
+        rect: Rect,
+        s: &str,
+        color: u32,
+        max_scale: i32,
+        align: TextAlign,
+    ) {
+        let measure = |text: &str, scale: i32| self.measure_text(text, scale);
+        let (line, scale) = fit_single_line(measure, s, rect, max_scale);
+        let (w, h) = self.measure_text(&line, scale);
+        let x = match align {
+            TextAlign::Left => rect.x + 2,
+            TextAlign::Center => rect.x + (rect.w - w).max(0) / 2,
+            TextAlign::Right => rect.x + rect.w - 2 - w,
+        };
         let y = rect.y + (rect.h - h).max(0) / 2;
-        self.text_scaled(x, y, &draw, color, scale);
+        #[cfg(test)]
+        let glyph_start = self.glyphs.len();
+        self.text_scaled(x, y, &line, color, scale);
+        #[cfg(test)]
+        self.text_slots.push(TextSlot {
+            rect,
+            glyph_start,
+            glyph_end: self.glyphs.len(),
+        });
+    }
+
+    pub fn text_centered(&mut self, rect: Rect, s: &str, color: u32, scale: i32) {
+        self.text_cell(rect, s, color, scale, TextAlign::Center);
     }
 }
 
@@ -501,6 +520,8 @@ pub fn build(model: &NativeModel) -> Scene {
         strokes: Vec::new(),
         order: Vec::with_capacity(if model.song_viz_open { 1100 } else { 440 }),
         clip: None,
+        #[cfg(test)]
+        text_slots: Vec::new(),
     };
     if model.song_viz_open && !model.screensaver_active() && !model.power_menu_open {
         draw_song_viz(&mut scene, model);
@@ -2654,31 +2675,21 @@ fn draw_value_row_slider(
 ) {
     fill_row_slider(scene, row, value, fill_color, bipolar_mid);
     let pad = 10;
-    let mut scale = 2;
-    let fits = |scene: &Scene, scale: i32| {
-        let (lw, lh) = scene.measure_text(label, scale);
-        let (vw, vh) = scene.measure_text(readout, scale);
-        lw + vw + 3 * pad <= row.w && lh.max(vh) <= row.h - 4
+    let half = (row.w - pad * 3) / 2;
+    let label_rect = Rect {
+        x: row.x + pad,
+        y: row.y,
+        w: half.max(1),
+        h: row.h,
     };
-    while scale > 1 && !fits(scene, scale) {
-        scale -= 1;
-    }
-    let (_, lh) = scene.measure_text(label, scale);
-    scene.text_scaled(
-        row.x + pad,
-        row.y + (row.h - lh) / 2,
-        label,
-        0xe8e8f0,
-        scale,
-    );
-    let (vw, vh) = scene.measure_text(readout, scale);
-    scene.text_scaled(
-        row.x + row.w - pad - vw,
-        row.y + (row.h - vh) / 2,
-        readout,
-        0xfbf1c7,
-        scale,
-    );
+    let readout_rect = Rect {
+        x: row.x + row.w - pad - half,
+        y: row.y,
+        w: half.max(1),
+        h: row.h,
+    };
+    scene.text_cell(label_rect, label, 0xe8e8f0, 2, TextAlign::Left);
+    scene.text_cell(readout_rect, readout, 0xfbf1c7, 2, TextAlign::Right);
 }
 
 fn fill_row_slider(
@@ -4214,8 +4225,7 @@ fn draw_browser(
     if let Some(label) = &view.bar_button {
         let r = b.bar_button();
         scene.fill_rect(r, 0x3d4f6a);
-        let line = fit_text(scene, label, r.w - 8, 2);
-        scene.text_centered(r, &line, 0xffffff, 2);
+        scene.text_centered(r, label, 0xffffff, 2);
     }
     let rows = b.rows();
     text_right(
@@ -4381,35 +4391,13 @@ fn lighten(color: u32, amount: u32) -> u32 {
     ch(16) | ch(8) | ch(0)
 }
 
-/// Longest prefix of `s` (with `…`) that fits `max_w` px at `scale`.
-fn fit_text(scene: &Scene, s: &str, max_w: i32, scale: i32) -> String {
-    if scene.measure_text(s, scale).0 <= max_w {
-        return s.to_string();
-    }
-    let chars: Vec<char> = s.chars().collect();
-    let mut keep = chars.len();
-    while keep > 0 {
-        keep -= 1;
-        let mut out: String = chars[..keep].iter().collect();
-        out.push('…');
-        if scene.measure_text(&out, scale).0 <= max_w {
-            return out;
-        }
-    }
-    String::new()
-}
-
 /// Left-aligned single line, vertically centred, clipped to `rect`.
 fn text_in(scene: &mut Scene, rect: Rect, s: &str, color: u32, scale: i32) {
-    let line = fit_text(scene, s, rect.w - 4, scale);
-    let (_, h) = scene.measure_text(&line, scale);
-    scene.text_scaled(rect.x + 2, rect.y + (rect.h - h) / 2, &line, color, scale);
+    scene.text_cell(rect, s, color, scale, TextAlign::Left);
 }
 
 fn text_right(scene: &mut Scene, rect: Rect, s: &str, color: u32, scale: i32) {
-    let line = fit_text(scene, s, rect.w - 4, scale);
-    let (w, h) = scene.measure_text(&line, scale);
-    scene.text_scaled(rect.x + rect.w - 2 - w, rect.y + (rect.h - h) / 2, &line, color, scale);
+    scene.text_cell(rect, s, color, scale, TextAlign::Right);
 }
 
 fn draw_dj(scene: &mut Scene, model: &NativeModel) {
@@ -5300,11 +5288,17 @@ fn draw_map_port_rows(
             0x504945
         };
         scene.fill_rect(rect, color);
-        scene.text(
-            rect.x + 8,
-            rect.y + 8,
+        scene.text_cell(
+            Rect {
+                x: rect.x + 4,
+                y: rect.y + 4,
+                w: rect.w - 8,
+                h: rect.h - 8,
+            },
             midi_core::short_port_label(name),
             0xffffff,
+            2,
+            TextAlign::Left,
         );
     }
 }
@@ -5375,11 +5369,17 @@ fn draw_ports(scene: &mut Scene, model: &NativeModel) {
     let layout = model.layout;
     let c = layout.content;
     scene.text(c.x + 16, c.y + 8, "PORTS / MIDI", 0xfbf1c7);
-    scene.text(
-        c.x + 16,
-        c.y + 32,
+    scene.text_cell(
+        Rect {
+            x: c.x + 16,
+            y: c.y + 32,
+            w: c.w - 32,
+            h: 16,
+        },
         "Plug any class-compliant USB MIDI device. IN ALL = every keyboard.",
         0x83a598,
+        2,
+        TextAlign::Left,
     );
     let activity = if model.last_midi_activity.is_empty() {
         if model.midi_in_connected.is_empty() {
@@ -5393,7 +5393,18 @@ fn draw_ports(scene: &mut Scene, model: &NativeModel) {
     } else {
         model.last_midi_activity.clone()
     };
-    scene.text(c.x + 16, c.y + 52, &activity, 0xfabd2f);
+    scene.text_cell(
+        Rect {
+            x: c.x + 16,
+            y: c.y + 52,
+            w: c.w - 32,
+            h: 16,
+        },
+        &activity,
+        0xfabd2f,
+        2,
+        TextAlign::Left,
+    );
 
     scene.fill_rect(
         layout.map_in,
@@ -6023,11 +6034,17 @@ fn draw_fx_settings(scene: &mut Scene, model: &NativeModel) {
     );
     scene.fill_rect(close, 0x504945);
     scene.text_centered(close, "CLOSE", 0xffffff, 2);
-    scene.text(
-        panel.x + 24,
-        panel.y + panel.h - 36,
+    scene.text_cell(
+        Rect {
+            x: panel.x + 24,
+            y: panel.y + panel.h - 36,
+            w: panel.w - 48,
+            h: 16,
+        },
         "BEAT locks 1/4–1/32. SMOOTH loops the whole capture at the bottom.",
         0xa89984,
+        2,
+        TextAlign::Left,
     );
 }
 
@@ -6163,7 +6180,18 @@ fn draw_mix(scene: &mut Scene, model: &NativeModel) {
     for index in 0..Layout::MIX_BUS_COUNT {
         let track = layout.mix_bus_slider(index);
         scene.fill_rect(track, 0x20202c);
-        scene.text(track.x + 4, track.y - 18, BUS[index].0, 0xc0c0d0);
+        scene.text_cell(
+            Rect {
+                x: track.x,
+                y: track.y - 18,
+                w: track.w,
+                h: 16,
+            },
+            BUS[index].0,
+            0xc0c0d0,
+            2,
+            TextAlign::Center,
+        );
         let fill_h = (track.h as f32 * bus_values[index]) as i32;
         let fill = Rect {
             x: track.x + 4,
@@ -6199,20 +6227,33 @@ fn draw_mix(scene: &mut Scene, model: &NativeModel) {
             scene.fill_rect(cell, if pad.empty { 0x1a1a22 } else { 0x20202c });
         }
         let label = phrases::pad_label(index);
-        scene.text(
-            cell.x + 4,
-            cell.y + 4,
-            &label,
-            if pad.empty {
-                0x665c54
-            } else if playing {
-                0xb8bb26
-            } else {
-                0xc0c0d0
-            },
-        );
+        let label_color = if pad.empty {
+            0x665c54
+        } else if playing {
+            0xb8bb26
+        } else {
+            0xc0c0d0
+        };
+        let label_rect = Rect {
+            x: cell.x + 4,
+            y: cell.y + 4,
+            w: if playing { cell.w - 30 } else { cell.w - 8 },
+            h: 16,
+        };
+        scene.text_cell(label_rect, &label, label_color, 2, TextAlign::Left);
         if playing {
-            scene.text(cell.x + cell.w - 22, cell.y + 4, "ON", 0xb8bb26);
+            scene.text_cell(
+                Rect {
+                    x: cell.x + cell.w - 26,
+                    y: cell.y + 4,
+                    w: 22,
+                    h: 16,
+                },
+                "ON",
+                0xb8bb26,
+                2,
+                TextAlign::Right,
+            );
         }
         if pad.empty {
             continue;
@@ -7549,6 +7590,8 @@ mod tests {
             strokes: Vec::new(),
             order: Vec::new(),
             clip: None,
+            #[cfg(test)]
+            text_slots: Vec::new(),
         };
         // Horizontal run then a vertical spike: exercises the miter join.
         scene.stroke(
@@ -7585,6 +7628,8 @@ mod tests {
             strokes: Vec::new(),
             order: Vec::new(),
             clip: None,
+            #[cfg(test)]
+            text_slots: Vec::new(),
         };
         scene.fill(0.0, 0.0, 80.0, 20.0, 0xff0000);
         scene.text(2, 2, "BEAT", 0xffffff);
@@ -7791,6 +7836,8 @@ mod tests {
             strokes: Vec::new(),
             order: Vec::new(),
             clip: None,
+            #[cfg(test)]
+            text_slots: Vec::new(),
         };
         draw_piano_roll(
             &mut scene,
@@ -7965,6 +8012,247 @@ mod tests {
                     tag_bottom <= name_top,
                     "{what}: tag (bottom {tag_bottom}) touches the name (top {name_top})"
                 );
+            }
+        }
+    }
+
+    const STRESS: &str = "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW";
+
+    fn overlap_area(a: &GlyphQuad, b: &GlyphQuad) -> (f32, f32) {
+        let (ax0, ay0, ax1, ay1) = glyph_box(a);
+        let (bx0, by0, bx1, by1) = glyph_box(b);
+        (
+            ax1.min(bx1) - ax0.max(bx0),
+            ay1.min(by1) - ay0.max(by0),
+        )
+    }
+
+    fn audit_text_slots(scene: &Scene, tag: &str) {
+        for slot in &scene.text_slots {
+            for g in scene.glyphs[slot.glyph_start..slot.glyph_end].iter() {
+                assert!(
+                    inside(g, slot.rect),
+                    "{tag}: glyph {:?} spills out of text slot {:?}",
+                    glyph_box(g),
+                    slot.rect
+                );
+            }
+        }
+        for (i, a) in scene.text_slots.iter().enumerate() {
+            for b in &scene.text_slots[i + 1..] {
+                if a.rect.intersects(b.rect) {
+                    continue;
+                }
+                for ga in scene.glyphs[a.glyph_start..a.glyph_end].iter() {
+                    for gb in scene.glyphs[b.glyph_start..b.glyph_end].iter() {
+                        let (ow, oh) = overlap_area(ga, gb);
+                        assert!(
+                            !(ow > 1.5 && oh > 1.5),
+                            "{tag}: disjoint cells {:?} / {:?} overlap at {:?} / {:?}",
+                            a.rect,
+                            b.rect,
+                            glyph_box(ga),
+                            glyph_box(gb)
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    fn audit_content_glyphs(scene: &Scene, tag: &str, strict_overlap: bool) {
+        let body: Vec<&GlyphQuad> = scene
+            .glyphs
+            .iter()
+            .filter(|g| g.y >= HUD_H as f32)
+            .collect();
+        for g in &body {
+            assert!(
+                g.x >= 0.0
+                    && g.x + g.w <= SCREEN_W as f32
+                    && g.y >= 0.0
+                    && g.y + g.h <= SCREEN_H as f32,
+                "{tag}: glyph off screen {:?}",
+                glyph_box(g)
+            );
+        }
+        if strict_overlap {
+            for (i, a) in body.iter().enumerate() {
+                for b in &body[i + 1..] {
+                    let (ow, oh) = overlap_area(a, b);
+                    assert!(
+                        !(ow > 1.5 && oh > 1.5),
+                        "{tag}: glyphs overlap at {:?} / {:?}",
+                        glyph_box(a),
+                        glyph_box(b)
+                    );
+                }
+            }
+        }
+    }
+
+    fn stress_base(style: FontStyle) -> NativeModel {
+        let mut m = NativeModel::new();
+        m.font_style = style;
+        m.status_line = format!("{STRESS} BPM 999 GATE 100%");
+        m
+    }
+
+    fn with_entries(m: &mut NativeModel) {
+        m.library.entries = (0..40)
+            .map(|i| {
+                let path: std::path::PathBuf = format!("/music/{i}.mp3").into();
+                let mut meta = pidi_tracks::TrackMeta::from_path(&path);
+                meta.title = Some(format!("{i} {STRESS}"));
+                meta.artist = Some(STRESS.into());
+                pidi_tracks::BrowseEntry {
+                    kind: pidi_tracks::BrowseKind::Track,
+                    path,
+                    name: format!("{i} {STRESS}.mp3"),
+                    meta: Some(meta),
+                }
+            })
+            .collect();
+    }
+
+    fn audit_screen(tag: &str, model: &NativeModel) {
+        let scene = build(model);
+        let strict = model.font_style.resolved() == FontStyle::Retro;
+        audit_text_slots(&scene, tag);
+        audit_content_glyphs(&scene, tag, strict);
+    }
+
+    #[test]
+    fn every_screen_and_overlay_passes_text_audit_under_stress() {
+        use crate::kaoss_ui::KaossPicker;
+        use crate::model::SettingsPicker;
+        use jambox_protocol::{DjDeckInfo, DjDeckStatusReply, DjInfoReply};
+
+        for style in [FontStyle::Retro, FontStyle::Smooth] {
+            for &mode in UiMode::ALL.iter() {
+                let mut m = stress_base(style);
+                m.set_mode(mode);
+                match mode {
+                    UiMode::Library => {
+                        with_entries(&mut m);
+                        m.library.selected = 35;
+                    }
+                    UiMode::Dj => {
+                        with_entries(&mut m);
+                        m.dj.set_info(DjInfoReply {
+                            gen: 1,
+                            decks: (0..2)
+                                .map(|d| DjDeckInfo {
+                                    path: format!("/music/{d}.mp3"),
+                                    title: STRESS.into(),
+                                    bpm: 174.0,
+                                    duration_sec: 899.0,
+                                    overview: (0..480).map(|i| (i * 7 % 256) as u8).collect(),
+                                    loading: false,
+                                    error: String::new(),
+                                })
+                                .collect(),
+                        });
+                        for d in 0..2 {
+                            m.status.dj.decks[d] = DjDeckStatusReply {
+                                loaded: true,
+                                playing: true,
+                                position_sec: 898.0,
+                                duration_sec: 899.0,
+                                cue_sec: 0.0,
+                                bpm: 187.9,
+                                track_bpm: 174.0,
+                                beat: 3.5,
+                                tempo_pct: 8.0,
+                                level: 1.0,
+                                filter: 0.5,
+                                tempo: 0.5,
+                                synced: true,
+                                loop_active: true,
+                                loop_capturing: false,
+                                loop_captured: true,
+                                loop_beats: 13.37,
+                                loop_exp: 2,
+                                loop_start_sec: 890.0,
+                                loop_end_sec: 890.1,
+                            };
+                        }
+                    }
+                    UiMode::Songs => {
+                        m.song_files = (0..30)
+                            .map(|i| format!("/songs/{i:02} {STRESS}.mid").into())
+                            .collect();
+                        m.song_selected = 29;
+                    }
+                    UiMode::Fm => {
+                        m.fm_patch_name = STRESS.into();
+                    }
+                    UiMode::Home => {
+                        m.home_edit = true;
+                    }
+                    _ => {}
+                }
+                audit_screen(&format!("{style:?} {mode:?}"), &m);
+            }
+
+            let overlays: Vec<(&str, Box<dyn Fn(FontStyle) -> NativeModel>)> = vec![
+                ("power_menu", Box::new(|s| {
+                    let mut m = stress_base(s);
+                    m.power_menu_open = true;
+                    m
+                })),
+                ("settings_picker_map_out", Box::new(|s| {
+                    let mut m = stress_base(s);
+                    m.set_mode(UiMode::Settings);
+                    m.settings_picker = Some(SettingsPicker::MapOut);
+                    m
+                })),
+                ("wifi_panel", Box::new(|s| {
+                    let mut m = stress_base(s);
+                    m.wifi_panel_open = true;
+                    m
+                })),
+                ("midi_panel", Box::new(|s| {
+                    let mut m = stress_base(s);
+                    m.midi_panel_open = true;
+                    m
+                })),
+                ("fx_settings", Box::new(|s| {
+                    let mut m = stress_base(s);
+                    m.set_mode(UiMode::Fx);
+                    m.fx_settings_open = true;
+                    m
+                })),
+                ("fm_patches", Box::new(|s| {
+                    let mut m = stress_base(s);
+                    m.set_mode(UiMode::Fm);
+                    m.fm_patches_open = true;
+                    m
+                })),
+                ("kaoss_prog_picker", Box::new(|s| {
+                    let mut m = stress_base(s);
+                    m.set_mode(UiMode::Kaoss);
+                    m.kaoss_picker = Some(KaossPicker::Program);
+                    m
+                })),
+                ("dj_load_picker", Box::new(|s| {
+                    let mut m = stress_base(s);
+                    m.set_mode(UiMode::Dj);
+                    with_entries(&mut m);
+                    m.open_dj_picker_for_test(0);
+                    m
+                })),
+                ("song_viz", Box::new(|s| {
+                    let mut m = stress_base(s);
+                    m.set_mode(UiMode::Songs);
+                    m.song_viz_open = true;
+                    m
+                })),
+            ];
+
+            for (name, build) in overlays {
+                let m = build(style);
+                audit_screen(&format!("{style:?} {name}"), &m);
             }
         }
     }
