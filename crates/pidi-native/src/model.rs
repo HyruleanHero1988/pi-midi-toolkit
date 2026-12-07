@@ -1503,6 +1503,7 @@ impl NativeModel {
                 | UiMode::Synth
                 | UiMode::Fm
                 | UiMode::Br
+                | UiMode::Eng
                 | UiMode::Space
                 | UiMode::Seq
                 | UiMode::SeqGrid

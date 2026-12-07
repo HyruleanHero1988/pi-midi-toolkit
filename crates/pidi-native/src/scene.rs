@@ -7,6 +7,7 @@ use crate::font::{self, FontStyle, GLYPH_H, GLYPH_STRIDE, GLYPH_W};
 use crate::kaoss_ui;
 use crate::kaoss_viz;
 use crate::layout::{Layout, Rect, HUD_H};
+use crate::text_layout::{fit_single_line, TextAlign};
 use crate::mode::UiMode;
 use crate::model::{NativeModel, RepeatDivisionChoice, LED_COLS, LED_ROWS};
 use crate::phrases;
@@ -157,6 +158,15 @@ pub enum PaintOp<'a> {
     Stroke(&'a Stroke),
 }
 
+/// One bounded text draw (tests only): glyphs must stay inside `rect`.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TextSlot {
+    pub rect: Rect,
+    pub glyph_start: usize,
+    pub glyph_end: usize,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Scene {
     pub clear: u32,
@@ -167,6 +177,8 @@ pub struct Scene {
     order: Vec<DrawOp>,
     /// Optional scissor for scroll viewports (content must not paint over chrome).
     clip: Option<Rect>,
+    #[cfg(test)]
+    pub(crate) text_slots: Vec<TextSlot>,
 }
 
 /// Unpack 0xRRGGBB (or 0xAARRGGBB) into RGBA floats for GLES.
@@ -465,30 +477,37 @@ impl Scene {
         scale
     }
 
-    pub fn text_centered(&mut self, rect: Rect, s: &str, color: u32, scale: i32) {
-        let max_w = (rect.w - 4).max(1);
-        let max_h = (rect.h - 4).max(1);
-        let measure = |scene: &Scene, text: &str, scale: i32| scene.measure_text(text, scale);
-
-        let mut scale = scale.max(1);
-        let mut draw = s.to_string();
-        let (mut w, mut h) = measure(self, &draw, scale);
-        while scale > 1 && (w > max_w || h > max_h) {
-            scale -= 1;
-            let m = measure(self, &draw, scale);
-            w = m.0;
-            h = m.1;
-        }
-        while w > max_w && draw.chars().count() > 1 {
-            draw.pop();
-            let m = measure(self, &draw, scale);
-            w = m.0;
-            h = m.1;
-        }
-
-        let x = rect.x + (rect.w - w).max(0) / 2;
+    /// Draw `s` inside `rect`, shrinking and ellipsizing as needed.
+    pub fn text_cell(
+        &mut self,
+        rect: Rect,
+        s: &str,
+        color: u32,
+        max_scale: i32,
+        align: TextAlign,
+    ) {
+        let measure = |text: &str, scale: i32| self.measure_text(text, scale);
+        let (line, scale) = fit_single_line(measure, s, rect, max_scale);
+        let (w, h) = self.measure_text(&line, scale);
+        let x = match align {
+            TextAlign::Left => rect.x + 2,
+            TextAlign::Center => rect.x + (rect.w - w).max(0) / 2,
+            TextAlign::Right => rect.x + rect.w - 2 - w,
+        };
         let y = rect.y + (rect.h - h).max(0) / 2;
-        self.text_scaled(x, y, &draw, color, scale);
+        #[cfg(test)]
+        let glyph_start = self.glyphs.len();
+        self.text_scaled(x, y, &line, color, scale);
+        #[cfg(test)]
+        self.text_slots.push(TextSlot {
+            rect,
+            glyph_start,
+            glyph_end: self.glyphs.len(),
+        });
+    }
+
+    pub fn text_centered(&mut self, rect: Rect, s: &str, color: u32, scale: i32) {
+        self.text_cell(rect, s, color, scale, TextAlign::Center);
     }
 }
 
@@ -501,6 +520,8 @@ pub fn build(model: &NativeModel) -> Scene {
         strokes: Vec::new(),
         order: Vec::with_capacity(if model.song_viz_open { 1100 } else { 440 }),
         clip: None,
+        #[cfg(test)]
+        text_slots: Vec::new(),
     };
     if model.song_viz_open && !model.screensaver_active() && !model.power_menu_open {
         draw_song_viz(&mut scene, model);
@@ -2655,31 +2676,21 @@ fn draw_value_row_slider(
 ) {
     fill_row_slider(scene, row, value, fill_color, bipolar_mid);
     let pad = 10;
-    let mut scale = 2;
-    let fits = |scene: &Scene, scale: i32| {
-        let (lw, lh) = scene.measure_text(label, scale);
-        let (vw, vh) = scene.measure_text(readout, scale);
-        lw + vw + 3 * pad <= row.w && lh.max(vh) <= row.h - 4
+    let half = (row.w - pad * 3) / 2;
+    let label_rect = Rect {
+        x: row.x + pad,
+        y: row.y,
+        w: half.max(1),
+        h: row.h,
     };
-    while scale > 1 && !fits(scene, scale) {
-        scale -= 1;
-    }
-    let (_, lh) = scene.measure_text(label, scale);
-    scene.text_scaled(
-        row.x + pad,
-        row.y + (row.h - lh) / 2,
-        label,
-        0xe8e8f0,
-        scale,
-    );
-    let (vw, vh) = scene.measure_text(readout, scale);
-    scene.text_scaled(
-        row.x + row.w - pad - vw,
-        row.y + (row.h - vh) / 2,
-        readout,
-        0xfbf1c7,
-        scale,
-    );
+    let readout_rect = Rect {
+        x: row.x + row.w - pad - half,
+        y: row.y,
+        w: half.max(1),
+        h: row.h,
+    };
+    scene.text_cell(label_rect, label, 0xe8e8f0, 2, TextAlign::Left);
+    scene.text_cell(readout_rect, readout, 0xfbf1c7, 2, TextAlign::Right);
 }
 
 fn fill_row_slider(
@@ -3341,16 +3352,35 @@ fn draw_eng(scene: &mut Scene, model: &NativeModel) {
     let labels = id.param_labels();
 
     scene.fill_rect(layout.br_preset_button(0), 0x504945);
-    scene.text_centered(layout.br_preset_button(0), "PREV", 0xffffff, 2);
+    scene.text_cell(
+        layout.br_preset_button(0),
+        "PREV",
+        0xffffff,
+        2,
+        TextAlign::Center,
+    );
     scene.fill_rect(layout.br_preset_button(1), 0x504945);
-    scene.text_centered(layout.br_preset_button(1), "NEXT", 0xffffff, 2);
+    scene.text_cell(
+        layout.br_preset_button(1),
+        "NEXT",
+        0xffffff,
+        2,
+        TextAlign::Center,
+    );
     let title = format!(
         "{} #{}{}",
         meta.name,
         meta.clipper_index,
         if meta.ported { "" } else { " (soon)" }
     );
-    scene.text(layout.synth_sliders.x, layout.content.y + 12, &title, 0xfbf1c7);
+    let title_anchor = layout.br_preset_button(2);
+    let title_rect = Rect {
+        x: title_anchor.x,
+        y: layout.content.y + 8,
+        w: (layout.synth_sliders.x + layout.synth_sliders.w - title_anchor.x).max(1),
+        h: 40,
+    };
+    scene.text_cell(title_rect, &title, 0xfbf1c7, 2, TextAlign::Left);
 
     scene.fill_rect(layout.synth_oct_down, 0x504945);
     scene.text_centered(layout.synth_oct_down, "OCT-", 0xffffff, 2);
@@ -7817,6 +7847,63 @@ mod tests {
                     "{what}: tag (bottom {tag_bottom}) touches the name (top {name_top})"
                 );
             }
+        }
+    }
+
+    fn overlap_wh(ga: &GlyphQuad, gb: &GlyphQuad) -> (f32, f32) {
+        let (ax0, ay0, ax1, ay1) = glyph_box(ga);
+        let (bx0, by0, bx1, by1) = glyph_box(gb);
+        (
+            ax1.min(bx1) - ax0.max(bx0),
+            ay1.min(by1) - ay0.max(by0),
+        )
+    }
+
+    fn audit_eng_text_slots(scene: &Scene) {
+        for slot in &scene.text_slots {
+            for g in scene.glyphs[slot.glyph_start..slot.glyph_end].iter() {
+                assert!(
+                    inside(g, slot.rect),
+                    "ENG: glyph {:?} spills text slot {:?}",
+                    glyph_box(g),
+                    slot.rect
+                );
+            }
+        }
+        for (i, a) in scene.text_slots.iter().enumerate() {
+            for b in &scene.text_slots[i + 1..] {
+                if a.rect.intersects(b.rect) {
+                    continue;
+                }
+                for ga in scene.glyphs[a.glyph_start..a.glyph_end].iter() {
+                    for gb in scene.glyphs[b.glyph_start..b.glyph_end].iter() {
+                        let (ow, oh) = overlap_wh(ga, gb);
+                        assert!(
+                            !(ow > 1.5 && oh > 1.5),
+                            "ENG: cells {:?} / {:?} glyph overlap",
+                            a.rect,
+                            b.rect
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn engines_page_text_uses_bounded_cells() {
+        for style in [FontStyle::Retro, FontStyle::Smooth] {
+            let mut model = NativeModel::new();
+            model.font_style = style;
+            model.set_mode(UiMode::Eng);
+            model.eng_engine = jambox_core::ClipperEngineId::Lofi as usize;
+            model.status_line = "LOFI #3 — chip sounds".into();
+            let scene = build(&model);
+            audit_eng_text_slots(&scene);
+            assert!(
+                !scene.text_slots.is_empty(),
+                "ENG should record text_cell slots"
+            );
         }
     }
 }

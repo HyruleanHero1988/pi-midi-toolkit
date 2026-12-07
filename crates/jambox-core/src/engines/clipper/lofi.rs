@@ -246,7 +246,7 @@ pub fn lofi_render_block(
                 }
             }
             if q && bits < 16 {
-                let shift = 16 - bits;
+                let _shift = 16 - bits;
                 let step = 1.0 / (1i32 << (15 - bits)) as f32;
                 s = ((s + step * 0.5) / step).round() * step;
             }
