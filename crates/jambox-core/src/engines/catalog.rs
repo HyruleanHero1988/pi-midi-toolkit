@@ -16,6 +16,9 @@ pub const CLIPPER_ACID_PARAM_LABELS: [&'static str; 8] =
 pub const CLIPPER_ANALOG_PARAM_LABELS: [&'static str; 8] =
     ["WAVE", "DTN", "MIX", "NOIS", "CUT", "RES", "DRV", "KTR"];
 
+pub const CLIPPER_STRINGS_PARAM_LABELS: [&'static str; 8] =
+    ["16'", "8'", "4'", "ENS", "CUT", "RATE", "SHP", "RES"];
+
 #[derive(Debug, Clone, Copy)]
 pub struct ClipperEngineCatalogEntry {
     pub id: ClipperEngineId,
@@ -44,7 +47,7 @@ pub const CLIPPER_ENGINE_CATALOG: [ClipperEngineCatalogEntry; 23] = [
     entry(ClipperEngineId::Hybrid, 12, "HYBRID", "Large — 3 osc matrix"),
     entry(ClipperEngineId::Wave, 13, "WAVE", "Medium — WT RAM"),
     entry(ClipperEngineId::Acid, 14, "ACID", "Done"),
-    entry(ClipperEngineId::Strings, 15, "STRINGS", "Medium — ensemble"),
+    entry(ClipperEngineId::Strings, 15, "STRINGS", "Done"),
     entry(ClipperEngineId::Macro, 16, "MACRO", "Large — Plaits-style"),
     entry(ClipperEngineId::Vps, 17, "VPS", "Large — phaseshaping"),
     entry(ClipperEngineId::Terrain, 18, "TERRAIN", "Large — 2D terrain"),
@@ -72,6 +75,7 @@ const fn entry(
                 | ClipperEngineId::Noise
                 | ClipperEngineId::Acid
                 | ClipperEngineId::Analog
+                | ClipperEngineId::Strings
         ),
         effort_note,
     }

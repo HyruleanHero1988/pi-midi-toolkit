@@ -8,9 +8,10 @@ use super::acid::{acid_note_on, acid_render_block};
 use super::analog::{analog_note_on, analog_render_block};
 use super::lofi::{lofi_note_on, lofi_render_block, lofi_step_amp_scale};
 use super::noise::{noise_note_on, noise_render_block};
+use super::strings::{strings_block, strings_note_on, strings_render_block, StringsLfoState};
 use crate::engines::catalog::{
     CLIPPER_ACID_PARAM_LABELS, CLIPPER_ANALOG_PARAM_LABELS, CLIPPER_LOFI_PARAM_LABELS,
-    CLIPPER_NOISE_PARAM_LABELS,
+    CLIPPER_NOISE_PARAM_LABELS, CLIPPER_STRINGS_PARAM_LABELS,
 };
 use crate::engines::BenchReport;
 
@@ -90,6 +91,7 @@ impl ClipperEngineId {
             Self::Noise => CLIPPER_NOISE_PARAM_LABELS,
             Self::Acid => CLIPPER_ACID_PARAM_LABELS,
             Self::Analog => CLIPPER_ANALOG_PARAM_LABELS,
+            Self::Strings => CLIPPER_STRINGS_PARAM_LABELS,
             _ => ["", "", "", "", "", "", "", ""],
         }
     }
@@ -104,6 +106,8 @@ impl ClipperEngineId {
             Self::Acid => [0, 30, 100, 70, 60, 90, 20, 60],
             // SAW + mild detune / mix, open filter (edit defaults)
             Self::Analog => [0, 10, 64, 0, 90, 30, 0, 64],
+            // SOLINA flavour
+            Self::Strings => [40, 127, 70, 100, 92, 50, 0, 10],
             _ => [64; CLIPPER_PARAM_COUNT],
         }
     }
@@ -111,7 +115,7 @@ impl ClipperEngineId {
     pub fn is_ported(self) -> bool {
         matches!(
             self,
-            Self::Lofi | Self::Noise | Self::Acid | Self::Analog
+            Self::Lofi | Self::Noise | Self::Acid | Self::Analog | Self::Strings
         )
     }
 }
@@ -247,6 +251,23 @@ impl Default for AnalogVoiceState {
 }
 
 #[derive(Clone, Copy)]
+pub struct StringsVoiceState {
+    pub ph: [f32; 3],
+    pub ic1: f32,
+    pub ic2: f32,
+}
+
+impl Default for StringsVoiceState {
+    fn default() -> Self {
+        Self {
+            ph: [0.0; 3],
+            ic1: 0.0,
+            ic2: 0.0,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 struct ClipperVoice {
     active: bool,
     channel: u8,
@@ -261,6 +282,7 @@ struct ClipperVoice {
     noise: NoiseVoiceState,
     acid: AcidVoiceState,
     analog: AnalogVoiceState,
+    strings: StringsVoiceState,
 }
 
 impl ClipperVoice {
@@ -320,6 +342,11 @@ impl ClipperVoice {
                 ic2: 0.0,
                 rng: 0x0123_4567,
             },
+            strings: StringsVoiceState {
+                ph: [0.0; 3],
+                ic1: 0.0,
+                ic2: 0.0,
+            },
         }
     }
 }
@@ -329,6 +356,7 @@ pub struct ClipperSynth {
     params: [u8; CLIPPER_PARAM_COUNT],
     voices: [ClipperVoice; MAX_CLIPPER_VOICES],
     scratch: [f32; MAX_CLIPPER_BLOCK],
+    strings_lfo: StringsLfoState,
     sustain: bool,
     level: f32,
     serial: u64,
@@ -352,6 +380,7 @@ impl ClipperSynth {
             params,
             voices: [ClipperVoice::silent(); MAX_CLIPPER_VOICES],
             scratch: [0.0; MAX_CLIPPER_BLOCK],
+            strings_lfo: StringsLfoState::default(),
             sustain: false,
             level: 0.85,
             serial: 0,
@@ -475,6 +504,10 @@ impl ClipperSynth {
                 let from_silence = v.amp < 1e-4;
                 analog_note_on(&mut v.analog, from_silence);
             }
+            ClipperEngineId::Strings => {
+                let from_silence = v.amp < 1e-4;
+                strings_note_on(&mut v.strings, from_silence);
+            }
             _ => {}
         }
     }
@@ -532,6 +565,10 @@ impl ClipperSynth {
         let rel = Self::env_step(self.release_sec.max(ctx.release_sec), sr);
         let sus = self.sustain_level.clamp(0.0, 1.0);
         let gain = self.level * ctx.live_gain;
+
+        if self.engine == ClipperEngineId::Strings {
+            strings_block(&mut self.strings_lfo, self.params[5], sr, n);
+        }
 
         for v in self.voices.iter_mut() {
             if !v.active {
@@ -601,6 +638,15 @@ impl ClipperSynth {
                 ),
                 ClipperEngineId::Analog => analog_render_block(
                     &mut v.analog,
+                    &self.params,
+                    note,
+                    sr,
+                    adsr,
+                    &mut self.scratch[..n],
+                ),
+                ClipperEngineId::Strings => strings_render_block(
+                    &mut v.strings,
+                    &self.strings_lfo,
                     &self.params,
                     note,
                     sr,
@@ -742,6 +788,28 @@ mod tests {
             "ANALOG should produce audible output, peak={peak}"
         );
     }
+
+    #[test]
+    fn strings_bench_headroom_pi4_block() {
+        let r = bench_strings(48_000, 256, 3.0, 8);
+        eprintln!(
+            "clipper strings bench: {:.2}% CPU worst {:.0}µs / {:.0}µs",
+            r.cpu_percent_one_core, r.worst_block_us, r.block_us_budget
+        );
+        assert!(
+            r.cpu_percent_one_core < 80.0,
+            "STRINGS should fit Pi 4 budget"
+        );
+    }
+
+    #[test]
+    fn strings_renders_nonzero() {
+        let peak = render_peak(ClipperEngineId::Strings);
+        assert!(
+            peak > 1e-4,
+            "STRINGS should produce audible output, peak={peak}"
+        );
+    }
 }
 
 fn bench_clipper(
@@ -815,4 +883,8 @@ pub fn bench_acid(sample_rate: u32, block: usize, seconds: f64, voices: u8) -> B
 
 pub fn bench_analog(sample_rate: u32, block: usize, seconds: f64, voices: u8) -> BenchReport {
     bench_clipper(ClipperEngineId::Analog, sample_rate, block, seconds, voices)
+}
+
+pub fn bench_strings(sample_rate: u32, block: usize, seconds: f64, voices: u8) -> BenchReport {
+    bench_clipper(ClipperEngineId::Strings, sample_rate, block, seconds, voices)
 }
