@@ -17,8 +17,8 @@ pub use catalog::{
     CLIPPER_ANALOG_PARAM_LABELS, CLIPPER_DIGITAL_PARAM_LABELS, CLIPPER_ENGINE_COUNT,
     CLIPPER_DRAWBAR_PARAM_LABELS, CLIPPER_FORMANT_PARAM_LABELS, CLIPPER_LOFI_PARAM_LABELS,
     CLIPPER_NOISE_PARAM_LABELS, CLIPPER_PHASE_PARAM_LABELS, CLIPPER_STRINGS_PARAM_LABELS,
-    CLIPPER_JUNO_PARAM_LABELS, CLIPPER_TRIO_PARAM_LABELS, CLIPPER_VPS_PARAM_LABELS,
-    CLIPPER_WAVE_PARAM_LABELS, KEYS_BACKEND_COUNT,
+    CLIPPER_JUNO_PARAM_LABELS, CLIPPER_TERRAIN_PARAM_LABELS, CLIPPER_TRIO_PARAM_LABELS,
+    CLIPPER_VPS_PARAM_LABELS, CLIPPER_WAVE_PARAM_LABELS, KEYS_BACKEND_COUNT,
 };
 pub use clipper::{
     pack_clipper_param, unpack_clipper_param, ClipperEngineId, ClipperSynth, CLIPPER_PARAM_COUNT,
@@ -140,6 +140,16 @@ pub fn bench_clipper_vps(
     voices: u8,
 ) -> BenchReport {
     clipper::bench_vps(sample_rate, block, seconds, voices)
+}
+
+/// Offline CPU benchmark for Clipper TERRAIN (no audio device).
+pub fn bench_clipper_terrain(
+    sample_rate: u32,
+    block: usize,
+    seconds: f64,
+    voices: u8,
+) -> BenchReport {
+    clipper::bench_terrain(sample_rate, block, seconds, voices)
 }
 
 #[derive(Debug, Clone, Copy)]
