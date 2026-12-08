@@ -3,76 +3,28 @@
  * Copyright (C) 2026 3dSam (Clipper)
  *
  * TB-303-style bass: polyBLEP saw/square → four-pole ladder → HPF + drive.
- * Filter envelope + accent / sweep capacitor match eng_acid.c intent; PiDI
- * uses f32 (not Q15) and remains polyphonic (Clipper ACID is mono).
+ * Fixed-point Q15/Q32 math matches eng_acid.c (Clipper 0.2).
+ * Clipper ACID is mono; PiDI still allocates poly voices (host choice).
  */
 
 #![allow(dead_code)]
 
-use crate::osc::{pulse_polyblep, saw_polyblep};
-
+use super::q15::{
+    acid_block_k, clamp_i32, hy_saw, ladder_coef, ladder_tick, mulq15, pitch_inc_host, q15_to_f32,
+    softclip, voice_fs, CLIPPER_CTL,
+};
 use super::synth::AcidVoiceState;
-
-#[inline]
-fn softclip_f(x: f32) -> f32 {
-    x.tanh()
-}
-
-#[inline]
-fn cutoff_hz(index: f32) -> f32 {
-    let t = index.clamp(0.0, 127.0) / 127.0;
-    30.0 * (16000.0_f32 / 30.0).powf(t)
-}
-
-/// Per-block exponential decay factor approximating Clipper DECAY_K^32.
-fn block_decay(idx: f32, block: usize, sample_rate: f32) -> f32 {
-    // Clipper: 5 ms .. 4 s to -60 dB (~e^-6.9)
-    let t = (idx.clamp(0.0, 127.0) / 127.0).clamp(0.0, 1.0);
-    let ms = 5.0 * 800f32.powf(t);
-    let samples = (ms / 1000.0) * sample_rate.max(8000.0);
-    (-6.9 * block as f32 / samples.max(1.0)).exp()
-}
-
-/// Zero-delay feedback Moog-style ladder (f32 TPT approximation).
-#[inline]
-fn ladder_tick(x: f32, g: f32, k: f32, s: &mut [f32; 4]) -> f32 {
-    let g = g.clamp(1e-5, 0.75);
-    let g2 = g * g;
-    let g4 = g2 * g2;
-    let h = 1.0 - g;
-    let inv = 1.0 / (1.0 + k * g4);
-
-    let mut input = x.clamp(-4.0, 4.0);
-    input += input * (k * 0.5); // passband compensation
-
-    let mut ss = g * s[0] + s[1];
-    ss = g * ss + s[2];
-    ss = g * ss + s[3];
-    ss *= h;
-
-    let y = (g4 * input + ss) * inv;
-    let mut u = input - k * y;
-    u = softclip_f(u * 0.5) * 2.0; // tanh at input pair
-
-    for stage in s.iter_mut() {
-        let v = g * (u - *stage);
-        let lp = v + *stage;
-        *stage = lp + v;
-        u = lp;
-    }
-    u
-}
 
 pub fn acid_note_on(v: &mut AcidVoiceState, velocity: u8, from_silence: bool) {
     let accent = velocity >= 120;
     if from_silence {
-        v.ph = 0.0;
-        v.ladder = [0.0; 4];
-        v.hp = 0.0;
-        v.sweep = 0.0;
+        v.ph = 0;
+        v.ladder = [0; 4];
+        v.hp = 0;
+        v.sweep = 0;
     }
-    v.fenv = 1.0;
-    v.aenv = if accent { 1.0 } else { 0.0 };
+    v.fenv = 32767;
+    v.aenv = if accent { 32767 } else { 0 };
     v.accent = accent;
     v.velocity = velocity;
 }
@@ -85,79 +37,152 @@ pub fn acid_render_block(
     amp: f32,
     out: &mut [f32],
 ) {
-    if amp <= 1e-6 {
+    if amp <= 1e-6 || out.is_empty() {
         return;
     }
-    let n = out.len();
-    if n == 0 {
-        return;
-    }
-    let sr = sample_rate.max(8000.0);
-    let square = params[0] >= 1;
-    let cut0 = params[1] as f32;
-    let res0 = params[2] as f32;
-    let env_amt = params[3] as f32 / 127.0;
-    let dec = params[4] as f32;
-    let acc_amt = params[5] as f32 / 127.0;
-    let dist = params[6] as f32 / 127.0;
-    let swp_amt = params[7] as f32 / 127.0;
-
-    // Envelopes once per block (Clipper CTL-rate)
-    let f_idx = if v.accent {
-        60.0
+    let host_sr = sample_rate.max(8000.0).round() as u32;
+    let sq = params[0] >= 1;
+    let dist = params[6] as i32;
+    let dg = 32768 + dist * 1024;
+    let dw = dist * 258;
+    let acc_amt = if v.accent {
+        params[5] as i32 * 258
     } else {
-        50.0 + dec * 3.0 / 5.0
+        0
     };
-    v.fenv *= block_decay(f_idx, n, sr);
-    v.aenv *= block_decay(55.0, n, sr);
-    // Sweep capacitor
-    v.sweep += (v.aenv - v.sweep) * (1.0 / 16.0) - v.sweep * (1.0 / 512.0);
-    v.sweep = v.sweep.clamp(0.0, 1.0);
 
-    let accent_boost = if v.accent { acc_amt } else { 0.0 };
-    let cut = cut0
-        + v.fenv * env_amt * 127.0 * 0.7
-        + v.aenv * accent_boost * 40.0
-        + v.sweep * swp_amt * 40.0;
-    let res = (res0 + v.aenv * params[5] as f32 * 0.15).clamp(0.0, 118.0);
-    let fc = cutoff_hz(cut);
-    // g ≈ tan(π fc / sr) / (1+…) style one-pole coef for ladder stages
-    let g = (std::f32::consts::PI * fc.min(0.45 * sr) / sr).tan().clamp(1e-5, 0.75);
-    let k = (res / 127.0) * 4.0;
+    let pitch16 = (note * 16.0).round() as i32;
+    let inc = pitch_inc_host(clamp_i32(pitch16, 0, 2047) as u32, host_sr);
+    let amp_q = (amp * 32767.0).round().clamp(0.0, 32767.0) as i32;
 
-    let hz = 440.0 * 2f32.powf((note - 69.0) / 12.0);
-    let inc = (hz / sr).clamp(0.0, 0.49);
     let mut ph = v.ph;
-    let mut ladder = v.ladder;
+    let mut ls = v.ladder;
+    let mut fenv = v.fenv;
+    let mut aenv = v.aenv;
+    let mut swp = v.sweep;
     let mut hp = v.hp;
+    // Envelope / coef refresh every Clipper CTL samples (eng_acid.c block rate).
+    let refresh = |fenv: &mut i32, aenv: &mut i32, swp: &mut i32| -> (super::q15::LadderCoef, i32) {
+        let f_idx = if v.accent {
+            60u32
+        } else {
+            50 + (params[4] as u32) * 3 / 5
+        };
+        *fenv = ((*fenv as i64 * acid_block_k(f_idx) as i64) >> 16) as i32;
+        *aenv = ((*aenv as i64 * acid_block_k(55) as i64) >> 16) as i32;
+        *swp += ((*aenv - *swp) >> 4) - (*swp >> 9);
+        *swp = clamp_i32(*swp, 0, 32767);
+        let cut = ((params[1] as i32) << 8)
+            + ((*fenv * params[3] as i32) >> 8)
+            + ((*aenv * (acc_amt >> 7)) >> 10)
+            + ((*swp * params[7] as i32) >> 9);
+        let res = clamp_i32(params[2] as i32 + ((*aenv * params[5] as i32) >> 17), 0, 118);
+        let gain = 32767 + if v.accent { (*aenv >> 2) + 8192 } else { 0 };
+        (ladder_coef(cut, res), gain)
+    };
 
-    let gain = 1.0 + if v.accent { v.aenv * 0.25 + 0.25 } else { 0.0 };
-    let voice_gain = 0.32 * amp * gain;
-    let dg = 1.0 + dist * 3.0;
+    let (mut lad, mut gain) = refresh(&mut fenv, &mut aenv, &mut swp);
+    let mut ctl_left = CLIPPER_CTL as usize;
 
     for sample in out.iter_mut() {
-        let osc = if square {
-            // ~45% pulse like Clipper (0x73333333 / 2^32 ≈ 0.45)
-            pulse_polyblep(ph, inc, 0.45)
-        } else {
-            saw_polyblep(ph, inc)
-        };
-        ph += inc;
-        if ph >= 1.0 {
-            ph -= 1.0;
+        if ctl_left == 0 {
+            (lad, gain) = refresh(&mut fenv, &mut aenv, &mut swp);
+            ctl_left = CLIPPER_CTL as usize;
         }
+        ctl_left -= 1;
 
-        let mut s = ladder_tick(osc, g, k, &mut ladder);
-        hp += (s - hp) * (1.0 / 512.0); // ~14 Hz HPF
+        let mut s = if sq {
+            (hy_saw(ph, inc) - hy_saw(ph.wrapping_add(0x7333_3333), inc)) >> 1
+        } else {
+            hy_saw(ph, inc)
+        };
+        ph = ph.wrapping_add(inc);
+        s = ladder_tick(&lad, s, &mut ls);
+        hp += (s - hp) >> 9;
         s -= hp;
-        if dist > 0.0 {
-            let driven = softclip_f(s * dg);
-            s += (driven - s) * dist;
+        if dist != 0 {
+            s += mulq15(
+                softclip(((s >> 2) * (dg >> 2)) >> 11) - s,
+                dw,
+            );
         }
-        *sample += s * voice_gain;
+        let o = mulq15(mulq15(mulq15(s, gain), amp_q), voice_fs()) << 1;
+        *sample += q15_to_f32(o);
     }
 
     v.ph = ph;
-    v.ladder = ladder;
+    v.ladder = ls;
+    v.fenv = fenv;
+    v.aenv = aenv;
+    v.sweep = swp;
     v.hp = hp;
+}
+
+/// Clipper factory presets (edit params only).
+pub const ACID_PRESETS: &[(&str, [u8; 8])] = &[
+    ("ACID LINE", [0, 30, 100, 70, 60, 90, 20, 60]),
+    ("SQUELCH", [0, 24, 115, 90, 50, 127, 50, 100]),
+    ("SQR ACID", [1, 34, 95, 60, 70, 80, 30, 50]),
+    ("DEEP 303", [0, 20, 70, 40, 90, 60, 10, 30]),
+    ("RUBBER", [0, 40, 80, 50, 40, 70, 0, 40]),
+    ("DIST ACID", [0, 28, 108, 80, 55, 110, 110, 90]),
+    ("ACID LEAD", [0, 50, 90, 60, 70, 70, 40, 60]),
+    ("BUBBLE", [1, 44, 112, 40, 30, 100, 0, 80]),
+    ("ACID HOUSE", [0, 36, 104, 64, 56, 100, 30, 70]),
+    ("SQR SQUELCH", [1, 26, 118, 90, 46, 127, 40, 110]),
+    ("SOFT 303", [0, 40, 60, 40, 80, 50, 0, 30]),
+    ("ACID ARP", [0, 40, 100, 70, 50, 90, 20, 60]),
+    ("SLIDE BASS", [0, 30, 90, 50, 70, 70, 10, 40]),
+    ("FUZZ ACID", [0, 32, 110, 80, 50, 110, 127, 90]),
+    ("LOW 303", [0, 18, 80, 50, 80, 60, 20, 40]),
+    ("SQR LEAD", [1, 56, 80, 50, 70, 60, 30, 40]),
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::q15::{acid_block_k, ladder_coef, ladder_tick};
+
+    #[test]
+    fn acid_block_k_monotonic() {
+        let a = acid_block_k(0);
+        let b = acid_block_k(64);
+        let c = acid_block_k(127);
+        assert!(a < b && b < c);
+        assert!(c < 65536);
+    }
+
+    #[test]
+    fn ladder_tick_finite() {
+        let c = ladder_coef(40 << 8, 100);
+        let mut s = [0i32; 4];
+        let y = ladder_tick(&c, 10000, &mut s);
+        assert!(y.abs() < 200_000);
+    }
+
+    #[test]
+    fn acid_render_nonzero() {
+        let mut v = AcidVoiceState::default();
+        acid_note_on(&mut v, 127, true);
+        let mut out = [0.0f32; 64];
+        acid_render_block(
+            &mut v,
+            &[0, 30, 100, 70, 60, 90, 20, 60],
+            36.0,
+            44100.0,
+            1.0,
+            &mut out,
+        );
+        assert!(out.iter().any(|s| s.abs() > 1e-6));
+    }
+
+    #[test]
+    fn accent_restarts_aenv() {
+        let mut v = AcidVoiceState::default();
+        acid_note_on(&mut v, 100, true);
+        assert_eq!(v.aenv, 0);
+        acid_note_on(&mut v, 127, false);
+        assert_eq!(v.aenv, 32767);
+        assert!(v.accent);
+    }
 }

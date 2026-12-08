@@ -209,12 +209,12 @@ impl Default for NoiseVoiceState {
 
 #[derive(Clone, Copy)]
 pub struct AcidVoiceState {
-    pub ph: f32,
-    pub ladder: [f32; 4],
-    pub hp: f32,
-    pub fenv: f32,
-    pub aenv: f32,
-    pub sweep: f32,
+    pub ph: u32,
+    pub ladder: [i32; 4],
+    pub hp: i32,
+    pub fenv: i32,
+    pub aenv: i32,
+    pub sweep: i32,
     pub accent: bool,
     pub velocity: u8,
 }
@@ -222,12 +222,12 @@ pub struct AcidVoiceState {
 impl Default for AcidVoiceState {
     fn default() -> Self {
         Self {
-            ph: 0.0,
-            ladder: [0.0; 4],
-            hp: 0.0,
-            fenv: 1.0,
-            aenv: 0.0,
-            sweep: 0.0,
+            ph: 0,
+            ladder: [0; 4],
+            hp: 0,
+            fenv: 32767,
+            aenv: 0,
+            sweep: 0,
             accent: false,
             velocity: 0,
         }
@@ -330,12 +330,12 @@ impl ClipperVoice {
                 drift: 0,
             },
             acid: AcidVoiceState {
-                ph: 0.0,
-                ladder: [0.0; 4],
-                hp: 0.0,
-                fenv: 1.0,
-                aenv: 0.0,
-                sweep: 0.0,
+                ph: 0,
+                ladder: [0; 4],
+                hp: 0,
+                fenv: 32767,
+                aenv: 0,
+                sweep: 0,
                 accent: false,
                 velocity: 0,
             },
