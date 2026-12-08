@@ -23,6 +23,7 @@ use super::terrain::{terrain_note_on, terrain_render_block, terrain_spread};
 use super::macro_osc::{macro_block, macro_note_on, macro_render_block, macro_spread};
 use super::vector::{vector_note_on, vector_render_block_model, vector_spread};
 use super::wseq::{wseq_note_on, wseq_render_block, wseq_spread};
+use super::phys::{phys_note_on, phys_render_block, PhysArena};
 use super::noise::{noise_note_on, noise_render_block};
 use super::phase::{phase_note_on, phase_render_block, phase_spread};
 use super::strings::{
@@ -34,7 +35,7 @@ use crate::engines::catalog::{
     CLIPPER_LOFI_PARAM_LABELS, CLIPPER_NOISE_PARAM_LABELS, CLIPPER_PHASE_PARAM_LABELS,
     CLIPPER_MACRO_PARAM_LABELS, CLIPPER_STRINGS_PARAM_LABELS, CLIPPER_TERRAIN_PARAM_LABELS,
     CLIPPER_TRIO_PARAM_LABELS, CLIPPER_VECTOR_PARAM_LABELS, CLIPPER_VPS_PARAM_LABELS,
-    CLIPPER_WAVE_PARAM_LABELS, CLIPPER_WSEQ_PARAM_LABELS,
+    CLIPPER_WAVE_PARAM_LABELS, CLIPPER_PHYS_PARAM_LABELS, CLIPPER_WSEQ_PARAM_LABELS,
 };
 use crate::engines::BenchReport;
 
@@ -127,6 +128,7 @@ impl ClipperEngineId {
             Self::Macro => CLIPPER_MACRO_PARAM_LABELS,
             Self::Vector => CLIPPER_VECTOR_PARAM_LABELS,
             Self::Wseq => CLIPPER_WSEQ_PARAM_LABELS,
+            Self::Phys => CLIPPER_PHYS_PARAM_LABELS,
             _ => ["", "", "", "", "", "", "", ""],
         }
     }
@@ -167,6 +169,8 @@ impl ClipperEngineId {
             Self::Vector => [2, 7, 14, 9, 64, 64, 1, 100],
             // WAVE STEPS
             Self::Wseq => [0, 40, 20, 0, 0, 64, 110, 10],
+            // BELL TREE
+            Self::Phys => [0, 70, 100, 106, 12, 100, 0, 6],
             _ => [64; CLIPPER_PARAM_COUNT],
         }
     }
@@ -191,6 +195,7 @@ impl ClipperEngineId {
                 | Self::Macro
                 | Self::Vector
                 | Self::Wseq
+                | Self::Phys
         )
     }
 }
@@ -566,6 +571,21 @@ impl Default for VectorVoiceState {
 }
 
 #[derive(Clone, Copy)]
+pub struct PhysVoiceState {
+    pub slot: u8,
+    pub model: u8,
+}
+
+impl Default for PhysVoiceState {
+    fn default() -> Self {
+        Self {
+            slot: 0xFF,
+            model: 0xFF,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 pub struct WseqVoiceState {
     pub ph: [u32; 3],
     pub s: [i32; 8],
@@ -608,6 +628,7 @@ struct ClipperVoice {
     macro_osc: MacroVoiceState,
     vector: VectorVoiceState,
     wseq: WseqVoiceState,
+    phys: PhysVoiceState,
 }
 
 impl ClipperVoice {
@@ -639,6 +660,7 @@ impl ClipperVoice {
             macro_osc: MacroVoiceState::default(),
             vector: VectorVoiceState::default(),
             wseq: WseqVoiceState::default(),
+            phys: PhysVoiceState::default(),
         }
     }
 }
@@ -657,6 +679,8 @@ pub struct ClipperSynth {
     drawbar: DrawbarTrkState,
     /// Per-part MACRO swarm tick (`mac_t`).
     macro_shared: MacroSharedState,
+    /// PHYS DaisySP/Rings arena (3 slots; 2 for SYMP).
+    phys_arena: PhysArena,
     /// Clipper `V_UNISON` voice count (1 = poly / mono single; 2..=8 stacks).
     unison_n: u8,
     /// LCG seed for `unison_spread` (Clipper `voice.c`).
@@ -691,6 +715,7 @@ impl ClipperSynth {
             formant_nz: 0x2545_F491u32 as i32,
             drawbar: DrawbarTrkState::default(),
             macro_shared: MacroSharedState::default(),
+            phys_arena: PhysArena::default(),
             unison_n: 1,
             unison_seed: 0x0123_4567,
             filter_model: FM_SVF,
@@ -727,6 +752,7 @@ impl ClipperSynth {
         self.engine = id;
         self.params = id.default_params();
         self.filter_model = FM_SVF;
+        self.phys_arena = PhysArena::default();
     }
 
     pub fn set_filter_model(&mut self, model: i32) {
@@ -846,15 +872,58 @@ impl ClipperSynth {
         };
         for ui in 0..nv {
             let slot = self.alloc_voice();
+            // Precompute PHYS arena index before exclusive borrow of `voices[slot]`.
+            let phys_arena_slot = if self.engine == ClipperEngineId::Phys {
+                let md = self.params[0] % 4;
+                let poly = if md == 3 { 2usize } else { 3usize };
+                let mut arena_slot = 0u8;
+                let mut found = false;
+                for s in 0..poly {
+                    let used = self.voices.iter().enumerate().any(|(vi, ov)| {
+                        vi != slot && ov.active && ov.phys.slot == s as u8
+                    });
+                    if !used {
+                        arena_slot = s as u8;
+                        found = true;
+                        break;
+                    }
+                }
+                if !found {
+                    arena_slot = 0;
+                }
+                Some(arena_slot)
+            } else {
+                None
+            };
+            {
+                let v = &mut self.voices[slot];
+                *v = ClipperVoice::silent();
+                v.active = true;
+                v.channel = channel;
+                v.note = note;
+                v.recorded = recorded;
+                v.target = voice_target;
+                v.amp = 0.0;
+            }
+            if self.engine == ClipperEngineId::Phys {
+                let arena_slot = phys_arena_slot.unwrap_or(0) as usize;
+                self.unison_seed = self
+                    .unison_seed
+                    .wrapping_mul(1_664_525)
+                    .wrapping_add(1_013_904_223);
+                let seed = self.unison_seed;
+                phys_note_on(
+                    &mut self.phys_arena,
+                    &mut self.voices[slot].phys,
+                    &self.params,
+                    arena_slot,
+                    true,
+                    seed,
+                );
+            }
             let v = &mut self.voices[slot];
-            *v = ClipperVoice::silent();
-            v.active = true;
-            v.channel = channel;
-            v.note = note;
-            v.recorded = recorded;
-            v.target = voice_target;
-            v.amp = 0.0;
             match self.engine {
+                ClipperEngineId::Phys => {}
                 ClipperEngineId::Lofi => lofi_note_on(&mut v.lofi, self.params[3]),
                 ClipperEngineId::Noise => noise_note_on(&mut v.noise, note),
                 ClipperEngineId::Acid => {
@@ -1078,6 +1147,7 @@ impl ClipperSynth {
                 | ClipperEngineId::Macro
                 | ClipperEngineId::Vector
                 | ClipperEngineId::Wseq
+                | ClipperEngineId::Phys
         ) {
             if n <= MAX_CLIPPER_BLOCK {
                 for v in self.voices.iter_mut() {
@@ -1109,95 +1179,119 @@ impl ClipperSynth {
                     if self.engine == ClipperEngineId::Macro {
                         macro_block(&mut self.macro_shared);
                     }
-                    for v in self.voices.iter_mut() {
-                        if !v.active {
-                            continue;
-                        }
-                        let note = v.note as f32 + 12.0 * (ctx.pitch_mul.log2());
-                        let adsr = v.amp * gain;
-                        self.scratch[..chunk].fill(0.0);
-                        match self.engine {
-                            ClipperEngineId::Drawbar => drawbar_render_block(
-                                &mut v.drawbar,
-                                &self.drawbar,
-                                note,
-                                sr,
-                                adsr,
-                                &mut self.drawbar_acc[..chunk],
-                                &mut self.scratch[..chunk],
-                            ),
-                            ClipperEngineId::Trio => trio_render_block(
-                                &mut v.trio,
-                                &self.params,
-                                note,
-                                sr,
-                                adsr,
-                                &mut self.scratch[..chunk],
-                            ),
-                            ClipperEngineId::Wave => wave_render_block_model(
-                                &mut v.wave,
-                                &self.params,
-                                note,
-                                sr,
-                                adsr,
-                                self.filter_model,
-                                &mut self.scratch[..chunk],
-                            ),
-                            ClipperEngineId::Juno => juno_render_block(
-                                &mut v.juno,
-                                &self.params,
-                                note,
-                                sr,
-                                adsr,
-                                &mut self.scratch[..chunk],
-                            ),
-                            ClipperEngineId::Vps => vps_render_block(
-                                &mut v.vps,
-                                &self.params,
-                                note,
-                                sr,
-                                adsr,
-                                &mut self.scratch[..chunk],
-                            ),
-                            ClipperEngineId::Terrain => terrain_render_block(
-                                &mut v.terrain,
-                                &self.params,
-                                note,
-                                sr,
-                                adsr,
-                                &mut self.scratch[..chunk],
-                            ),
-                            ClipperEngineId::Macro => macro_render_block(
-                                &mut v.macro_osc,
-                                &self.macro_shared,
-                                &self.params,
-                                note,
-                                sr,
-                                adsr,
-                                &mut self.scratch[..chunk],
-                            ),
-                            ClipperEngineId::Vector => vector_render_block_model(
-                                &mut v.vector,
-                                &self.params,
-                                note,
-                                sr,
-                                adsr,
-                                self.filter_model,
-                                &mut self.scratch[..chunk],
-                            ),
-                            ClipperEngineId::Wseq => wseq_render_block(
-                                &mut v.wseq,
-                                &self.params,
-                                note,
-                                sr,
-                                adsr,
-                                &mut self.scratch[..chunk],
-                            ),
-                            _ => {}
-                        }
-                        for i in 0..chunk {
-                            left[off + i] += self.scratch[i];
-                            right[off + i] += self.scratch[i];
+                    // Disjoint field borrows for PHYS arena + voice state.
+                    let engine = self.engine;
+                    let params = self.params;
+                    let pitch_mul = ctx.pitch_mul;
+                    let filter_model = self.filter_model;
+                    {
+                        let phys_arena = &mut self.phys_arena;
+                        let scratch = &mut self.scratch;
+                        let drawbar = &self.drawbar;
+                        let drawbar_acc = &mut self.drawbar_acc;
+                        let macro_shared = &self.macro_shared;
+                        for v in self.voices.iter_mut() {
+                            if !v.active {
+                                continue;
+                            }
+                            let note = v.note as f32 + 12.0 * (pitch_mul.log2());
+                            let adsr = v.amp * gain;
+                            let vel = ((v.target * 127.0).round() as u8).max(1);
+                            scratch[..chunk].fill(0.0);
+                            match engine {
+                                ClipperEngineId::Drawbar => drawbar_render_block(
+                                    &mut v.drawbar,
+                                    drawbar,
+                                    note,
+                                    sr,
+                                    adsr,
+                                    &mut drawbar_acc[..chunk],
+                                    &mut scratch[..chunk],
+                                ),
+                                ClipperEngineId::Trio => trio_render_block(
+                                    &mut v.trio,
+                                    &params,
+                                    note,
+                                    sr,
+                                    adsr,
+                                    &mut scratch[..chunk],
+                                ),
+                                ClipperEngineId::Wave => wave_render_block_model(
+                                    &mut v.wave,
+                                    &params,
+                                    note,
+                                    sr,
+                                    adsr,
+                                    filter_model,
+                                    &mut scratch[..chunk],
+                                ),
+                                ClipperEngineId::Juno => juno_render_block(
+                                    &mut v.juno,
+                                    &params,
+                                    note,
+                                    sr,
+                                    adsr,
+                                    &mut scratch[..chunk],
+                                ),
+                                ClipperEngineId::Vps => vps_render_block(
+                                    &mut v.vps,
+                                    &params,
+                                    note,
+                                    sr,
+                                    adsr,
+                                    &mut scratch[..chunk],
+                                ),
+                                ClipperEngineId::Terrain => terrain_render_block(
+                                    &mut v.terrain,
+                                    &params,
+                                    note,
+                                    sr,
+                                    adsr,
+                                    &mut scratch[..chunk],
+                                ),
+                                ClipperEngineId::Macro => macro_render_block(
+                                    &mut v.macro_osc,
+                                    macro_shared,
+                                    &params,
+                                    note,
+                                    sr,
+                                    adsr,
+                                    &mut scratch[..chunk],
+                                ),
+                                ClipperEngineId::Vector => vector_render_block_model(
+                                    &mut v.vector,
+                                    &params,
+                                    note,
+                                    sr,
+                                    adsr,
+                                    filter_model,
+                                    &mut scratch[..chunk],
+                                ),
+                                ClipperEngineId::Wseq => wseq_render_block(
+                                    &mut v.wseq,
+                                    &params,
+                                    note,
+                                    sr,
+                                    adsr,
+                                    &mut scratch[..chunk],
+                                ),
+                                ClipperEngineId::Phys => phys_render_block(
+                                    phys_arena,
+                                    &mut v.phys,
+                                    &params,
+                                    note,
+                                    vel,
+                                    sr,
+                                    adsr,
+                                    0,
+                                    &mut scratch[..chunk],
+                                ),
+                                _ => {}
+                            }
+                            for i in 0..chunk {
+                                left[off + i] += scratch[i];
+                                right[off + i] += scratch[i];
+                            }
                         }
                     }
                     off += chunk;
@@ -1321,7 +1415,8 @@ impl ClipperSynth {
                     | ClipperEngineId::Terrain
                     | ClipperEngineId::Macro
                     | ClipperEngineId::Vector
-                    | ClipperEngineId::Wseq => {}
+                    | ClipperEngineId::Wseq
+                    | ClipperEngineId::Phys => {}
                     _ => {}
                 }
                 for i in 0..n {
@@ -1733,9 +1828,21 @@ mod tests {
     #[test]
     fn wseq_renders_nonzero() {
         let peak = render_peak(ClipperEngineId::Wseq);
+        assert!(peak > 1e-4, "WSEQ peak {peak}");
+    }
+
+    #[test]
+    fn phys_bench_headroom_pi4_block() {
+        let r = bench_phys(48_000, 256, 3.0, 3);
+        assert!(r.cpu_percent_one_core.is_finite());
+    }
+
+    #[test]
+    fn phys_renders_nonzero() {
+        let peak = render_peak(ClipperEngineId::Phys);
         assert!(
             peak > 1e-4,
-            "WSEQ should produce audible output, peak={peak}"
+            "PHYS should produce audible output, peak={peak}"
         );
     }
 }
@@ -1863,4 +1970,8 @@ pub fn bench_vector(sample_rate: u32, block: usize, seconds: f64, voices: u8) ->
 
 pub fn bench_wseq(sample_rate: u32, block: usize, seconds: f64, voices: u8) -> BenchReport {
     bench_clipper(ClipperEngineId::Wseq, sample_rate, block, seconds, voices)
+}
+
+pub fn bench_phys(sample_rate: u32, block: usize, seconds: f64, voices: u8) -> BenchReport {
+    bench_clipper(ClipperEngineId::Phys, sample_rate, block, seconds, voices)
 }
