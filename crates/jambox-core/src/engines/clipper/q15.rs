@@ -120,6 +120,11 @@ pub fn osc_saw(ph: u32, inc: u32) -> i32 {
     ((ph >> 16) as i32 - 32768) - blep(ph, inc)
 }
 
+#[inline]
+pub fn osc_pulse(ph: u32, inc: u32, pw: u32) -> i32 {
+    (osc_saw(ph, inc) - osc_saw(ph.wrapping_add(pw), inc)) >> 1
+}
+
 /// Naive triangle (`dsp.c` `osc_tri`).
 #[inline]
 pub fn osc_tri(ph: u32) -> i32 {
