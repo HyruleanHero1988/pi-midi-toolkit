@@ -4,21 +4,16 @@
  * Copyright (C) 2026 3dSam (Clipper)
  *
  * Two band-limited oscillators (saw / square / tri / sine / PWM), noise,
- * drive, and a trapezoidal / Moog low-pass.
+ * drive, and Clipper FX > FILTER > MODL (`fmod_coef` / `fmod_tick`).
  * Fixed-point Q15/Q32 math matches eng_analog.c (Clipper 0.2 / 0.9 / 1.2).
- *
- * Filter MODEL (`P_FMODEL` / `fmod_tick`): this port implements the groovebox
- * default SVF (`tsvf_lp`) and the MOOG ladder path (`ladder_tick >> 1`).
- * Remaining `fmod_tick` models (MS20, DIODE, SEM, NOTCH, BP, HP) are the same
- * standing gap as WAVE — not ported here.
  */
 
 #![allow(dead_code)]
 
 use super::q15::{
-    clamp_i32, ladder_coef, ladder_tick, mulq15, noise32, osc_pulse, osc_saw, osc_sine, osc_tri_bl,
-    pitch_inc_host, q15_to_f32, soft_knee, softclip, tsvf_coef_q_sr, tsvf_lp_q, uni_turns,
-    voice_fs, FM_MOOG, FM_SVF,
+    clamp_i32, fm_model_clamp, fmod_coef, fmod_tick, mulq15, noise32, osc_pulse, osc_saw, osc_sine,
+    osc_tri_bl, pitch_inc_host, q15_to_f32, soft_knee, softclip, tsvf_lp_q, uni_turns, voice_fs,
+    FM_SVF,
 };
 use super::synth::AnalogVoiceState;
 
@@ -50,7 +45,7 @@ pub fn analog_spread(v: &mut AnalogVoiceState, r: u32, pitch16: i32, det_cents: 
 }
 
 /// Render into `out` as f32. `amp` is PiDI ADSR × level in 0..1 → Q15.
-/// `filter_model`: Clipper `FM_*` (`FM_SVF` default; `FM_MOOG` uses ladder).
+/// Default MODEL is Clipper groovebox `FM_SVF`.
 pub fn analog_render_block(
     v: &mut AnalogVoiceState,
     params: &[u8; 8],
@@ -62,7 +57,7 @@ pub fn analog_render_block(
     analog_render_block_model(v, params, note, sample_rate, amp, FM_SVF, out);
 }
 
-/// Same as [`analog_render_block`] with explicit Clipper filter MODEL.
+/// Same as [`analog_render_block`] with explicit Clipper `P_FMODEL` (`FM_*`).
 pub fn analog_render_block_model(
     v: &mut AnalogVoiceState,
     params: &[u8; 8],
@@ -76,7 +71,6 @@ pub fn analog_render_block_model(
         return;
     }
     let host_sr = sample_rate.max(8000.0).round() as u32;
-    let sr = sample_rate.max(8000.0);
 
     let wave = params[0] as u32;
     let det = params[1] as i32;
@@ -111,20 +105,13 @@ pub fn analog_render_block_model(
     // m->shape default 64<<8 → pw = 0x80000000 (50%).
     let pw = 0x8000_0000u32;
 
-    let model = if filter_model == FM_MOOG {
-        FM_MOOG
-    } else {
-        // MS20/DIODE/SEM/NOTCH/BP/HP: same standing gap as WAVE → SVF.
-        FM_SVF
-    };
-    let svf = tsvf_coef_q_sr(cut, res, sr);
-    let lad = ladder_coef(cut, res);
+    let model = fm_model_clamp(filter_model);
+    let fm = fmod_coef(model, cut, res);
 
     let amp_q = (amp * 32767.0).round().clamp(0.0, 32767.0) as i32;
     let mut ph0 = v.ph0;
     let mut ph1 = v.ph1;
-    let mut ic1 = v.ic1;
-    let mut ic2 = v.ic2;
+    let mut sv = [v.ic1, v.ic2];
     let mut nst = v.rng;
     let mut ls = v.ladder;
 
@@ -164,11 +151,12 @@ pub fn analog_render_block_model(
                 dw,
             );
         }
-        // Filter: SVF half-scale, or MOOG ladder → half-scale (fmod_tick MOOG).
+        // eng_analog.c: SVF fast-path vs fmod_tick; soft-knee @ 16000.
         let mut y = if model == FM_SVF {
-            tsvf_lp_q(&svf, s >> 1, &mut ic1, &mut ic2)
+            let (s0, s1) = sv.split_at_mut(1);
+            tsvf_lp_q(&fm.sv, s >> 1, &mut s0[0], &mut s1[0])
         } else {
-            ladder_tick(&lad, s, &mut ls) >> 1
+            fmod_tick(&fm, s, &mut sv, &mut ls)
         };
         if y > 16000 || y < -16000 {
             y = soft_knee(y, 16000);
@@ -180,8 +168,8 @@ pub fn analog_render_block_model(
 
     v.ph0 = ph0;
     v.ph1 = ph1;
-    v.ic1 = ic1;
-    v.ic2 = ic2;
+    v.ic1 = sv[0];
+    v.ic2 = sv[1];
     v.ladder = ls;
     v.rng = nst;
 }
@@ -217,7 +205,10 @@ pub const ANALOG_PRESETS: &[(&str, [u8; 8])] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::super::q15::{osc_pulse, osc_saw, osc_tri_bl, pitch_inc, uni_turns, FM_MOOG};
+    use super::super::q15::{
+        fmod_coef, fmod_tick, osc_pulse, osc_saw, osc_tri_bl, pitch_inc, uni_turns, FM_BP, FM_DIODE,
+        FM_HP, FM_MOOG, FM_MS20, FM_NOTCH, FM_SEM, FM_SVF,
+    };
 
     #[test]
     fn osc_saw_c4_golden() {
@@ -333,6 +324,55 @@ mod tests {
             &mut out,
         );
         assert!(out.iter().any(|s| s.abs() > 1e-6));
+    }
+
+    #[test]
+    fn analog_all_fmod_models_nonzero() {
+        for model in [FM_SVF, FM_MOOG, FM_MS20, FM_DIODE, FM_SEM, FM_NOTCH, FM_BP, FM_HP] {
+            let mut v = AnalogVoiceState::default();
+            analog_note_on(&mut v, true);
+            let mut out = [0.0f32; 64];
+            analog_render_block_model(
+                &mut v,
+                &[0, 6, 64, 0, 52, 80, 20, 64],
+                40.0,
+                44100.0,
+                1.0,
+                model,
+                &mut out,
+            );
+            assert!(
+                out.iter().any(|s| s.abs() > 1e-6),
+                "model {model} silent"
+            );
+        }
+    }
+
+    #[test]
+    fn fmod_tick_models_finite_golden() {
+        // Fixed impulse through each MODEL; outputs must stay finite and diverge by circuit.
+        let cut = 40 << 8;
+        let res = 90;
+        let x = 20_000i32;
+        let mut ys = [0i32; 8];
+        for (i, model) in [FM_SVF, FM_MOOG, FM_MS20, FM_DIODE, FM_SEM, FM_NOTCH, FM_BP, FM_HP]
+            .into_iter()
+            .enumerate()
+        {
+            let fm = fmod_coef(model, cut, res);
+            let mut sv = [0i32; 2];
+            let mut ls = [0i32; 4];
+            let y = if model == FM_SVF {
+                let (s0, s1) = sv.split_at_mut(1);
+                super::super::q15::tsvf_lp_q(&fm.sv, x >> 1, &mut s0[0], &mut s1[0])
+            } else {
+                fmod_tick(&fm, x, &mut sv, &mut ls)
+            };
+            assert!(y.abs() < 200_000, "model {model} y={y}");
+            ys[i] = y;
+        }
+        // Distinct circuits → not all identical after one tick.
+        assert!(ys.windows(2).any(|w| w[0] != w[1]));
     }
 
     #[test]

@@ -5,7 +5,8 @@ use crate::voice::VoiceContext;
 use crate::clip::MAX_CLIPS;
 
 use super::acid::{acid_note_on, acid_render_block};
-use super::analog::{analog_note_on, analog_render_block, analog_spread};
+use super::analog::{analog_note_on, analog_render_block_model, analog_spread};
+use super::q15::{fm_model_clamp, FM_SVF};
 use super::lofi::{lofi_note_on, lofi_render_block, lofi_spread, lofi_step_amp_scale};
 use super::noise::{noise_note_on, noise_render_block, noise_spread};
 use super::strings::{
@@ -411,6 +412,8 @@ pub struct ClipperSynth {
     acid_glmode_time: bool,
     /// Sequencer slide flag (`slide_glide`).
     acid_slide_glide: bool,
+    /// Clipper track `P_FMODEL` (FX > FILTER > MODL) for ANALOG / WAVE / VECTOR.
+    filter_model: i32,
     sustain: bool,
     level: f32,
     serial: u64,
@@ -445,6 +448,7 @@ impl ClipperSynth {
             acid_glide: 0,
             acid_glmode_time: true,
             acid_slide_glide: false,
+            filter_model: FM_SVF,
             sustain: false,
             level: 0.85,
             serial: 0,
@@ -480,6 +484,7 @@ impl ClipperSynth {
         self.acid_nmono = 0;
         self.acid_mono_note = 0;
         self.acid_slide_glide = false;
+        self.filter_model = FM_SVF;
         // Factory ACID: mono→V_LEGATO, GLMODE TIME, GLIDE 0 (slides use SLIDE_T).
         if id == ClipperEngineId::Acid {
             self.acid_voice_mode = AcidVoiceMode::Legato;
@@ -537,6 +542,15 @@ impl ClipperSynth {
     /// ACID: Clipper sequencer `slide_glide` (acid-style TIME slide when GLIDE=0).
     pub fn set_acid_slide_glide(&mut self, on: bool) {
         self.acid_slide_glide = on;
+    }
+
+    /// Clipper `P_FMODEL` (`FM_SVF`..=`FM_HP`) for engines that call `fmod_*`.
+    pub fn set_filter_model(&mut self, model: i32) {
+        self.filter_model = fm_model_clamp(model);
+    }
+
+    pub fn filter_model(&self) -> i32 {
+        self.filter_model
     }
 
     pub fn set_param(&mut self, index: usize, unit: f32) {
@@ -1108,12 +1122,13 @@ impl ClipperSynth {
                     adsr,
                     &mut self.scratch[..n],
                 ),
-                ClipperEngineId::Analog => analog_render_block(
+                ClipperEngineId::Analog => analog_render_block_model(
                     &mut v.analog,
                     &self.params,
                     note,
                     sr,
                     adsr,
+                    self.filter_model,
                     &mut self.scratch[..n],
                 ),
                 ClipperEngineId::Strings => strings_render_block(
