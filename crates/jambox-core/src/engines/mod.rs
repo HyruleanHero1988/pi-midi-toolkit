@@ -14,9 +14,9 @@ mod registry;
 
 pub use catalog::{
     clipper_engine_meta, ClipperEngineCatalogEntry, CLIPPER_ACID_PARAM_LABELS,
-    CLIPPER_ANALOG_PARAM_LABELS, CLIPPER_ENGINE_COUNT, CLIPPER_LOFI_PARAM_LABELS,
-    CLIPPER_NOISE_PARAM_LABELS, CLIPPER_PHASE_PARAM_LABELS, CLIPPER_STRINGS_PARAM_LABELS,
-    KEYS_BACKEND_COUNT,
+    CLIPPER_ANALOG_PARAM_LABELS, CLIPPER_DIGITAL_PARAM_LABELS, CLIPPER_ENGINE_COUNT,
+    CLIPPER_LOFI_PARAM_LABELS, CLIPPER_NOISE_PARAM_LABELS, CLIPPER_PHASE_PARAM_LABELS,
+    CLIPPER_STRINGS_PARAM_LABELS, KEYS_BACKEND_COUNT,
 };
 pub use clipper::{
     pack_clipper_param, unpack_clipper_param, ClipperEngineId, ClipperSynth, CLIPPER_PARAM_COUNT,
@@ -68,6 +68,16 @@ pub fn bench_clipper_phase(
     voices: u8,
 ) -> BenchReport {
     clipper::bench_phase(sample_rate, block, seconds, voices)
+}
+
+/// Offline CPU benchmark for Clipper DIGITAL (no audio device).
+pub fn bench_clipper_digital(
+    sample_rate: u32,
+    block: usize,
+    seconds: f64,
+    voices: u8,
+) -> BenchReport {
+    clipper::bench_digital(sample_rate, block, seconds, voices)
 }
 
 #[derive(Debug, Clone, Copy)]

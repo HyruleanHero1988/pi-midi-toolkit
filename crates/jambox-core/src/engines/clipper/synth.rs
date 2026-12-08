@@ -6,6 +6,7 @@ use crate::clip::MAX_CLIPS;
 
 use super::acid::{acid_note_on, acid_render_block};
 use super::analog::{analog_note_on, analog_render_block};
+use super::digital::{digital_note_on, digital_render_block, digital_spread};
 use super::lofi::{lofi_note_on, lofi_render_block, lofi_step_amp_scale};
 use super::noise::{noise_note_on, noise_render_block};
 use super::phase::{phase_note_on, phase_render_block, phase_spread};
@@ -13,8 +14,9 @@ use super::strings::{
     strings_block, strings_note_on, strings_render_block, strings_spread, StringsLfoState,
 };
 use crate::engines::catalog::{
-    CLIPPER_ACID_PARAM_LABELS, CLIPPER_ANALOG_PARAM_LABELS, CLIPPER_LOFI_PARAM_LABELS,
-    CLIPPER_NOISE_PARAM_LABELS, CLIPPER_PHASE_PARAM_LABELS, CLIPPER_STRINGS_PARAM_LABELS,
+    CLIPPER_ACID_PARAM_LABELS, CLIPPER_ANALOG_PARAM_LABELS, CLIPPER_DIGITAL_PARAM_LABELS,
+    CLIPPER_LOFI_PARAM_LABELS, CLIPPER_NOISE_PARAM_LABELS, CLIPPER_PHASE_PARAM_LABELS,
+    CLIPPER_STRINGS_PARAM_LABELS,
 };
 use crate::engines::BenchReport;
 
@@ -96,6 +98,7 @@ impl ClipperEngineId {
             Self::Analog => CLIPPER_ANALOG_PARAM_LABELS,
             Self::Strings => CLIPPER_STRINGS_PARAM_LABELS,
             Self::Phase => CLIPPER_PHASE_PARAM_LABELS,
+            Self::Digital => CLIPPER_DIGITAL_PARAM_LABELS,
             _ => ["", "", "", "", "", "", "", ""],
         }
     }
@@ -114,6 +117,8 @@ impl ClipperEngineId {
             Self::Strings => [40, 127, 70, 100, 92, 50, 0, 10],
             // Soft CZ keys flavour (edit defaults)
             Self::Phase => [0, 0, 60, 64, 0, 0, 0, 0],
+            // RHODES-ish 4-op stack
+            Self::Digital => [4, 1, 1, 14, 26, 35, 0, 0],
             _ => [64; CLIPPER_PARAM_COUNT],
         }
     }
@@ -127,6 +132,7 @@ impl ClipperEngineId {
                 | Self::Analog
                 | Self::Strings
                 | Self::Phase
+                | Self::Digital
         )
     }
 }
@@ -302,6 +308,35 @@ impl Default for PhaseVoiceState {
 }
 
 #[derive(Clone, Copy)]
+pub struct DigitalVoiceState {
+    /// Carrier + ops 2/3 phases (Q32). Op4 phase lives in `ph4`.
+    pub ph: [u32; 3],
+    pub ph4: u32,
+    /// Modulator envelope Q24 (`v->s[4]`).
+    pub mod_env_q24: i32,
+    /// Feedback history (`v->s[5]`, `v->s[6]`).
+    pub fb1: i32,
+    pub fb2: i32,
+    /// Previous block INDEX (`v->s[3]`); -1 = none.
+    pub prev_idx: i32,
+    pub velocity: u8,
+}
+
+impl Default for DigitalVoiceState {
+    fn default() -> Self {
+        Self {
+            ph: [0; 3],
+            ph4: 0,
+            mod_env_q24: 1 << 24,
+            fb1: 0,
+            fb2: 0,
+            prev_idx: -1,
+            velocity: 100,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 struct ClipperVoice {
     active: bool,
     channel: u8,
@@ -318,6 +353,7 @@ struct ClipperVoice {
     analog: AnalogVoiceState,
     strings: StringsVoiceState,
     phase: PhaseVoiceState,
+    digital: DigitalVoiceState,
 }
 
 impl ClipperVoice {
@@ -388,6 +424,15 @@ impl ClipperVoice {
                 ph2: 0,
                 tg0: 0,
                 tg1: 0,
+            },
+            digital: DigitalVoiceState {
+                ph: [0; 3],
+                ph4: 0,
+                mod_env_q24: 1 << 24,
+                fb1: 0,
+                fb2: 0,
+                prev_idx: -1,
+                velocity: 100,
             },
         }
     }
@@ -539,7 +584,7 @@ impl ClipperSynth {
         }
         let nv = if matches!(
             self.engine,
-            ClipperEngineId::Strings | ClipperEngineId::Phase
+            ClipperEngineId::Strings | ClipperEngineId::Phase | ClipperEngineId::Digital
         ) {
             self.unison_n.max(1)
         } else {
@@ -598,6 +643,17 @@ impl ClipperSynth {
                         let pitch16 = note as i32 * 16;
                         let dtn = self.params[4] as i32;
                         phase_spread(&mut v.phase, seed, pitch16, dtn);
+                    }
+                }
+                ClipperEngineId::Digital => {
+                    digital_note_on(&mut v.digital, velocity);
+                    if ui > 0 {
+                        self.unison_seed = self
+                            .unison_seed
+                            .wrapping_mul(1_664_525)
+                            .wrapping_add(1_013_904_223);
+                        let seed = self.unison_seed;
+                        digital_spread(&mut v.digital, seed, &self.params);
                     }
                 }
                 _ => {}
@@ -756,6 +812,14 @@ impl ClipperSynth {
                     sr,
                     adsr,
                     v.amp,
+                    &mut self.scratch[..n],
+                ),
+                ClipperEngineId::Digital => digital_render_block(
+                    &mut v.digital,
+                    &self.params,
+                    note,
+                    sr,
+                    adsr,
                     &mut self.scratch[..n],
                 ),
                 _ => {}
@@ -937,6 +1001,28 @@ mod tests {
             "PHASE should produce audible output, peak={peak}"
         );
     }
+
+    #[test]
+    fn digital_bench_headroom_pi4_block() {
+        let r = bench_digital(48_000, 256, 3.0, 8);
+        eprintln!(
+            "clipper digital bench: {:.2}% CPU worst {:.0}µs / {:.0}µs",
+            r.cpu_percent_one_core, r.worst_block_us, r.block_us_budget
+        );
+        assert!(
+            r.cpu_percent_one_core < 80.0,
+            "DIGITAL should fit Pi 4 budget"
+        );
+    }
+
+    #[test]
+    fn digital_renders_nonzero() {
+        let peak = render_peak(ClipperEngineId::Digital);
+        assert!(
+            peak > 1e-4,
+            "DIGITAL should produce audible output, peak={peak}"
+        );
+    }
 }
 
 fn bench_clipper(
@@ -1018,4 +1104,8 @@ pub fn bench_strings(sample_rate: u32, block: usize, seconds: f64, voices: u8) -
 
 pub fn bench_phase(sample_rate: u32, block: usize, seconds: f64, voices: u8) -> BenchReport {
     bench_clipper(ClipperEngineId::Phase, sample_rate, block, seconds, voices)
+}
+
+pub fn bench_digital(sample_rate: u32, block: usize, seconds: f64, voices: u8) -> BenchReport {
+    bench_clipper(ClipperEngineId::Digital, sample_rate, block, seconds, voices)
 }
