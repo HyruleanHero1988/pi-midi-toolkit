@@ -4,9 +4,12 @@ use crate::mix::MixSource;
 use crate::voice::VoiceContext;
 use crate::clip::MAX_CLIPS;
 
+use super::acid::{acid_note_on, acid_render_block};
 use super::lofi::{lofi_note_on, lofi_render_block, lofi_step_amp_scale};
 use super::noise::{noise_note_on, noise_render_block};
-use crate::engines::catalog::{CLIPPER_LOFI_PARAM_LABELS, CLIPPER_NOISE_PARAM_LABELS};
+use crate::engines::catalog::{
+    CLIPPER_ACID_PARAM_LABELS, CLIPPER_LOFI_PARAM_LABELS, CLIPPER_NOISE_PARAM_LABELS,
+};
 use crate::engines::BenchReport;
 
 pub const CLIPPER_PARAM_COUNT: usize = 8;
@@ -83,6 +86,7 @@ impl ClipperEngineId {
         match self {
             Self::Lofi => CLIPPER_LOFI_PARAM_LABELS,
             Self::Noise => CLIPPER_NOISE_PARAM_LABELS,
+            Self::Acid => CLIPPER_ACID_PARAM_LABELS,
             _ => ["", "", "", "", "", "", "", ""],
         }
     }
@@ -93,12 +97,14 @@ impl ClipperEngineId {
             Self::Lofi => [2, 0, 64, 0, 0, 0, 0, 127],
             // WIND-style: ANLG, pink, resonant, tracked, with drift
             Self::Noise => [0, 64, 70, 100, 127, 0, 70, 0],
+            // ACID LINE flavour
+            Self::Acid => [0, 30, 100, 70, 60, 90, 20, 60],
             _ => [64; CLIPPER_PARAM_COUNT],
         }
     }
 
     pub fn is_ported(self) -> bool {
-        matches!(self, Self::Lofi | Self::Noise)
+        matches!(self, Self::Lofi | Self::Noise | Self::Acid)
     }
 }
 
@@ -185,6 +191,33 @@ impl Default for NoiseVoiceState {
 }
 
 #[derive(Clone, Copy)]
+pub struct AcidVoiceState {
+    pub ph: f32,
+    pub ladder: [f32; 4],
+    pub hp: f32,
+    pub fenv: f32,
+    pub aenv: f32,
+    pub sweep: f32,
+    pub accent: bool,
+    pub velocity: u8,
+}
+
+impl Default for AcidVoiceState {
+    fn default() -> Self {
+        Self {
+            ph: 0.0,
+            ladder: [0.0; 4],
+            hp: 0.0,
+            fenv: 1.0,
+            aenv: 0.0,
+            sweep: 0.0,
+            accent: false,
+            velocity: 0,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 struct ClipperVoice {
     active: bool,
     channel: u8,
@@ -197,6 +230,7 @@ struct ClipperVoice {
     env_peaked: bool,
     lofi: LofiVoiceState,
     noise: NoiseVoiceState,
+    acid: AcidVoiceState,
 }
 
 impl ClipperVoice {
@@ -238,6 +272,16 @@ impl ClipperVoice {
                 drift_cnt: 0,
                 crush_held: 0.0,
                 crush_cnt: 0,
+            },
+            acid: AcidVoiceState {
+                ph: 0.0,
+                ladder: [0.0; 4],
+                hp: 0.0,
+                fenv: 1.0,
+                aenv: 0.0,
+                sweep: 0.0,
+                accent: false,
+                velocity: 0,
             },
         }
     }
@@ -386,6 +430,10 @@ impl ClipperSynth {
         match self.engine {
             ClipperEngineId::Lofi => lofi_note_on(&mut v.lofi, self.params[3]),
             ClipperEngineId::Noise => noise_note_on(&mut v.noise, note),
+            ClipperEngineId::Acid => {
+                let from_silence = v.amp < 1e-4;
+                acid_note_on(&mut v.acid, velocity, from_silence);
+            }
             _ => {}
         }
     }
@@ -502,6 +550,14 @@ impl ClipperSynth {
                     adsr,
                     &mut self.scratch[..n],
                 ),
+                ClipperEngineId::Acid => acid_render_block(
+                    &mut v.acid,
+                    &self.params,
+                    note,
+                    sr,
+                    adsr,
+                    &mut self.scratch[..n],
+                ),
                 _ => {}
             }
             for i in 0..n {
@@ -563,9 +619,18 @@ mod tests {
     }
 
     #[test]
-    fn noise_renders_nonzero() {
-        let mut synth = ClipperSynth::new(ClipperEngineId::Noise);
-        synth.note_on(0, 60, 100);
+    fn acid_bench_headroom_pi4_block() {
+        let r = bench_acid(48_000, 256, 3.0, 8);
+        eprintln!(
+            "clipper acid bench: {:.2}% CPU worst {:.0}µs / {:.0}µs",
+            r.cpu_percent_one_core, r.worst_block_us, r.block_us_budget
+        );
+        assert!(r.cpu_percent_one_core < 80.0, "ACID should fit Pi 4 budget");
+    }
+
+    fn render_peak(engine: ClipperEngineId) -> f32 {
+        let mut synth = ClipperSynth::new(engine);
+        synth.note_on(0, 36, 127);
         let ctx = VoiceContext {
             sample_rate: 48_000.0,
             pitch_mul: 1.0,
@@ -587,14 +652,24 @@ mod tests {
         };
         let mut l = [0.0f32; 256];
         let mut r = [0.0f32; 256];
-        // Warm up envelope
         for _ in 0..8 {
             l.fill(0.0);
             r.fill(0.0);
             synth.render_stereo(&mut l, &mut r, ctx);
         }
-        let peak = l.iter().map(|x| x.abs()).fold(0.0f32, f32::max);
+        l.iter().map(|x| x.abs()).fold(0.0f32, f32::max)
+    }
+
+    #[test]
+    fn noise_renders_nonzero() {
+        let peak = render_peak(ClipperEngineId::Noise);
         assert!(peak > 1e-4, "NOISE should produce audible output, peak={peak}");
+    }
+
+    #[test]
+    fn acid_renders_nonzero() {
+        let peak = render_peak(ClipperEngineId::Acid);
+        assert!(peak > 1e-4, "ACID should produce audible output, peak={peak}");
     }
 }
 
@@ -661,4 +736,8 @@ pub fn bench_lofi(sample_rate: u32, block: usize, seconds: f64, voices: u8) -> B
 
 pub fn bench_noise(sample_rate: u32, block: usize, seconds: f64, voices: u8) -> BenchReport {
     bench_clipper(ClipperEngineId::Noise, sample_rate, block, seconds, voices)
+}
+
+pub fn bench_acid(sample_rate: u32, block: usize, seconds: f64, voices: u8) -> BenchReport {
+    bench_clipper(ClipperEngineId::Acid, sample_rate, block, seconds, voices)
 }
