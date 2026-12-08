@@ -52,6 +52,9 @@ pub const CLIPPER_MACRO_PARAM_LABELS: [&'static str; 8] =
 pub const CLIPPER_VECTOR_PARAM_LABELS: [&'static str; 8] =
     ["A", "B", "C", "D", "X", "Y", "MOVE", "CUT"];
 
+pub const CLIPPER_FMX_PARAM_LABELS: [&'static str; 8] =
+    ["PTCH", "ALG", "MOD", "FB", "TIME", "DTN", "VEL", "KTRK"];
+
 pub const CLIPPER_FM6_PARAM_LABELS: [&'static str; 8] =
     ["ALG", "FB", "MLVL", "MRAT", "MEG", "VMOD", "DTUN", "PTCH"];
 
@@ -102,7 +105,7 @@ pub const CLIPPER_ENGINE_CATALOG: [ClipperEngineCatalogEntry; 23] = [
     entry(ClipperEngineId::Macro, 16, "MACRO", "Done"),
     entry(ClipperEngineId::Vps, 17, "VPS", "Done"),
     entry(ClipperEngineId::Terrain, 18, "TERRAIN", "Done"),
-    entry(ClipperEngineId::Fmx, 19, "FMX", "XL — 6-op routing"),
+    entry(ClipperEngineId::Fmx, 19, "FMX", "Done (WAVE/PM/FM/RING + factory)"),
     entry(ClipperEngineId::Wseq, 20, "WSEQ", "Done"),
     entry(ClipperEngineId::Juno, 21, "JUNO", "Done"),
     entry(ClipperEngineId::Vector, 22, "VECTOR", "Done"),
@@ -144,6 +147,7 @@ const fn entry(
                 | ClipperEngineId::Grain
                 | ClipperEngineId::Hybrid
                 | ClipperEngineId::Fm6
+                | ClipperEngineId::Fmx
         ),
         effort_note,
     }
