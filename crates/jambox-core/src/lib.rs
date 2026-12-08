@@ -14,6 +14,7 @@
 
 #![forbid(unsafe_code)]
 
+mod engines;
 mod arp;
 mod br;
 mod br_audit;
@@ -39,6 +40,12 @@ mod transport;
 mod voice;
 mod wavetable;
 
+pub use engines::{
+    bench_clipper_lofi, clipper_engine_meta, pack_clipper_param, unpack_clipper_param,
+    BenchReport, ClipperEngineCatalogEntry, ClipperEngineId, ClipperSynth, KeysBackend,
+    KeysEngineHost, KeysEngineRegistry, CLIPPER_ENGINE_COUNT, CLIPPER_LOFI_PARAM_LABELS,
+    CLIPPER_PARAM_COUNT, KEYS_BACKEND_COUNT, MAX_CLIPPER_VOICES,
+};
 pub use arp::{
     walk_notes, ArpDivision, ArpEvent, ArpOrder, Arpeggiator, MAX_ARP_EVENTS_PER_BLOCK,
     MAX_ARP_OCTAVES, MAX_ARP_POOL, MAX_ARP_STEPS,

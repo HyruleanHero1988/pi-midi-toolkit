@@ -1,0 +1,529 @@
+//! Voice pool + enum-dispatched Clipper engines (no `dyn` in `render`).
+
+use crate::mix::MixSource;
+use crate::voice::VoiceContext;
+use crate::clip::MAX_CLIPS;
+
+use super::lofi::{lofi_note_on, lofi_render_block, lofi_step_amp_scale};
+use crate::engines::catalog::CLIPPER_LOFI_PARAM_LABELS;
+use crate::engines::BenchReport;
+
+pub const CLIPPER_PARAM_COUNT: usize = 8;
+pub const MAX_CLIPPER_VOICES: usize = 8;
+/// Matches [`crate::MAX_RENDER_BLOCK`].
+const MAX_CLIPPER_BLOCK: usize = 8192;
+
+/// Mirrors Clipper `ENGINES[]` indices for metadata; only [`Self::Lofi`] is rendered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ClipperEngineId {
+    Analog = 0,
+    Digital = 1,
+    Phase = 2,
+    Lofi = 3,
+    Sample = 4,
+    Formant = 5,
+    Trio = 6,
+    Drawbar = 7,
+    Grain = 8,
+    Fm6 = 9,
+    Phys = 10,
+    Noise = 11,
+    Hybrid = 12,
+    Wave = 13,
+    Acid = 14,
+    Strings = 15,
+    Macro = 16,
+    Vps = 17,
+    Terrain = 18,
+    Fmx = 19,
+    Wseq = 20,
+    Juno = 21,
+    Vector = 22,
+}
+
+impl ClipperEngineId {
+    pub const COUNT: usize = 23;
+
+    pub fn from_index(i: usize) -> Self {
+        match i {
+            0 => Self::Analog,
+            1 => Self::Digital,
+            2 => Self::Phase,
+            3 => Self::Lofi,
+            4 => Self::Sample,
+            5 => Self::Formant,
+            6 => Self::Trio,
+            7 => Self::Drawbar,
+            8 => Self::Grain,
+            9 => Self::Fm6,
+            10 => Self::Phys,
+            11 => Self::Noise,
+            12 => Self::Hybrid,
+            13 => Self::Wave,
+            14 => Self::Acid,
+            15 => Self::Strings,
+            16 => Self::Macro,
+            17 => Self::Vps,
+            18 => Self::Terrain,
+            19 => Self::Fmx,
+            20 => Self::Wseq,
+            21 => Self::Juno,
+            22 => Self::Vector,
+            _ => Self::Lofi,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        crate::engines::clipper_engine_meta(self).name
+    }
+
+    pub fn param_labels(self) -> [&'static str; CLIPPER_PARAM_COUNT] {
+        match self {
+            Self::Lofi => CLIPPER_LOFI_PARAM_LABELS,
+            _ => ["", "", "", "", "", "", "", ""],
+        }
+    }
+
+    pub fn default_params(self) -> [u8; CLIPPER_PARAM_COUNT] {
+        match self {
+            Self::Lofi => [2, 0, 64, 0, 0, 0, 0, 127],
+            _ => [64; CLIPPER_PARAM_COUNT],
+        }
+    }
+
+    pub fn is_ported(self) -> bool {
+        self == Self::Lofi
+    }
+}
+
+pub fn pack_clipper_param(index: usize, unit: f32) -> f32 {
+    let index = (index % CLIPPER_PARAM_COUNT) as f32;
+    index + unit.clamp(0.0, 1.0) * 0.0099
+}
+
+pub fn unpack_clipper_param(value: f32) -> (usize, f32) {
+    let v = value.max(0.0);
+    let index = v.floor() as usize;
+    let unit = ((v - index as f32) / 0.0099).clamp(0.0, 1.0);
+    (index.min(CLIPPER_PARAM_COUNT - 1), unit)
+}
+
+#[derive(Clone, Copy)]
+pub struct LofiVoiceState {
+    pub ph0: u32,
+    pub ph1: u32,
+    pub held: f32,
+    pub hold_cnt: i32,
+    pub lfsr: u16,
+    pub sweep: f32,
+    pub lp: f32,
+    pub arp_cnt: u32,
+    pub step_env: u32,
+    pub step_frame: f32,
+}
+
+impl Default for LofiVoiceState {
+    fn default() -> Self {
+        Self {
+            ph0: 0,
+            ph1: 0,
+            held: 0.0,
+            hold_cnt: 0,
+            lfsr: 0x7FFF,
+            sweep: 0.0,
+            lp: 0.0,
+            arp_cnt: 0,
+            step_env: 15,
+            step_frame: 0.0,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ClipperVoice {
+    active: bool,
+    channel: u8,
+    note: u8,
+    recorded: bool,
+    releasing: bool,
+    pedal: bool,
+    amp: f32,
+    target: f32,
+    env_peaked: bool,
+    lofi: LofiVoiceState,
+}
+
+impl ClipperVoice {
+    const fn silent() -> Self {
+        Self {
+            active: false,
+            channel: 0,
+            note: 0,
+            recorded: false,
+            releasing: false,
+            pedal: false,
+            amp: 0.0,
+            target: 0.0,
+            env_peaked: false,
+            lofi: LofiVoiceState {
+                ph0: 0,
+                ph1: 0,
+                held: 0.0,
+                hold_cnt: 0,
+                lfsr: 0x7FFF,
+                sweep: 0.0,
+                lp: 0.0,
+                arp_cnt: 0,
+                step_env: 15,
+                step_frame: 0.0,
+            },
+        }
+    }
+}
+
+pub struct ClipperSynth {
+    engine: ClipperEngineId,
+    params: [u8; CLIPPER_PARAM_COUNT],
+    voices: [ClipperVoice; MAX_CLIPPER_VOICES],
+    scratch: [f32; MAX_CLIPPER_BLOCK],
+    sustain: bool,
+    level: f32,
+    serial: u64,
+    attack_sec: f32,
+    decay_sec: f32,
+    sustain_level: f32,
+    release_sec: f32,
+}
+
+impl Default for ClipperSynth {
+    fn default() -> Self {
+        Self::new(ClipperEngineId::Lofi)
+    }
+}
+
+impl ClipperSynth {
+    pub fn new(engine: ClipperEngineId) -> Self {
+        let params = engine.default_params();
+        Self {
+            engine,
+            params,
+            voices: [ClipperVoice::silent(); MAX_CLIPPER_VOICES],
+            scratch: [0.0; MAX_CLIPPER_BLOCK],
+            sustain: false,
+            level: 0.85,
+            serial: 0,
+            attack_sec: 0.01,
+            decay_sec: 0.2,
+            sustain_level: 0.75,
+            release_sec: 0.15,
+        }
+    }
+
+    pub fn engine(&self) -> ClipperEngineId {
+        self.engine
+    }
+
+    pub fn params(&self) -> [u8; CLIPPER_PARAM_COUNT] {
+        self.params
+    }
+
+    pub fn param_labels(&self) -> [&'static str; CLIPPER_PARAM_COUNT] {
+        self.engine.param_labels()
+    }
+
+    pub fn set_engine(&mut self, id: ClipperEngineId) {
+        if self.engine != id {
+            self.prepare_switch(id);
+        }
+    }
+
+    pub fn prepare_switch(&mut self, id: ClipperEngineId) {
+        self.all_notes_off();
+        self.engine = id;
+        self.params = id.default_params();
+    }
+
+    pub fn set_param(&mut self, index: usize, unit: f32) {
+        if index >= CLIPPER_PARAM_COUNT {
+            return;
+        }
+        self.params[index] = (unit.clamp(0.0, 1.0) * 127.0).round() as u8;
+    }
+
+    pub fn set_level(&mut self, unit: f32) {
+        self.level = unit.clamp(0.0, 1.0);
+    }
+
+    pub fn set_envelope(&mut self, attack: f32, decay: f32, sustain: f32, release: f32) {
+        self.attack_sec = attack;
+        self.decay_sec = decay;
+        self.sustain_level = sustain;
+        self.release_sec = release;
+    }
+
+    pub fn set_sustain(&mut self, on: bool) {
+        self.sustain = on;
+    }
+
+    pub fn active_count(&self) -> usize {
+        self.voices.iter().filter(|v| v.active).count()
+    }
+
+    pub fn note_on(&mut self, channel: u8, note: u8, velocity: u8) {
+        self.start_note(channel, note, velocity, false, MixSource::Live);
+    }
+
+    pub fn note_off_latched(&mut self, channel: u8, note: u8, _bend: f32) {
+        self.release_note(channel, note, false);
+    }
+
+    pub fn all_notes_off(&mut self) {
+        for v in self.voices.iter_mut() {
+            if v.active {
+                v.releasing = true;
+                v.target = 0.0;
+            }
+        }
+    }
+
+    pub fn all_notes_off_live(&mut self) {
+        for v in self.voices.iter_mut() {
+            if v.active && !v.recorded {
+                v.releasing = true;
+                v.target = 0.0;
+            }
+        }
+    }
+
+    fn start_note(&mut self, channel: u8, note: u8, velocity: u8, recorded: bool, _mix: MixSource) {
+        if velocity == 0 {
+            self.release_note(channel, note, recorded);
+            return;
+        }
+        if !self.engine.is_ported() {
+            return;
+        }
+        self.serial = self.serial.wrapping_add(1);
+        let target = (velocity as f32 / 127.0).clamp(0.05, 1.0);
+        if let Some(i) = self.find_voice(channel, note, recorded) {
+            let v = &mut self.voices[i];
+            v.target = target;
+            v.releasing = false;
+            v.pedal = false;
+            return;
+        }
+        let slot = self.alloc_voice();
+        let v = &mut self.voices[slot];
+        *v = ClipperVoice::silent();
+        v.active = true;
+        v.channel = channel;
+        v.note = note;
+        v.recorded = recorded;
+        v.target = target;
+        v.amp = 0.0;
+        lofi_note_on(&mut v.lofi, self.params[3]);
+    }
+
+    fn release_note(&mut self, channel: u8, note: u8, recorded: bool) {
+        for v in self.voices.iter_mut() {
+            if v.active && v.channel == channel && v.note == note && v.recorded == recorded {
+                if self.sustain && !recorded {
+                    v.pedal = true;
+                } else {
+                    v.releasing = true;
+                    v.target = 0.0;
+                }
+            }
+        }
+    }
+
+    fn find_voice(&self, channel: u8, note: u8, recorded: bool) -> Option<usize> {
+        self.voices.iter().position(|v| {
+            v.active && v.channel == channel && v.note == note && v.recorded == recorded
+        })
+    }
+
+    fn alloc_voice(&mut self) -> usize {
+        if let Some(i) = self.voices.iter().position(|v| !v.active) {
+            return i;
+        }
+        let mut oldest = 0usize;
+        let mut age = u64::MAX;
+        for (i, v) in self.voices.iter().enumerate() {
+            if v.active && v.releasing && age > self.serial.saturating_sub(i as u64) {
+                oldest = i;
+                age = self.serial.saturating_sub(i as u64);
+            }
+        }
+        oldest
+    }
+
+    fn env_step(rate_sec: f32, sr: f32) -> f32 {
+        if rate_sec <= 1e-5 {
+            1.0
+        } else {
+            1.0 - (-1.0 / (rate_sec * sr)).exp()
+        }
+    }
+
+    pub fn render_stereo(&mut self, left: &mut [f32], right: &mut [f32], ctx: VoiceContext) {
+        if !self.engine.is_ported() {
+            return;
+        }
+        let sr = ctx.sample_rate.max(8000.0);
+        let n = left.len().min(right.len());
+        let atk = Self::env_step(self.attack_sec.max(ctx.attack_sec), sr);
+        let dec = Self::env_step(self.decay_sec.max(0.01), sr);
+        let rel = Self::env_step(self.release_sec.max(ctx.release_sec), sr);
+        let sus = self.sustain_level.clamp(0.0, 1.0);
+        let gain = self.level * ctx.live_gain;
+
+        for v in self.voices.iter_mut() {
+            if !v.active {
+                continue;
+            }
+            let note = v.note as f32 + 12.0 * (ctx.pitch_mul.log2());
+
+            if v.releasing {
+                v.amp += (0.0 - v.amp) * rel;
+                if v.amp < 1e-5 && !v.pedal {
+                    v.active = false;
+                }
+            } else if !v.env_peaked {
+                v.amp += (v.target - v.amp) * atk;
+                if (v.amp - v.target).abs() < 0.02 {
+                    v.env_peaked = true;
+                }
+            } else {
+                let peak = v.target;
+                let floor = peak * sus;
+                v.amp += (floor - v.amp) * dec;
+            }
+
+            let mut adsr = v.amp * gain;
+            let step_amp = lofi_step_amp_scale(
+                &mut v.lofi,
+                self.params[0],
+                self.params[3],
+                adsr,
+                v.releasing,
+            );
+            if self.params[0] == 4 {
+                adsr = step_amp * gain;
+            }
+
+            if n > MAX_CLIPPER_BLOCK {
+                continue;
+            }
+            self.scratch[..n].fill(0.0);
+            if self.engine == ClipperEngineId::Lofi {
+                lofi_render_block(
+                    &mut v.lofi,
+                    &self.params,
+                    note,
+                    ctx.pitch_mul,
+                    sr,
+                    adsr,
+                    &mut self.scratch[..n],
+                );
+            }
+            for i in 0..n {
+                left[i] += self.scratch[i];
+                right[i] += self.scratch[i];
+            }
+        }
+
+        if !self.sustain {
+            for v in self.voices.iter_mut() {
+                if v.pedal {
+                    v.pedal = false;
+                    v.releasing = true;
+                    v.target = 0.0;
+                }
+            }
+        }
+    }
+
+    pub fn silence(&mut self) {
+        self.voices = [ClipperVoice::silent(); MAX_CLIPPER_VOICES];
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clipper_param_pack_round_trip() {
+        for index in 0..CLIPPER_PARAM_COUNT {
+            for unit in [0.0, 0.25, 0.5, 1.0] {
+                let packed = pack_clipper_param(index, unit);
+                let (i, u) = unpack_clipper_param(packed);
+                assert_eq!(i, index);
+                assert!((u - unit).abs() < 0.02);
+            }
+        }
+    }
+
+    #[test]
+    fn lofi_bench_headroom_pi4_block() {
+        let r = bench_lofi(48_000, 256, 3.0, 8);
+        eprintln!(
+            "clipper lofi bench: {:.2}% CPU worst {:.0}µs / {:.0}µs",
+            r.cpu_percent_one_core, r.worst_block_us, r.block_us_budget
+        );
+        assert!(r.cpu_percent_one_core < 80.0, "LOFI should fit Pi 4 budget");
+    }
+}
+
+pub fn bench_lofi(sample_rate: u32, block: usize, seconds: f64, voices: u8) -> BenchReport {
+    let mut synth = ClipperSynth::new(ClipperEngineId::Lofi);
+    synth.set_envelope(0.01, 0.2, 0.8, 0.2);
+    for i in 0..voices.min(MAX_CLIPPER_VOICES as u8) {
+        synth.note_on(0, 48 + i, 110);
+    }
+    let ctx = VoiceContext {
+        sample_rate: sample_rate as f32,
+        pitch_mul: 1.0,
+        wheel_mul: 1.0,
+        release_drift_semis: 0.0,
+        bend_slew_dt: 0.0,
+        attack_sec: 0.01,
+        decay_sec: 0.2,
+        sustain_level: 0.8,
+        release_sec: 0.2,
+        live_gain: 0.85,
+        clip_gains: [1.0; MAX_CLIPS],
+        live_tone: 1.0,
+        tone_lfo_amount: 0.0,
+        tone_lfo_rate_hz: 5.0,
+        tone_lfo_phase: 0.0,
+        stereo_width: 0.0,
+        morph: 0.0,
+    };
+    let mut l = vec![0.0f32; block];
+    let mut r = vec![0.0f32; block];
+    synth.render_stereo(&mut l, &mut r, ctx);
+
+    let blocks = ((seconds * sample_rate as f64) / block as f64).ceil() as usize;
+    let block_budget = block as f64 / sample_rate as f64;
+    let mut worst = 0.0f64;
+    let started = std::time::Instant::now();
+    for _ in 0..blocks {
+        l.fill(0.0);
+        r.fill(0.0);
+        let t0 = std::time::Instant::now();
+        synth.render_stereo(&mut l, &mut r, ctx);
+        worst = worst.max(t0.elapsed().as_secs_f64());
+    }
+    let wall = started.elapsed().as_secs_f64();
+    let audio = blocks as f64 * block_budget;
+    BenchReport {
+        audio_seconds: audio,
+        wall_seconds: wall,
+        cpu_percent_one_core: wall / audio * 100.0,
+        worst_block_us: worst * 1e6,
+        block_us_budget: block_budget * 1e6,
+    }
+}

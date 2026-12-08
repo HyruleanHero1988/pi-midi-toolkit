@@ -562,6 +562,7 @@ pub fn build(model: &NativeModel) -> Scene {
             UiMode::Synth => draw_synth(&mut scene, model),
             UiMode::Fm => draw_fm(&mut scene, model),
             UiMode::Br => draw_br(&mut scene, model),
+            UiMode::Eng => draw_eng(&mut scene, model),
             UiMode::Space => draw_space(&mut scene, model),
             UiMode::Drums => draw_drums(&mut scene, model),
             UiMode::Seq => draw_seq(&mut scene, model),
@@ -3340,6 +3341,61 @@ fn draw_br(scene: &mut Scene, model: &NativeModel) {
         } else {
             draw_row_slider(scene, row, label, value, color, bipolar);
         }
+    }
+    draw_on_screen_keyboard(scene, &layout, model);
+}
+
+fn draw_eng(scene: &mut Scene, model: &NativeModel) {
+    let layout = model.layout;
+    let id = jambox_core::ClipperEngineId::from_index(model.eng_engine);
+    let meta = jambox_core::clipper_engine_meta(id);
+    let labels = id.param_labels();
+
+    scene.fill_rect(layout.br_preset_button(0), 0x504945);
+    scene.text_cell(
+        layout.br_preset_button(0),
+        "PREV",
+        0xffffff,
+        2,
+        TextAlign::Center,
+    );
+    scene.fill_rect(layout.br_preset_button(1), 0x504945);
+    scene.text_cell(
+        layout.br_preset_button(1),
+        "NEXT",
+        0xffffff,
+        2,
+        TextAlign::Center,
+    );
+    let title = format!(
+        "{} #{}{}",
+        meta.name,
+        meta.clipper_index,
+        if meta.ported { "" } else { " (soon)" }
+    );
+    let title_anchor = layout.br_preset_button(2);
+    let title_rect = Rect {
+        x: title_anchor.x,
+        y: layout.content.y + 8,
+        w: (layout.synth_sliders.x + layout.synth_sliders.w - title_anchor.x).max(1),
+        h: 40,
+    };
+    scene.text_cell(title_rect, &title, 0xfbf1c7, 2, TextAlign::Left);
+
+    scene.fill_rect(layout.synth_oct_down, 0x504945);
+    scene.text_centered(layout.synth_oct_down, "OCT-", 0xffffff, 2);
+    scene.fill_rect(layout.synth_oct_up, 0x504945);
+    scene.text_centered(layout.synth_oct_up, "OCT+", 0xffffff, 2);
+
+    for index in 0..Layout::ENG_SLIDER_COUNT {
+        let label = labels[index];
+        if label.is_empty() {
+            continue;
+        }
+        let row = layout.br_slider(index);
+        let value = model.eng_slider_value(index);
+        let color = if meta.ported { 0x6d2a8a } else { 0x4a5870 };
+        draw_row_slider(scene, row, label, value, color, None);
     }
     draw_on_screen_keyboard(scene, &layout, model);
 }
@@ -8190,6 +8246,9 @@ mod tests {
                     UiMode::Home => {
                         m.home_edit = true;
                     }
+                    UiMode::Eng => {
+                        m.eng_engine = jambox_core::ClipperEngineId::Lofi as usize;
+                    }
                     _ => {}
                 }
                 audit_screen(&format!("{style:?} {mode:?}"), &m);
@@ -8254,6 +8313,23 @@ mod tests {
                 let m = build(style);
                 audit_screen(&format!("{style:?} {name}"), &m);
             }
+        }
+    }
+
+    #[test]
+    fn engines_page_text_uses_bounded_cells() {
+        for style in [FontStyle::Retro, FontStyle::Smooth] {
+            let mut model = NativeModel::new();
+            model.font_style = style;
+            model.set_mode(UiMode::Eng);
+            model.eng_engine = jambox_core::ClipperEngineId::Lofi as usize;
+            model.status_line = "LOFI #3 — chip sounds".into();
+            let scene = build(&model);
+            audit_text_slots(&scene, "ENG");
+            assert!(
+                !scene.text_slots.is_empty(),
+                "ENG should record text_cell slots"
+            );
         }
     }
 }

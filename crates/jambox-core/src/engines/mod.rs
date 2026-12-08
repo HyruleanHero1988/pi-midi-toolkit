@@ -1,0 +1,38 @@
+//! Swappable keys engines: PiDI legacy backends plus Clipper ports.
+//!
+//! Clipper (GPL-3.0-only, github.com/isod89/clipper-fm1) uses a table of
+//! `engine_t` descriptors with eight `P_E0..P_E7` parameters, per-engine voice
+//! state in `voice_t::s[]` / `ph[]`, and optional shared per-part arenas on
+//! engine switch (`engines.c` / `voice.c`). PiDI mirrors that shape here without
+//! changing the DSP inside [`crate::VoicePool`], [`crate::FmSynth`], or
+//! [`crate::BrSynth`].
+
+mod catalog;
+mod clipper;
+mod host;
+mod registry;
+
+pub use catalog::{
+    clipper_engine_meta, ClipperEngineCatalogEntry, CLIPPER_ENGINE_COUNT,
+    CLIPPER_LOFI_PARAM_LABELS, KEYS_BACKEND_COUNT,
+};
+pub use clipper::{
+    pack_clipper_param, unpack_clipper_param, ClipperEngineId, ClipperSynth, CLIPPER_PARAM_COUNT,
+    MAX_CLIPPER_VOICES,
+};
+pub use host::KeysEngineHost;
+pub use registry::{KeysBackend, KeysEngineRegistry};
+
+/// Offline CPU benchmark for the active Clipper engine (no audio device).
+pub fn bench_clipper_lofi(sample_rate: u32, block: usize, seconds: f64, voices: u8) -> BenchReport {
+    clipper::bench_lofi(sample_rate, block, seconds, voices)
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct BenchReport {
+    pub audio_seconds: f64,
+    pub wall_seconds: f64,
+    pub cpu_percent_one_core: f64,
+    pub worst_block_us: f64,
+    pub block_us_budget: f64,
+}

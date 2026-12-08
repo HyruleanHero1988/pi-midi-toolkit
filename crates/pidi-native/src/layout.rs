@@ -27,10 +27,11 @@ pub const JAM_MODES: [UiMode; 6] = [
 
 /// Home grid entries (5-col). LOG / PORTS live under Settings.
 /// Shipping order is the default; users can reorder via Home EDIT.
-pub const HOME_TILES: [(UiMode, &'static str, u32); 21] = [
+pub const HOME_TILES: [(UiMode, &'static str, u32); 22] = [
     (UiMode::Synth, "SYNTH", 0x458588),
     (UiMode::Fm, "FM", 0x8ec07c),
     (UiMode::Br, "BR", 0x7c6f64),
+    (UiMode::Eng, "ENGINES", 0x6d2a8a),
     (UiMode::Space, "3D SPACE", 0x076678),
     (UiMode::Drums, "DRUMS", 0x98971a),
     (UiMode::Seq, "SEQ", 0xb16286),
@@ -183,6 +184,9 @@ pub enum Hit {
     FmOp(usize),
     FmSlider(usize),
     BrSlider(usize),
+    EngPrev,
+    EngNext,
+    EngSlider(usize),
     BrPage(usize),
     BrPreset(usize),
     SpaceSlider(usize),
@@ -2699,6 +2703,7 @@ impl Layout {
 
     pub const BR_SLIDER_COUNT: usize = jambox_core::BR_SLIDERS_PER_PAGE;
     pub const BR_PAGE_COUNT: usize = 3;
+    pub const ENG_SLIDER_COUNT: usize = jambox_core::CLIPPER_PARAM_COUNT;
 
     pub fn br_preset_button(&self, index: usize) -> Rect {
         let w = 118;
@@ -2817,6 +2822,30 @@ impl Layout {
         }
         if self.space_pad_rect().contains(px, py) {
             return Hit::SpacePad;
+        }
+        if let Some(note) = self.synth_keyboard_note_at(px, py) {
+            return Hit::SynthKey { note };
+        }
+        Hit::None
+    }
+
+    fn hit_eng(&self, px: i32, py: i32) -> Hit {
+        if self.br_preset_button(0).contains(px, py) {
+            return Hit::EngPrev;
+        }
+        if self.br_preset_button(1).contains(px, py) {
+            return Hit::EngNext;
+        }
+        if self.synth_oct_down.contains(px, py) {
+            return Hit::SynthOctDown;
+        }
+        if self.synth_oct_up.contains(px, py) {
+            return Hit::SynthOctUp;
+        }
+        for index in 0..Self::ENG_SLIDER_COUNT {
+            if self.br_slider_cell(index).contains(px, py) {
+                return Hit::EngSlider(index);
+            }
         }
         if let Some(note) = self.synth_keyboard_note_at(px, py) {
             return Hit::SynthKey { note };
@@ -3428,6 +3457,7 @@ impl Layout {
             UiMode::Synth => self.hit_synth(px, py),
             UiMode::Fm => self.hit_fm(px, py),
             UiMode::Br => self.hit_br(px, py),
+            UiMode::Eng => self.hit_eng(px, py),
             UiMode::Space => self.hit_space(px, py),
             UiMode::Drums => self.hit_drums(px, py),
             UiMode::Seq => self.hit_seq(px, py, false),
@@ -5465,6 +5495,9 @@ pub enum Surface {
         index: usize,
     },
     BrSlider {
+        index: usize,
+    },
+    EngSlider {
         index: usize,
     },
     SpaceSlider {

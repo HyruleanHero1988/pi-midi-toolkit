@@ -799,6 +799,10 @@ fn parse_synth_param(name: &str) -> Option<SynthParam> {
         "br_param" => SynthParam::BrParam,
         "space_enable" => SynthParam::SpaceEnable,
         "space_param" => SynthParam::SpaceParam,
+        "clipper_enable" => SynthParam::ClipperEnable,
+        "clipper_engine" => SynthParam::ClipperEngine,
+        "clipper_param" => SynthParam::ClipperParam,
+        "keys_backend" => SynthParam::KeysBackend,
         _ => return None,
     })
 }
