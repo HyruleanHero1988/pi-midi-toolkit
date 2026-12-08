@@ -5,12 +5,14 @@ mod analog;
 mod dsp;
 mod lofi;
 mod noise;
+mod phase;
 mod q15;
 mod strings;
 mod tables;
 mod synth;
 
 pub use synth::{
-    bench_acid, bench_analog, bench_lofi, bench_noise, bench_strings, pack_clipper_param,
-    unpack_clipper_param, ClipperEngineId, ClipperSynth, CLIPPER_PARAM_COUNT, MAX_CLIPPER_VOICES,
+    bench_acid, bench_analog, bench_lofi, bench_noise, bench_phase, bench_strings,
+    pack_clipper_param, unpack_clipper_param, ClipperEngineId, ClipperSynth, CLIPPER_PARAM_COUNT,
+    MAX_CLIPPER_VOICES,
 };

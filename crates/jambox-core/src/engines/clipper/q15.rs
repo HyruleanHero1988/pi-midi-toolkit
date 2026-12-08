@@ -207,6 +207,17 @@ pub fn voice_fs() -> i32 {
     VOICE_FS
 }
 
+/// Clipper `engines.c` `uni_turns`: map unison seed `r` through a detuned pitch ratio.
+#[inline]
+pub fn uni_turns(r: u32, p16: i32, d16: i32) -> u32 {
+    let b = pitch_inc(clamp_i32(p16, 0, 2047) as u32);
+    if b == 0 {
+        return r;
+    }
+    let t = pitch_inc(clamp_i32(p16 + d16, 0, 2047) as u32);
+    ((r as u64 * t as u64) / b as u64) as u32
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
