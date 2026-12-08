@@ -19,6 +19,9 @@ pub const CLIPPER_ANALOG_PARAM_LABELS: [&'static str; 8] =
 pub const CLIPPER_STRINGS_PARAM_LABELS: [&'static str; 8] =
     ["16'", "8'", "4'", "ENS", "CUT", "RATE", "SHP", "RES"];
 
+pub const CLIPPER_PHASE_PARAM_LABELS: [&'static str; 8] =
+    ["WAVE", "WAVE2", "DCW", "ENV", "DTN", "LINE", "SUB", "-"];
+
 #[derive(Debug, Clone, Copy)]
 pub struct ClipperEngineCatalogEntry {
     pub id: ClipperEngineId,
@@ -34,7 +37,7 @@ pub struct ClipperEngineCatalogEntry {
 pub const CLIPPER_ENGINE_CATALOG: [ClipperEngineCatalogEntry; 23] = [
     entry(ClipperEngineId::Analog, 0, "ANALOG", "Done"),
     entry(ClipperEngineId::Digital, 1, "DIGITAL", "Medium — oversampled digital"),
-    entry(ClipperEngineId::Phase, 2, "PHASE", "Medium — phase distortion"),
+    entry(ClipperEngineId::Phase, 2, "PHASE", "Done"),
     entry(ClipperEngineId::Lofi, 3, "LOFI", "Done"),
     entry(ClipperEngineId::Sample, 4, "SAMPLE", "Large — RAM + pitch"),
     entry(ClipperEngineId::Formant, 5, "FORMANT", "Medium — vowel bank"),
@@ -76,6 +79,7 @@ const fn entry(
                 | ClipperEngineId::Acid
                 | ClipperEngineId::Analog
                 | ClipperEngineId::Strings
+                | ClipperEngineId::Phase
         ),
         effort_note,
     }

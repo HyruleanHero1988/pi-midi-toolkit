@@ -8,12 +8,13 @@ use super::acid::{acid_note_on, acid_render_block};
 use super::analog::{analog_note_on, analog_render_block};
 use super::lofi::{lofi_note_on, lofi_render_block, lofi_step_amp_scale};
 use super::noise::{noise_note_on, noise_render_block};
+use super::phase::{phase_note_on, phase_render_block, phase_spread};
 use super::strings::{
     strings_block, strings_note_on, strings_render_block, strings_spread, StringsLfoState,
 };
 use crate::engines::catalog::{
     CLIPPER_ACID_PARAM_LABELS, CLIPPER_ANALOG_PARAM_LABELS, CLIPPER_LOFI_PARAM_LABELS,
-    CLIPPER_NOISE_PARAM_LABELS, CLIPPER_STRINGS_PARAM_LABELS,
+    CLIPPER_NOISE_PARAM_LABELS, CLIPPER_PHASE_PARAM_LABELS, CLIPPER_STRINGS_PARAM_LABELS,
 };
 use crate::engines::BenchReport;
 
@@ -94,6 +95,7 @@ impl ClipperEngineId {
             Self::Acid => CLIPPER_ACID_PARAM_LABELS,
             Self::Analog => CLIPPER_ANALOG_PARAM_LABELS,
             Self::Strings => CLIPPER_STRINGS_PARAM_LABELS,
+            Self::Phase => CLIPPER_PHASE_PARAM_LABELS,
             _ => ["", "", "", "", "", "", "", ""],
         }
     }
@@ -110,6 +112,8 @@ impl ClipperEngineId {
             Self::Analog => [0, 10, 64, 0, 90, 30, 0, 64],
             // SOLINA flavour
             Self::Strings => [40, 127, 70, 100, 92, 50, 0, 10],
+            // Soft CZ keys flavour (edit defaults)
+            Self::Phase => [0, 0, 60, 64, 0, 0, 0, 0],
             _ => [64; CLIPPER_PARAM_COUNT],
         }
     }
@@ -117,7 +121,12 @@ impl ClipperEngineId {
     pub fn is_ported(self) -> bool {
         matches!(
             self,
-            Self::Lofi | Self::Noise | Self::Acid | Self::Analog | Self::Strings
+            Self::Lofi
+                | Self::Noise
+                | Self::Acid
+                | Self::Analog
+                | Self::Strings
+                | Self::Phase
         )
     }
 }
@@ -272,6 +281,27 @@ impl Default for StringsVoiceState {
 }
 
 #[derive(Clone, Copy)]
+pub struct PhaseVoiceState {
+    pub ph0: u32,
+    pub ph1: u32,
+    pub ph2: u32,
+    pub tg0: i32,
+    pub tg1: i32,
+}
+
+impl Default for PhaseVoiceState {
+    fn default() -> Self {
+        Self {
+            ph0: 0,
+            ph1: 0,
+            ph2: 0,
+            tg0: 0,
+            tg1: 0,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 struct ClipperVoice {
     active: bool,
     channel: u8,
@@ -287,6 +317,7 @@ struct ClipperVoice {
     acid: AcidVoiceState,
     analog: AnalogVoiceState,
     strings: StringsVoiceState,
+    phase: PhaseVoiceState,
 }
 
 impl ClipperVoice {
@@ -350,6 +381,13 @@ impl ClipperVoice {
                 ph: [0; 3],
                 ic1: 0,
                 ic2: 0,
+            },
+            phase: PhaseVoiceState {
+                ph0: 0,
+                ph1: 0,
+                ph2: 0,
+                tg0: 0,
+                tg1: 0,
             },
         }
     }
@@ -499,7 +537,10 @@ impl ClipperSynth {
             v.pedal = false;
             return;
         }
-        let nv = if self.engine == ClipperEngineId::Strings {
+        let nv = if matches!(
+            self.engine,
+            ClipperEngineId::Strings | ClipperEngineId::Phase
+        ) {
             self.unison_n.max(1)
         } else {
             1
@@ -544,6 +585,19 @@ impl ClipperSynth {
                             .wrapping_add(1_013_904_223);
                         let seed = self.unison_seed;
                         strings_spread(&mut v.strings, seed);
+                    }
+                }
+                ClipperEngineId::Phase => {
+                    phase_note_on(&mut v.phase);
+                    if ui > 0 {
+                        self.unison_seed = self
+                            .unison_seed
+                            .wrapping_mul(1_664_525)
+                            .wrapping_add(1_013_904_223);
+                        let seed = self.unison_seed;
+                        let pitch16 = note as i32 * 16;
+                        let dtn = self.params[4] as i32;
+                        phase_spread(&mut v.phase, seed, pitch16, dtn);
                     }
                 }
                 _ => {}
@@ -693,6 +747,15 @@ impl ClipperSynth {
                     note,
                     sr,
                     adsr,
+                    &mut self.scratch[..n],
+                ),
+                ClipperEngineId::Phase => phase_render_block(
+                    &mut v.phase,
+                    &self.params,
+                    note,
+                    sr,
+                    adsr,
+                    v.amp,
                     &mut self.scratch[..n],
                 ),
                 _ => {}
@@ -852,6 +915,28 @@ mod tests {
             "STRINGS should produce audible output, peak={peak}"
         );
     }
+
+    #[test]
+    fn phase_bench_headroom_pi4_block() {
+        let r = bench_phase(48_000, 256, 3.0, 8);
+        eprintln!(
+            "clipper phase bench: {:.2}% CPU worst {:.0}µs / {:.0}µs",
+            r.cpu_percent_one_core, r.worst_block_us, r.block_us_budget
+        );
+        assert!(
+            r.cpu_percent_one_core < 80.0,
+            "PHASE should fit Pi 4 budget"
+        );
+    }
+
+    #[test]
+    fn phase_renders_nonzero() {
+        let peak = render_peak(ClipperEngineId::Phase);
+        assert!(
+            peak > 1e-4,
+            "PHASE should produce audible output, peak={peak}"
+        );
+    }
 }
 
 fn bench_clipper(
@@ -929,4 +1014,8 @@ pub fn bench_analog(sample_rate: u32, block: usize, seconds: f64, voices: u8) ->
 
 pub fn bench_strings(sample_rate: u32, block: usize, seconds: f64, voices: u8) -> BenchReport {
     bench_clipper(ClipperEngineId::Strings, sample_rate, block, seconds, voices)
+}
+
+pub fn bench_phase(sample_rate: u32, block: usize, seconds: f64, voices: u8) -> BenchReport {
+    bench_clipper(ClipperEngineId::Phase, sample_rate, block, seconds, voices)
 }

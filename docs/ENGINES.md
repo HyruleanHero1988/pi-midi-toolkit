@@ -48,6 +48,7 @@ Constraints: no `dyn` or heap allocs in `render`; use pre-sized scratch inside `
 | **ACID** | 14 | `engines/clipper/acid.rs` | TB-303-style: SAW/SQR → ladder → HPF/drive; filter ENV/DEC; accent (vel≥120) + SWP capacitor. Default: **ACID LINE**. *(Fidelity follow-up: Q15 ladder + mono.)* |
 | **ANALOG** | 0 | `engines/clipper/analog.rs` | Dual osc (SAW/SQR/TRI/SIN/PWM) + noise + drive + SVF LPF; DTN/MIX/KTR. Default edit params. *(Fidelity follow-up: `fmod_tick` models + Q15.)* |
 | **STRINGS** | 15 | `engines/clipper/strings.rs` | Ensemble: 16'/8'/4' divide-down + 3 chorus taps (ENS/RATE) + SVF. Default: **SOLINA**. Q15/Q32 + `strings_spread` (Clipper 1.2 UNISON); one `ClipperSynth` = one part LFO. |
+| **PHASE** | 2 | `engines/clipper/phase.rs` | CZ-style phase distortion: WAVE/WAVE2, DCW+ENV bend, DTN second line (MIX/RING), SUB. Q15/Q32 + `phase_spread`. |
 
 ## All 23 Clipper engines (effort hints)
 
@@ -57,7 +58,7 @@ Indices match Clipper `ENGINES[]` / editor protocol (`core.h`).
 |---|------|--------|--------|
 | 0 | ANALOG | **yes** | Done |
 | 1 | DIGITAL | | Medium |
-| 2 | PHASE | | Medium — phase distortion |
+| 2 | PHASE | **yes** | Done |
 | 3 | LOFI | **yes** | Done |
 | 4 | SAMPLE | | Large — RAM + pitch |
 | 5 | FORMANT | | Medium |
@@ -91,6 +92,7 @@ cargo test -p jambox-core noise_bench_headroom_pi4_block -- --nocapture
 cargo test -p jambox-core acid_bench_headroom_pi4_block -- --nocapture
 cargo test -p jambox-core analog_bench_headroom_pi4_block -- --nocapture
 cargo test -p jambox-core strings_bench_headroom_pi4_block -- --nocapture
+cargo test -p jambox-core phase_bench_headroom_pi4_block -- --nocapture
 # or, when ALSA deps are available:
 cargo run -p jambox-engine -- bench --clipper --block 256 --seconds 5 --voices 8
 ```
