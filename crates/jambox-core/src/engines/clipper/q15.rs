@@ -1,0 +1,236 @@
+/* SPDX-License-Identifier: GPL-3.0-only
+ * Fixed-point Clipper DSP primitives from firmware/src/dsp.c and engines.c.
+ * Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments
+ * Copyright (C) 2026 3dSam (Clipper) — soft_knee / hy_saw usage sites
+ */
+
+#![allow(dead_code)]
+
+use super::tables::{CLIPPER_FS, PITCH_OCT, SINE, SVF_G, TANH_Q15, VOICE_FS};
+
+pub use super::tables::CLIPPER_CTL;
+
+#[inline]
+pub fn mulq15(a: i32, b: i32) -> i32 {
+    (a * b) >> 15
+}
+
+#[inline]
+pub fn clamp_i32(v: i32, lo: i32, hi: i32) -> i32 {
+    if v < lo {
+        lo
+    } else if v > hi {
+        hi
+    } else {
+        v
+    }
+}
+
+/// Phase increment for pitch in 1/16 semitone (MIDI 0..127 → 0..2047), at Clipper FS=44100.
+#[inline]
+pub fn pitch_inc(mut p: u32) -> u32 {
+    if p > 2047 {
+        p = 2047;
+    }
+    let k = (2047 - p) / 192;
+    PITCH_OCT[(p + 192 * k - (2048 - 192)) as usize] >> k
+}
+
+/// Scale a Clipper-FS phase increment to the host sample rate.
+#[inline]
+pub fn pitch_inc_host(p: u32, host_sr: u32) -> u32 {
+    let inc = pitch_inc(p);
+    if host_sr == 0 || host_sr == CLIPPER_FS {
+        return inc;
+    }
+    ((inc as u64 * CLIPPER_FS as u64) / host_sr as u64) as u32
+}
+
+#[inline]
+pub fn softclip(x: i32) -> i32 {
+    let a = if x < 0 { -x } else { x };
+    let i = (a >> 8) as usize;
+    let y = if i >= 256 {
+        TANH_Q15[256] as i32
+    } else {
+        let a0 = TANH_Q15[i] as i32;
+        let a1 = TANH_Q15[i + 1] as i32;
+        a0 + (((a1 - a0) * (a & 255)) >> 8)
+    };
+    if x < 0 {
+        -y
+    } else {
+        y
+    }
+}
+
+/// Linear up to `k`, then only the peaks saturate (`engines.c`).
+#[inline]
+pub fn soft_knee(y: i32, k: i32) -> i32 {
+    let a = if y < 0 { -y } else { y };
+    if a <= k {
+        return y;
+    }
+    let a = k + (softclip((a - k) * 2) >> 1);
+    if y < 0 {
+        -a
+    } else {
+        a
+    }
+}
+
+#[inline]
+pub fn sine_i(ph: u32) -> i32 {
+    let i = (ph >> 22) as usize;
+    let a = SINE[i] as i32;
+    let b = SINE[(i + 1) & 1023] as i32;
+    a + (((b - a) * ((ph >> 7) & 0x7FFF) as i32) >> 15)
+}
+
+#[inline]
+pub fn osc_sine(ph: u32) -> i32 {
+    sine_i(ph)
+}
+
+#[inline]
+pub fn blep(ph: u32, inc: u32) -> i32 {
+    let d = inc >> 15;
+    if d == 0 {
+        return 0;
+    }
+    if ph < inc {
+        let x = (ph / d) as i32;
+        return x + x - ((x * x) >> 15) - 32768;
+    }
+    if ph > u32::MAX - inc {
+        let x = -(((u32::MAX - ph) / d) as i32);
+        return ((x * x) >> 15) + x + x + 32768;
+    }
+    0
+}
+
+#[inline]
+pub fn osc_saw(ph: u32, inc: u32) -> i32 {
+    ((ph >> 16) as i32 - 32768) - blep(ph, inc)
+}
+
+/// Band-limited saw used by HYBRID / STRINGS (`eng_hybrid.c` hy_saw).
+#[inline]
+pub fn hy_saw(ph: u32, inc: u32) -> i32 {
+    let mut s = (ph >> 16) as i32 - 32768;
+    if ph.wrapping_add(inc) < (inc << 1) {
+        s -= blep(ph, inc);
+    }
+    s
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct TsvfCoefQ {
+    pub a1: i32,
+    pub a2: i32,
+    pub a3: i32,
+}
+
+/// `cut`: 0..127 << 8. Uses Clipper SVF_G table (built for FS=44100).
+#[inline]
+pub fn tsvf_coef_q(cut: i32, reso: i32) -> TsvfCoefQ {
+    let k = 8192 - reso * 7600 / 127;
+    let cut = clamp_i32(cut, 0, 127 << 8);
+    let i = (cut >> 8) as usize;
+    let mut g = SVF_G[i] as i32;
+    if i < 127 {
+        g += ((SVF_G[i + 1] as i32 - g) * (cut & 255)) >> 8;
+    }
+    let den = 4096 + ((g * (g + k)) >> 12);
+    let a1 = ((4096u32 << 13) / den as u32) as i32;
+    let a2 = (a1 * g) >> 12;
+    let a3 = (a2 * g) >> 12;
+    TsvfCoefQ { a1, a2, a3 }
+}
+
+/// Host-rate SVF: rebuild g = tan(π fc / sr) in Q12 when sr ≠ Clipper FS.
+#[inline]
+pub fn tsvf_coef_q_sr(cut: i32, reso: i32, host_sr: f32) -> TsvfCoefQ {
+    let sr = host_sr.max(8000.0);
+    if (sr - CLIPPER_FS as f32).abs() < 1.0 {
+        return tsvf_coef_q(cut, reso);
+    }
+    let k = 8192 - reso * 7600 / 127;
+    let cut = clamp_i32(cut, 0, 127 << 8);
+    let i = cut >> 8;
+    let fc0 = super::tables::CUTOFF_HZ[i as usize] as f32;
+    let fc = if i < 127 {
+        let fc1 = super::tables::CUTOFF_HZ[(i + 1) as usize] as f32;
+        fc0 + (fc1 - fc0) * ((cut & 255) as f32 / 256.0)
+    } else {
+        fc0
+    };
+    let fc = fc.min(0.45 * sr);
+    let g = (4096.0 * (std::f32::consts::PI * fc / sr).tan()).round() as i32;
+    let g = g.max(1);
+    let den = 4096 + ((g * (g + k)) >> 12);
+    let a1 = ((4096u32 << 13) / den as u32) as i32;
+    let a2 = (a1 * g) >> 12;
+    let a3 = (a2 * g) >> 12;
+    TsvfCoefQ { a1, a2, a3 }
+}
+
+#[inline]
+pub fn tsvf_lp_q(c: &TsvfCoefQ, input: i32, ic1: &mut i32, ic2: &mut i32) -> i32 {
+    let v3 = input - *ic2;
+    let v1 = (c.a1 * *ic1 + c.a2 * v3) >> 13;
+    let v2 = *ic2 + ((c.a2 * *ic1 + c.a3 * v3) >> 13);
+    *ic1 = clamp_i32(2 * v1 - *ic1, -150_000, 150_000);
+    *ic2 = clamp_i32(2 * v2 - *ic2, -150_000, 150_000);
+    v2
+}
+
+#[inline]
+pub fn noise32(st: &mut i32) -> u32 {
+    let mut s = *st as u32;
+    s ^= s << 13;
+    s ^= s >> 17;
+    s ^= s << 5;
+    *st = s as i32;
+    s
+}
+
+/// Convert a Q15-ish Clipper voice sample (already × VOICE_FS scaled in-engine) to f32.
+#[inline]
+pub fn q15_to_f32(x: i32) -> f32 {
+    x as f32 / 32768.0
+}
+
+/// Full-scale reference used when an engine writes `out[i] += … VOICE_FS …`.
+#[inline]
+pub fn voice_fs() -> i32 {
+    VOICE_FS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn softclip_golden() {
+        let xs = [0, 4096, 8192, 12288, 16384, 20480, 24576, 28672, 32768];
+        let want = [0, 4074, 8025, 11742, 15142, 18172, 20811, 23064, 24955];
+        for (x, w) in xs.iter().zip(want.iter()) {
+            assert_eq!(softclip(*x), *w, "softclip({x})");
+        }
+    }
+
+    #[test]
+    fn hy_saw_c4_16_prime_golden() {
+        let inc = pitch_inc(60 * 16) >> 1;
+        let mut ph = 0u32;
+        let want = [
+            0, -32574, -32380, -32185, -31991, -31797, -31602, -31408, -31213, -31019, -30825,
+            -30630, -30436, -30241, -30047, -29853,
+        ];
+        for w in want {
+            assert_eq!(hy_saw(ph, inc), w);
+            ph = ph.wrapping_add(inc);
+        }
+    }
+}

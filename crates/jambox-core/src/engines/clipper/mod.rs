@@ -5,7 +5,9 @@ mod analog;
 mod dsp;
 mod lofi;
 mod noise;
+mod q15;
 mod strings;
+mod tables;
 mod synth;
 
 pub use synth::{

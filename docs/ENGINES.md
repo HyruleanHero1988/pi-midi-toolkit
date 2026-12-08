@@ -2,6 +2,17 @@
 
 PiDI separates **UI** (remote control) from **jambox-core** (DSP + MIDI) and **jambox-engine** (realtime I/O). Keys-bus audio never passes through the kiosk process. Clipper FM-1 ([`isod89/clipper-fm1`](https://github.com/isod89/clipper-fm1), GPL-3.0-only) uses a fixed `engine_t` vtable per algorithm; PiDI mirrors that with enum dispatch in `jambox-core::engines` so the audio callback stays allocation-free.
 
+## Faithful-port rule (required)
+
+Every Clipper ENG port must sound like Clipper. No approximations, simplifications, or caveat handoffs.
+
+- Keep GPL-3.0-only headers from Clipper sources.
+- Reproduce fixed-point integer math (**Q15/Q32**), same rounding, wraparound, and saturation — not f32 stand-ins. Shared primitives live in `engines/clipper/q15.rs` + `tables.rs` (from `tools/gen_tables.py`).
+- Preserve per-part / per-voice state when Clipper does (e.g. `str_lfo[NPART]`, `unison_spread` / `*_spread`).
+- Match presets, parameter curves, envelopes, filters, and tables.
+- Add **golden-vector** tests from the C algorithm for fixed inputs; keep Pi 4 CPU benches. Pi headroom is not a reason to simplify.
+- Hardware-only mismatches (FM-1 keyboard vs Pi audio / host sample rate vs Clipper `FS=44100`): match as closely as possible and explain exactly why in the PR body — never silently.
+
 ## Architecture mapping (Clipper → PiDI)
 
 | Clipper | PiDI |
@@ -34,9 +45,9 @@ Constraints: no `dyn` or heap allocs in `render`; use pre-sized scratch inside `
 |--------|-----------|--------|------------|
 | **LOFI** | 3 | `engines/clipper/lofi.rs` | Chip/8-bit character: pulse, triangle, saw, noise, WRAM tables; SWEEP bend; STEP mode with CRSH decay; ARP patterns. Default preset flavour: **GAME LEAD** / **8BIT ARP** (CHIP=2, WAVE=0). |
 | **NOISE** | 11 | `engines/clipper/noise.rs` | Filtered noise: ANLG / DUST / LFSR / META; COLR white→pink→brown; resonant SVF; drift; crush. Default flavour: **WIND** (MODE=0, COLR=64, FREQ=70, RES=100, TRK=127, DRFT=70). In LFSR/META modes, DENS selects register length and CRSH is clock offset (semitones). |
-| **ACID** | 14 | `engines/clipper/acid.rs` | TB-303-style: SAW/SQR → ladder → HPF/drive; filter ENV/DEC; accent (vel≥120) + SWP capacitor. Default: **ACID LINE**. PiDI keeps poly voices (Clipper is mono); no sequencer slide yet. |
-| **ANALOG** | 0 | `engines/clipper/analog.rs` | Dual osc (SAW/SQR/TRI/SIN/PWM) + noise + drive + SVF LPF; DTN/MIX/KTR. Default edit params. Filter model fixed to SVF (no Clipper FX MODL switch yet). |
-| **STRINGS** | 15 | `engines/clipper/strings.rs` | Ensemble: 16'/8'/4' divide-down + 3 chorus taps (ENS/RATE) + SVF. Default: **SOLINA**. Shared synth LFO (not per Clipper part). |
+| **ACID** | 14 | `engines/clipper/acid.rs` | TB-303-style: SAW/SQR → ladder → HPF/drive; filter ENV/DEC; accent (vel≥120) + SWP capacitor. Default: **ACID LINE**. *(Fidelity follow-up: Q15 ladder + mono.)* |
+| **ANALOG** | 0 | `engines/clipper/analog.rs` | Dual osc (SAW/SQR/TRI/SIN/PWM) + noise + drive + SVF LPF; DTN/MIX/KTR. Default edit params. *(Fidelity follow-up: `fmod_tick` models + Q15.)* |
+| **STRINGS** | 15 | `engines/clipper/strings.rs` | Ensemble: 16'/8'/4' divide-down + 3 chorus taps (ENS/RATE) + SVF. Default: **SOLINA**. Q15/Q32 + `strings_spread` (Clipper 1.2 UNISON); one `ClipperSynth` = one part LFO. |
 
 ## All 23 Clipper engines (effort hints)
 
