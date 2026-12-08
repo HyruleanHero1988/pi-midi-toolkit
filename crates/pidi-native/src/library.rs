@@ -1,11 +1,10 @@
 //! USB + local audio library browser (PiDI Library mode).
 //!
-//! Root-directory tracks only (no `[..]`, no folders). Tracks are paged in
-//! chunks of [`PAGE_SIZE`]; `[<]` / `[>]` appear only when more than one page.
+//! Root-directory tracks only (no `[..]`, no folders). The list is drawn by
+//! the shared [`crate::browser`]; pages follow [`LibraryState::selected`].
 
 use std::collections::HashMap;
 use std::fs;
-use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
@@ -18,9 +17,6 @@ use pidi_tracks::{
 };
 
 use crate::client::Outbox;
-
-/// Songs per library page (knob CC maps 0/2/4… → slots 0..63 on the page).
-pub const PAGE_SIZE: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LibrarySource {
@@ -95,12 +91,8 @@ pub struct LibraryState {
     pub sort: SortKey,
     pub browse_dir: PathBuf,
     pub entries: Vec<BrowseEntry>,
-    /// First visible row within the current page (0..PAGE_SIZE).
-    pub scroll: usize,
     /// Absolute index into [`Self::entries`].
     pub selected: usize,
-    /// Zero-based page of [`PAGE_SIZE`] tracks.
-    pub page: usize,
     pub usb: UsbVolumeState,
     pub usb_poll_at: Instant,
     pub last_mount: Option<PathBuf>,
@@ -146,9 +138,7 @@ impl LibraryState {
             sort: SortKey::Name,
             browse_dir: local_root.clone(),
             entries: Vec::new(),
-            scroll: 0,
             selected: 0,
-            page: 0,
             usb: UsbVolumeState::NoRemovableDevice,
             usb_poll_at: Instant::now() - MEDIA_SCAN_INTERVAL,
             last_mount: None,
@@ -174,24 +164,6 @@ impl LibraryState {
 
     pub fn local_library_dir() -> PathBuf {
         crate::paths::track_library_dir()
-    }
-
-    pub fn page_count(&self) -> usize {
-        if self.entries.is_empty() {
-            1
-        } else {
-            (self.entries.len() + PAGE_SIZE - 1) / PAGE_SIZE
-        }
-    }
-
-    pub fn page_range(&self) -> Range<usize> {
-        let start = self.page.saturating_mul(PAGE_SIZE);
-        let end = (start + PAGE_SIZE).min(self.entries.len());
-        start..end
-    }
-
-    pub fn page_len(&self) -> usize {
-        self.page_range().len()
     }
 
     pub fn tick_usb(&mut self) -> Vec<String> {
@@ -250,9 +222,7 @@ impl LibraryState {
         self.source = LibrarySource::Local;
         self.browse_dir = self.local_root.clone();
         self.entries.clear();
-        self.scroll = 0;
         self.selected = 0;
-        self.page = 0;
         self.status_line = "USB removed".into();
     }
 
@@ -292,9 +262,7 @@ impl LibraryState {
                 LibrarySource::Local
             }
         };
-        self.scroll = 0;
         self.selected = 0;
-        self.page = 0;
         self.rescan();
         self.status_line = match self.source {
             LibrarySource::Usb => "USB browse".into(),
@@ -302,13 +270,14 @@ impl LibraryState {
         };
     }
 
+    /// Next sort order; the selected track stays selected.
     pub fn cycle_sort(&mut self) {
+        let keep = self.entries.get(self.selected).map(|e| e.path.clone());
         self.sort = self.sort.cycle();
         self.apply_sort();
-        self.page = 0;
-        self.scroll = 0;
-        self.selected = self.selected.min(self.entries.len().saturating_sub(1));
-        self.sync_page_to_selection();
+        self.selected = keep
+            .and_then(|path| self.entries.iter().position(|e| e.path == path))
+            .unwrap_or(0);
         self.status_line = format!("sort {}", self.sort.label());
     }
 
@@ -326,7 +295,6 @@ impl LibraryState {
         };
         self.refresh_lib_index();
         self.clamp_selection();
-        self.sync_page_to_selection();
     }
 
     /// Re-read what is really in the library folder.
@@ -406,73 +374,28 @@ impl LibraryState {
     fn clamp_selection(&mut self) {
         if self.entries.is_empty() {
             self.selected = 0;
-            self.scroll = 0;
-            self.page = 0;
             return;
         }
         if self.selected >= self.entries.len() {
             self.selected = self.entries.len().saturating_sub(1);
         }
-        let max_page = self.page_count().saturating_sub(1);
-        if self.page > max_page {
-            self.page = max_page;
-        }
     }
 
-    fn sync_page_to_selection(&mut self) {
-        if self.entries.is_empty() {
-            self.page = 0;
-            self.scroll = 0;
-            return;
-        }
-        self.page = self.selected / PAGE_SIZE;
-        let local = self.selected - self.page * PAGE_SIZE;
-        // Keep local index visible; caller passes visible_rows separately.
-        let _ = local;
+    /// UP / DOWN / K1: one row, flipping pages at the edges.
+    pub fn nudge_selection(&mut self, delta: isize) {
+        let next = crate::browser::step(self.selected, delta, self.entries.len());
+        self.select_index(next);
     }
 
-    pub fn ensure_selection_visible(&mut self, visible_rows: usize) {
-        if self.entries.is_empty() {
-            return;
-        }
-        self.sync_page_to_selection();
-        let local = self.selected - self.page * PAGE_SIZE;
-        let page_len = self.page_len();
-        let max_scroll = page_len.saturating_sub(visible_rows.max(1));
-        if local < self.scroll {
-            self.scroll = local;
-        } else if local >= self.scroll + visible_rows {
-            self.scroll = local.saturating_sub(visible_rows.saturating_sub(1));
-        }
-        self.scroll = self.scroll.min(max_scroll);
+    /// Long-press UP / DOWN: whole pages of `rows`.
+    pub fn page_selection(&mut self, pages: isize, rows: usize) {
+        let next = crate::browser::page_step(self.selected, pages, rows, self.entries.len());
+        self.select_index(next);
     }
 
-    pub fn nudge_selection(&mut self, delta: isize, visible_rows: usize) {
-        if self.entries.is_empty() || delta == 0 {
-            return;
-        }
-        let len = self.entries.len();
-        let next = (self.selected as isize + delta).clamp(0, len as isize - 1) as usize;
-        if next != self.selected {
-            self.selected = next;
-            self.ensure_selection_visible(visible_rows);
-            self.update_status_for_selection();
-        }
-    }
-
-    /// Absolute knob: CC 0→song 1, 2→song 2, 4→song 3… on the current page.
-    pub fn select_from_knob_cc(&mut self, cc_value: u8, visible_rows: usize) {
-        if self.entries.is_empty() {
-            return;
-        }
-        let slot = (cc_value as usize) / 2;
-        let start = self.page * PAGE_SIZE;
-        let page_len = self.page_len().max(1);
-        let local = slot.min(page_len - 1).min(PAGE_SIZE - 1);
-        let idx = (start + local).min(self.entries.len() - 1);
-        if idx != self.selected {
+    pub fn select_index(&mut self, idx: usize) {
+        if idx < self.entries.len() && idx != self.selected {
             self.selected = idx;
-            self.ensure_selection_visible(visible_rows);
             self.update_status_for_selection();
         }
     }
@@ -542,44 +465,10 @@ impl LibraryState {
         }
     }
 
-    pub fn page_prev(&mut self) {
-        if self.page == 0 {
-            self.status_line = format!("page 1/{}", self.page_count());
-            return;
-        }
-        self.page -= 1;
-        self.scroll = 0;
-        self.selected = self.page * PAGE_SIZE;
-        self.update_status_for_selection();
-        self.status_line = format!("page {}/{}", self.page + 1, self.page_count());
-    }
-
-    pub fn page_next(&mut self) {
-        let max_page = self.page_count().saturating_sub(1);
-        if self.page >= max_page {
-            self.status_line = format!("page {}/{}", self.page + 1, self.page_count());
-            return;
-        }
-        self.page += 1;
-        self.scroll = 0;
-        self.selected = self.page * PAGE_SIZE;
-        self.update_status_for_selection();
-        self.status_line = format!("page {}/{}", self.page + 1, self.page_count());
-    }
-
     pub fn activate_selection(&mut self) {
         if let Some(meta) = self.selected_track().and_then(|e| e.meta.as_ref()) {
             self.status_line = meta.list_line();
         }
-    }
-
-    pub fn select_row(&mut self, row: usize) {
-        let idx = self.page * PAGE_SIZE + self.scroll + row;
-        if idx >= self.entries.len() || idx >= self.page * PAGE_SIZE + self.page_len() {
-            return;
-        }
-        self.selected = idx;
-        self.update_status_for_selection();
     }
 
     pub fn selected_track(&self) -> Option<&BrowseEntry> {
@@ -858,9 +747,7 @@ impl LibraryState {
         if self.source == LibrarySource::Usb {
             self.source = LibrarySource::Local;
             self.browse_dir = self.local_root.clone();
-            self.scroll = 0;
             self.selected = 0;
-            self.page = 0;
             self.rescan();
         }
         let (tx, rx) = mpsc::channel();
@@ -999,16 +886,6 @@ impl LibraryState {
         }
     }
 
-    /// Absolute entry index for a visible row on the current page.
-    pub fn index_for_visible_row(&self, row: usize) -> Option<usize> {
-        let idx = self.page * PAGE_SIZE + self.scroll + row;
-        if idx < self.entries.len() && idx < self.page * PAGE_SIZE + self.page_len() {
-            Some(idx)
-        } else {
-            None
-        }
-    }
-
     pub fn source_short(&self) -> &'static str {
         match self.source {
             LibrarySource::Usb => "USB",
@@ -1108,12 +985,11 @@ mod tests {
             !lib.entries.iter().any(|e| e.name == "hidden.mp3"),
             "root-only: nested tracks stay hidden"
         );
-        assert_eq!(lib.page_count(), 1);
         let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
-    fn pages_of_sixty_four() {
+    fn selection_steps_and_pages_through_the_whole_list() {
         let root = std::env::temp_dir().join(format!(
             "pidi-lib-pages-{}",
             std::time::SystemTime::now()
@@ -1126,38 +1002,17 @@ mod tests {
             std::fs::write(root.join(format!("t{i:03}.mp3")), b"x").unwrap();
         }
         let mut lib = LibraryState::new(root.clone());
-        assert_eq!(lib.page_count(), 2);
-        assert_eq!(lib.page_len(), 64);
-        lib.page_next();
-        assert_eq!(lib.page, 1);
-        assert_eq!(lib.page_len(), 6);
-        lib.select_from_knob_cc(4, 4);
-        assert_eq!(lib.selected, 64 + 2);
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn knob_cc_two_steps_per_song() {
-        let root = std::env::temp_dir().join(format!(
-            "pidi-lib-knob-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&root).unwrap();
-        for i in 0..5 {
-            std::fs::write(root.join(format!("s{i}.mp3")), b"x").unwrap();
-        }
-        let mut lib = LibraryState::new(root.clone());
-        lib.select_from_knob_cc(0, 4);
+        assert_eq!(lib.entries.len(), 70, "no 64-track cap");
+        lib.nudge_selection(-1);
         assert_eq!(lib.selected, 0);
-        lib.select_from_knob_cc(2, 4);
+        lib.nudge_selection(1);
         assert_eq!(lib.selected, 1);
-        lib.select_from_knob_cc(4, 4);
-        assert_eq!(lib.selected, 2);
-        lib.select_from_knob_cc(5, 4); // odd values share the floor slot
-        assert_eq!(lib.selected, 2);
+        lib.page_selection(1, 6);
+        assert_eq!(lib.selected, 7);
+        lib.page_selection(20, 6);
+        assert_eq!(lib.selected, 69);
+        lib.nudge_selection(1);
+        assert_eq!(lib.selected, 69);
         let _ = std::fs::remove_dir_all(&root);
     }
 
