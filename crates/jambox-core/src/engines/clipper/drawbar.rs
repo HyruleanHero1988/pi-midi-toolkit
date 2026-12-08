@@ -9,7 +9,7 @@
 
 #![allow(dead_code)]
 
-use super::q15::{mulq15, noise32, pitch_inc_host, q15_to_f32, softclip, voice_fs, CLIPPER_CTL};
+use super::q15::{mulq15, noise32, pitch_inc_host, q15_to_f32, sine_i, softclip, voice_fs, CLIPPER_CTL};
 use super::tables::{CLIPPER_FS, SINE};
 
 const DRW_NP: usize = 9;
@@ -184,8 +184,7 @@ pub fn drawbar_block(trk: &mut DrawbarTrkState, params: &[u8; 8], sample_rate: f
         lv[k] = DRW_LV[level as usize];
         s += lv[k];
     }
-    let mut norm =
-        (2u64 * 39_322 * 32_768) / (s as u64 + 49_152) as u32;
+    let mut norm = ((2u64 * 39_322 * 32_768) / (s as u64 + 49_152)) as u32;
     if matches!(perc, 1 | 2 | 5 | 6) {
         norm = ((norm as u64 * 23_170) >> 15) as u32;
     }
@@ -209,28 +208,24 @@ pub fn drawbar_block(trk: &mut DrawbarTrkState, params: &[u8; 8], sample_rate: f
     }
 
     for k in 0..2usize {
-        let tgt = scale_rot_speed(DRW_ROT_SPD[k][rot], bs_num, bs_den);
+        // Clipper slews in CTL units; scale only the phase advance for host SR / block length.
+        let tgt = DRW_ROT_SPD[k][rot];
         let shift = if k != 0 { 11 } else { 9 };
         trk.rsp[k] += (tgt - trk.rsp[k]) >> shift;
         let sp = trk.rsp[k];
         let ph_inc = ((sp as i64 * bs_num as i64) / bs_den as i64) as u32;
         trk.rph[k] = trk.rph[k].wrapping_add(ph_inc);
-        let sn = sine_lut(trk.rph[k]);
-        let c = sine_lut(trk.rph[k].wrapping_add(0x4000_0000));
+        let sn = sine_i(trk.rph[k]);
+        let c = sine_i(trk.rph[k].wrapping_add(0x4000_0000));
         let dep = if k != 0 { 7000 } else { 13_000 };
         trk.am[k] = 32767 - mulq15(dep, (32767 - c) >> 1);
-        trk.fm[k] = (sn * (sp >> if k != 0 { 17 } else { 16 })) >> 15;
+        trk.fm[k] = ((sn as i64 * (sp >> if k != 0 { 17 } else { 16 }) as i64) >> 15) as i32;
     }
     trk.rwet += ((if rot != 0 { 32767 } else { 0 }) - trk.rwet) >> 5;
     for k in 0..2 {
         trk.am[k] = 32767 - mulq15(trk.rwet, 32767 - trk.am[k]);
         trk.fm[k] = mulq15(trk.fm[k], trk.rwet);
     }
-}
-
-#[inline]
-fn scale_rot_speed(spd_ctl: i32, bs_num: u64, bs_den: u64) -> i32 {
-    ((spd_ctl as i64 * bs_num as i64) / bs_den as i64) as i32
 }
 
 /// Note on: free-running tonewheels, single-trigger percussion (`drawbar_note_on`).
@@ -280,7 +275,8 @@ pub fn drawbar_render_block(
     let host_sr = sample_rate.max(8000.0).round() as u32;
     let note_u = note.round().clamp(0.0, 127.0) as u32;
     let x = pitch_inc_host(note_u * 16, host_sr);
-    let n = out.len().min(acc.len());
+    // eng_drawbar.c: if (n > CTL) n = CTL; host path chunks to CTL in ClipperSynth.
+    let n = out.len().min(acc.len()).min(CLIPPER_CTL as usize);
     let amp_q = (amp * 32767.0).round().clamp(0.0, 32767.0) as i32;
 
     acc[..n].fill(0);
@@ -310,15 +306,16 @@ pub fn drawbar_render_block(
         if g0 == g1 {
             for i in 0..n {
                 ph = ph.wrapping_add(inc);
-                acc[i] += (sine_lut(ph) * g1) >> 15;
+                acc[i] = acc[i].wrapping_add(((sine_lut(ph) as i64 * g1 as i64) >> 15) as i32);
             }
         } else {
+            // Gain ramp over CTL (=32): gq steps by (g1-g0) from g0<<5 → g1<<5.
             let mut gq = g0 << 5;
             let dg = g1 - g0;
             for i in 0..n {
                 ph = ph.wrapping_add(inc);
-                gq += dg;
-                acc[i] += (sine_lut(ph) * (gq >> 5)) >> 15;
+                gq = gq.wrapping_add(dg);
+                acc[i] = acc[i].wrapping_add(((sine_lut(ph) as i64 * (gq >> 5) as i64) >> 15) as i32);
             }
         }
         v.ph[k] = ph;
@@ -338,7 +335,7 @@ pub fn drawbar_render_block(
             let y = z - hp;
             hp += y >> 3;
             clk0 += dc;
-            acc[i] += (y * (clk0 >> 5)) >> 15;
+            acc[i] = acc[i].wrapping_add(((y as i64 * (clk0 >> 5) as i64) >> 15) as i32);
         }
         v.nz = nst;
         v.hp = hp;
@@ -348,7 +345,8 @@ pub fn drawbar_render_block(
         let dg = trk.dg;
         let dcomp = trk.dcomp;
         for i in 0..n {
-            acc[i] = (softclip((acc[i] * dg) >> 9) * dcomp) >> 8;
+            let driven = softclip(((acc[i] as i64 * dg as i64) >> 9) as i32);
+            acc[i] = ((driven as i64 * dcomp as i64) >> 8) as i32;
         }
     }
 
