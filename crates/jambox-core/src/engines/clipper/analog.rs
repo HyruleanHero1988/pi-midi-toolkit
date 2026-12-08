@@ -1,56 +1,56 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Ported from Clipper FM-1 eng_analog.c (GPL-3.0-only)
  * Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments
+ * Copyright (C) 2026 3dSam (Clipper)
  *
  * Two band-limited oscillators (saw / square / tri / sine / PWM), noise,
- * drive, and a trapezoidal low-pass. Algorithm matches eng_analog.c; PiDI
- * uses f32 and defaults the filter model to SVF (Clipper groovebox path).
+ * drive, and a trapezoidal / Moog low-pass.
+ * Fixed-point Q15/Q32 math matches eng_analog.c (Clipper 0.2 / 0.9 / 1.2).
+ *
+ * Filter MODEL (`P_FMODEL` / `fmod_tick`): this port implements the groovebox
+ * default SVF (`tsvf_lp`) and the MOOG ladder path (`ladder_tick >> 1`).
+ * Remaining `fmod_tick` models (MS20, DIODE, SEM, NOTCH, BP, HP) are the same
+ * standing gap as WAVE — not ported here.
  */
 
 #![allow(dead_code)]
 
-use crate::osc::{poly_blep, pulse_polyblep, saw_polyblep};
-
-use super::dsp::{noise32, soft_knee, softclip, tsvf_coef, tsvf_lp, phase_inc_f};
+use super::q15::{
+    clamp_i32, ladder_coef, ladder_tick, mulq15, noise32, osc_pulse, osc_saw, osc_sine, osc_tri_bl,
+    pitch_inc_host, q15_to_f32, soft_knee, softclip, tsvf_coef_q_sr, tsvf_lp_q, uni_turns,
+    voice_fs, FM_MOOG, FM_SVF,
+};
 use super::synth::AnalogVoiceState;
 
-const WAVE_SAW: u8 = 0;
-const WAVE_SQR: u8 = 1;
-const WAVE_TRI: u8 = 2;
-const WAVE_SIN: u8 = 3;
-const WAVE_PWM: u8 = 4;
-
-#[inline]
-fn osc_tri_bl(phase: f32, inc: f32) -> f32 {
-    // Naive triangle + polyBLAMP-ish corner soften via polyBLEP on slope flips
-    let p = phase - phase.floor();
-    let naive = if p < 0.5 {
-        4.0 * p - 1.0
-    } else {
-        3.0 - 4.0 * p
-    };
-    // Approximate band-limit with BLEP at corners
-    let d = (4.0 * inc).min(2.0);
-    naive + d * poly_blep(p, inc) - d * poly_blep((p + 0.5) % 1.0, inc)
-}
-
-#[inline]
-fn osc_sine(phase: f32) -> f32 {
-    (phase * std::f32::consts::TAU).sin()
-}
+const WAVE_SAW: u32 = 0;
+const WAVE_SQR: u32 = 1;
+const WAVE_TRI: u32 = 2;
+const WAVE_SIN: u32 = 3;
+const WAVE_PWM: u32 = 4;
 
 pub fn analog_note_on(v: &mut AnalogVoiceState, from_silence: bool) {
     if from_silence {
-        v.ph0 = 0.0;
+        v.ph0 = 0;
     }
-    v.ph1 = v.ph0 + 0.25;
-    v.ic1 = 0.0;
-    v.ic2 = 0.0;
+    v.ph1 = v.ph0.wrapping_add(0x4000_0000);
+    v.ic1 = 0;
+    v.ic2 = 0;
+    v.ladder = [0; 4];
     if v.rng == 0 {
+        // Clipper: 0x1234567 + age; PiDI has no voice age → fixed seed.
         v.rng = 0x0123_4567;
     }
 }
 
+/// Clipper 1.2 UNISON (`analog_spread`): both oscillators moved by `r` (Q32)
+/// of a turn of the note; osc 2 uses `uni_turns` for DTN cents.
+pub fn analog_spread(v: &mut AnalogVoiceState, r: u32, pitch16: i32, det_cents: i32) {
+    v.ph0 = v.ph0.wrapping_add(r);
+    v.ph1 = v.ph1.wrapping_add(uni_turns(r, pitch16, det_cents * 16 / 100));
+}
+
+/// Render into `out` as f32. `amp` is PiDI ADSR × level in 0..1 → Q15.
+/// `filter_model`: Clipper `FM_*` (`FM_SVF` default; `FM_MOOG` uses ladder).
 pub fn analog_render_block(
     v: &mut AnalogVoiceState,
     params: &[u8; 8],
@@ -59,121 +59,306 @@ pub fn analog_render_block(
     amp: f32,
     out: &mut [f32],
 ) {
-    if amp <= 1e-6 {
+    analog_render_block_model(v, params, note, sample_rate, amp, FM_SVF, out);
+}
+
+/// Same as [`analog_render_block`] with explicit Clipper filter MODEL.
+pub fn analog_render_block_model(
+    v: &mut AnalogVoiceState,
+    params: &[u8; 8],
+    note: f32,
+    sample_rate: f32,
+    amp: f32,
+    filter_model: i32,
+    out: &mut [f32],
+) {
+    if amp <= 1e-6 || out.is_empty() {
         return;
     }
+    let host_sr = sample_rate.max(8000.0).round() as u32;
     let sr = sample_rate.max(8000.0);
-    let wave = params[0].min(4);
-    let det_cents = params[1] as f32; // 0..127 cents-ish (Clipper DTN)
-    let mix = params[2] as f32 / 127.0;
-    let noise_amt = params[3] as f32 / 127.0;
-    let cut = params[4] as f32;
-    let res = params[5] as f32;
-    let drive = params[6] as f32 / 127.0;
-    let ktr = params[7] as f32 / 127.0;
 
-    let cut_idx = cut + ((note - 60.0) * ktr * (16.0 / 16.0));
-    let coef = tsvf_coef(cut_idx, res, sr);
+    let wave = params[0] as u32;
+    let det = params[1] as i32;
+    let mix = params[2] as i32;
+    let noise = params[3] as i32;
+    let cut_p = params[4] as i32;
+    let res = params[5] as i32;
+    let drv = params[6] as i32;
+    let ktr = params[7] as i32;
 
-    let inc1 = phase_inc_f(note, sr);
-    let det_semis = det_cents / 100.0;
-    let mut inc2 = phase_inc_f(note + det_semis, sr);
-    if params[1] == 0 {
+    let pitch16 = (note * 16.0).round() as i32;
+    // m->cutoff held at 0 (no track FLT mod in PiDI voice path).
+    let cut = (cut_p << 8) + (ktr * (pitch16 - 60 * 16) >> 4);
+
+    let drive = 32768 + drv * 768; // 1x .. 4x
+    let dw = drv * 258;
+    let m2 = mix * 258;
+    let m1 = 32767 - m2;
+    let nz = noise * 200;
+
+    let inc1 = pitch_inc_host(clamp_i32(pitch16, 0, 2047) as u32, host_sr);
+    // DTN in cents: whole 1/16 semitones + fine factor (eng_analog.c).
+    let d16 = det * 16 / 100;
+    let rem = det * 16 - d16 * 100;
+    let mut inc2 = pitch_inc_host(clamp_i32(pitch16 + d16, 0, 2047) as u32, host_sr);
+    inc2 = inc2.wrapping_add(
+        ((inc2 >> 12) as i32).wrapping_mul(rem * 2367 / 16000) as u32,
+    );
+    if det == 0 {
         inc2 = inc1;
     }
-    // PWM width; Clipper modulates from m->shape (default 50%)
-    let pw = 0.5;
+    // m->shape default 64<<8 → pw = 0x80000000 (50%).
+    let pw = 0x8000_0000u32;
 
-    let m2 = mix;
-    let m1 = 1.0 - m2;
-    let nz = noise_amt * 0.6;
-    let dw = drive;
-    let dg = 1.0 + drive * 3.0;
+    let model = if filter_model == FM_MOOG {
+        FM_MOOG
+    } else {
+        // MS20/DIODE/SEM/NOTCH/BP/HP: same standing gap as WAVE → SVF.
+        FM_SVF
+    };
+    let svf = tsvf_coef_q_sr(cut, res, sr);
+    let lad = ladder_coef(cut, res);
 
+    let amp_q = (amp * 32767.0).round().clamp(0.0, 32767.0) as i32;
     let mut ph0 = v.ph0;
     let mut ph1 = v.ph1;
     let mut ic1 = v.ic1;
     let mut ic2 = v.ic2;
-    let mut rng = v.rng;
-    let voice_gain = 0.30 * amp;
+    let mut nst = v.rng;
+    let mut ls = v.ladder;
 
     for sample in out.iter_mut() {
-        let (a, b) = match wave {
-            WAVE_SQR => (
-                pulse_polyblep(ph0, inc1, 0.5),
-                if m2 > 0.0 {
-                    pulse_polyblep(ph1, inc2, 0.5)
-                } else {
-                    0.0
-                },
-            ),
-            WAVE_TRI => (
-                osc_tri_bl(ph0, inc1),
-                if m2 > 0.0 {
-                    osc_tri_bl(ph1, inc2)
-                } else {
-                    0.0
-                },
-            ),
-            WAVE_SIN => (
-                osc_sine(ph0),
-                if m2 > 0.0 { osc_sine(ph1) } else { 0.0 },
-            ),
-            WAVE_PWM => (
-                pulse_polyblep(ph0, inc1, pw),
-                if m2 > 0.0 {
-                    pulse_polyblep(ph1, inc2, pw)
-                } else {
-                    0.0
-                },
-            ),
-            _ => (
-                saw_polyblep(ph0, inc1),
-                if m2 > 0.0 {
-                    saw_polyblep(ph1, inc2)
-                } else {
-                    0.0
-                },
-            ),
+        let a = match wave {
+            WAVE_SQR => osc_pulse(ph0, inc1, 0x8000_0000),
+            WAVE_TRI => osc_tri_bl(ph0, inc1),
+            WAVE_SIN => osc_sine(ph0),
+            WAVE_PWM => osc_pulse(ph0, inc1, pw),
+            _ => osc_saw(ph0, inc1),
         };
-        ph0 += inc1;
-        ph1 += inc2;
-        if ph0 >= 1.0 {
-            ph0 -= 1.0;
-        }
-        if ph1 >= 1.0 {
-            ph1 -= 1.0;
-        }
+        let b = if m2 != 0 {
+            match wave {
+                WAVE_SQR => osc_pulse(ph1, inc2, 0x8000_0000),
+                WAVE_TRI => osc_tri_bl(ph1, inc2),
+                WAVE_SIN => osc_sine(ph1),
+                WAVE_PWM => osc_pulse(ph1, inc2, pw),
+                _ => osc_saw(ph1, inc2),
+            }
+        } else {
+            0
+        };
+        ph0 = ph0.wrapping_add(inc1);
+        ph1 = ph1.wrapping_add(inc2);
 
-        let mut s = if m2 > 0.0 { a * m1 + b * m2 } else { a };
-        if nz > 0.0 {
-            let r = noise32(&mut rng);
-            let n = (r >> 17) as f32 / 16384.0 - 1.0;
-            s += n * nz;
+        let mut s = if m2 != 0 {
+            mulq15(a, m1) + mulq15(b, m2)
+        } else {
+            a
+        };
+        if nz != 0 {
+            s += mulq15((noise32(&mut nst) >> 17) as i32 - 16384, nz);
         }
-        if drive > 0.0 {
-            let driven = softclip(s * dg);
-            s += (driven - s) * dw;
+        if drv != 0 {
+            s += mulq15(
+                softclip(((s >> 2) * (drive >> 2)) >> 11) - s,
+                dw,
+            );
         }
-
-        // SVF at half scale then soft knee (Clipper style)
-        let mut y = tsvf_lp(&coef, s * 0.5, &mut ic1, &mut ic2);
-        let a = y.abs();
-        if a > (16000.0 / 32768.0) {
-            let lim = 16000.0 / 32768.0;
-            let shaped = lim + softclip((a - lim) * 2.0) * 0.5;
-            y = if y < 0.0 { -shaped } else { shaped };
+        // Filter: SVF half-scale, or MOOG ladder → half-scale (fmod_tick MOOG).
+        let mut y = if model == FM_SVF {
+            tsvf_lp_q(&svf, s >> 1, &mut ic1, &mut ic2)
+        } else {
+            ladder_tick(&lad, s, &mut ls) >> 1
+        };
+        if y > 16000 || y < -16000 {
+            y = soft_knee(y, 16000);
         }
-        let mut out_s = y * 2.0;
-        if out_s.abs() > 0.9 {
-            out_s = soft_knee(out_s, 0.9);
-        }
-        *sample += out_s * voice_gain;
+        s = y << 1;
+        let o = mulq15(mulq15(s, amp_q), voice_fs()) << 1;
+        *sample += q15_to_f32(o);
     }
 
     v.ph0 = ph0;
     v.ph1 = ph1;
     v.ic1 = ic1;
     v.ic2 = ic2;
-    v.rng = rng;
+    v.ladder = ls;
+    v.rng = nst;
+}
+
+/// Clipper factory presets (edit params only).
+pub const ANALOG_PRESETS: &[(&str, [u8; 8])] = &[
+    ("808 BOOM", [3, 0, 0, 0, 127, 0, 48, 0]),
+    ("808 DIRTY", [3, 0, 0, 0, 96, 12, 118, 30]),
+    ("SUB BASS", [3, 0, 0, 0, 127, 0, 10, 0]),
+    ("808 SLIDE", [3, 0, 0, 0, 127, 0, 72, 0]),
+    ("ACID 303", [0, 0, 0, 0, 36, 112, 44, 64]),
+    ("PLUGG BASS", [2, 0, 0, 0, 92, 0, 30, 0]),
+    ("REESE", [0, 22, 64, 0, 56, 22, 36, 40]),
+    ("WOBBLE", [0, 9, 64, 0, 38, 72, 62, 30]),
+    ("FUNK BASS", [1, 6, 50, 0, 50, 30, 22, 64]),
+    ("G-FUNK LD", [2, 0, 0, 0, 92, 0, 10, 64]),
+    ("TRAP PLUCK", [0, 8, 64, 0, 52, 35, 20, 64]),
+    ("SYN BRASS", [0, 10, 64, 0, 45, 20, 16, 64]),
+    ("SUPERSAW", [0, 14, 64, 0, 96, 12, 10, 64]),
+    ("WARM PAD", [4, 12, 64, 6, 52, 8, 0, 32]),
+    ("DARK STR", [0, 18, 64, 0, 48, 6, 0, 32]),
+    ("ATMOS PAD", [4, 25, 64, 20, 60, 15, 0, 32]),
+    ("PAN FLUTE", [2, 0, 0, 30, 70, 10, 0, 64]),
+    ("FAT LEAD", [0, 8, 64, 0, 70, 30, 30, 64]),
+    ("MONO BASS", [0, 4, 64, 0, 48, 36, 30, 64]),
+    ("PWM LEAD", [4, 0, 0, 0, 80, 20, 10, 64]),
+    ("SAW BASS", [0, 6, 64, 0, 52, 30, 40, 64]),
+    ("SINE PAD", [3, 10, 64, 4, 90, 0, 0, 32]),
+    ("MINI BASS", [0, 6, 64, 0, 42, 60, 40, 64]),
+    ("MINI LEAD", [0, 9, 64, 0, 62, 80, 30, 64]),
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::q15::{osc_pulse, osc_saw, osc_tri_bl, pitch_inc, uni_turns, FM_MOOG};
+
+    #[test]
+    fn osc_saw_c4_golden() {
+        let inc = pitch_inc(60 * 16);
+        let mut ph = 0u32;
+        // ph=0: raw -32768 minus blep(-32768) → 0.
+        let want = [
+            0, -32380, -31991, -31602, -31213, -30825, -30436, -30047, -29658, -29269, -28881,
+            -28492, -28103, -27714, -27325, -26937,
+        ];
+        for w in want {
+            assert_eq!(osc_saw(ph, inc), w, "ph={ph:#x}");
+            ph = ph.wrapping_add(inc);
+        }
+    }
+
+    #[test]
+    fn osc_pulse_50_golden() {
+        let inc = pitch_inc(60 * 16);
+        let pw = 0x8000_0000u32;
+        let mut ph = 0u32;
+        let want = [
+            0, -16384, -16384, -16384, -16384, -16384, -16384, -16384, -16384, -16384, -16384,
+            -16384, -16384, -16384, -16384, -16384,
+        ];
+        for (i, w) in want.iter().enumerate() {
+            assert_eq!(osc_pulse(ph, inc, pw), *w, "i={i} ph={ph:#x}");
+            ph = ph.wrapping_add(inc);
+        }
+    }
+
+    #[test]
+    fn osc_tri_bl_c4_golden() {
+        let inc = pitch_inc(60 * 16);
+        let mut ph = 0u32;
+        let want = [
+            -32509, -31991, -31213, -30436, -29658, -28881, -28103, -27325, -26548, -25770,
+            -24993, -24215, -23437, -22660, -21882, -21105,
+        ];
+        for w in want {
+            assert_eq!(osc_tri_bl(ph, inc), w, "ph={ph:#x}");
+            ph = ph.wrapping_add(inc);
+        }
+    }
+
+    #[test]
+    fn uni_turns_identity_and_detune() {
+        let r = 0x1000_0000u32;
+        assert_eq!(uni_turns(r, 60 * 16, 0), r);
+        let up = uni_turns(r, 60 * 16, 16); // +1 semitone
+        assert!(up > r);
+    }
+
+    #[test]
+    fn analog_spread_moves_both_phases() {
+        let mut v = AnalogVoiceState::default();
+        analog_note_on(&mut v, true);
+        assert_eq!(v.ph0, 0);
+        assert_eq!(v.ph1, 0x4000_0000);
+        analog_spread(&mut v, 0x0100_0000, 60 * 16, 22);
+        assert_eq!(v.ph0, 0x0100_0000);
+        assert_ne!(v.ph1, 0x4000_0000);
+    }
+
+    #[test]
+    fn note_on_from_silence_clears_filter() {
+        let mut v = AnalogVoiceState {
+            ph0: 0x1234,
+            ph1: 0x5678,
+            ic1: 99,
+            ic2: -42,
+            ladder: [1, 2, 3, 4],
+            rng: 0,
+        };
+        analog_note_on(&mut v, true);
+        assert_eq!(v.ph0, 0);
+        assert_eq!(v.ph1, 0x4000_0000);
+        assert_eq!(v.ic1, 0);
+        assert_eq!(v.ic2, 0);
+        assert_eq!(v.ladder, [0; 4]);
+        assert_eq!(v.rng, 0x0123_4567);
+    }
+
+    #[test]
+    fn analog_saw_svf_nonzero() {
+        let mut v = AnalogVoiceState::default();
+        analog_note_on(&mut v, true);
+        let mut out = [0.0f32; 64];
+        // SAW BASS-ish: saw, mix 64, cut 52, res 30, drv 40
+        analog_render_block(
+            &mut v,
+            &[0, 6, 64, 0, 52, 30, 40, 64],
+            36.0,
+            44100.0,
+            1.0,
+            &mut out,
+        );
+        assert!(out.iter().any(|s| s.abs() > 1e-6));
+    }
+
+    #[test]
+    fn analog_moog_path_nonzero() {
+        let mut v = AnalogVoiceState::default();
+        analog_note_on(&mut v, true);
+        let mut out = [0.0f32; 64];
+        analog_render_block_model(
+            &mut v,
+            &[0, 6, 64, 0, 42, 60, 40, 64],
+            36.0,
+            44100.0,
+            1.0,
+            FM_MOOG,
+            &mut out,
+        );
+        assert!(out.iter().any(|s| s.abs() > 1e-6));
+    }
+
+    #[test]
+    fn mix0_uses_single_osc() {
+        let mut v = AnalogVoiceState::default();
+        analog_note_on(&mut v, true);
+        let mut out = [0.0f32; 32];
+        analog_render_block(
+            &mut v,
+            &[3, 0, 0, 0, 127, 0, 0, 0],
+            36.0,
+            44100.0,
+            1.0,
+            &mut out,
+        );
+        assert!(out.iter().any(|s| s.abs() > 1e-6));
+    }
+
+    #[test]
+    fn detune_inc_formula() {
+        // rem path: det=22 → d16=3, rem=52; fine bump non-zero
+        let det = 22i32;
+        let d16 = det * 16 / 100;
+        let rem = det * 16 - d16 * 100;
+        assert_eq!(d16, 3);
+        assert_eq!(rem, 52);
+        assert_eq!(rem * 2367 / 16000, 7);
+    }
 }

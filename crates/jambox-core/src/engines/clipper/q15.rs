@@ -124,6 +124,67 @@ pub fn osc_saw(ph: u32, inc: u32) -> i32 {
     ((ph >> 16) as i32 - 32768) - blep(ph, inc)
 }
 
+/// Clipper `osc_pulse`: difference of two saws at pulse width `pw` (Q32).
+#[inline]
+pub fn osc_pulse(ph: u32, inc: u32, pw: u32) -> i32 {
+    (osc_saw(ph, inc) - osc_saw(ph.wrapping_add(pw), inc)) >> 1
+}
+
+/// Clipper `blamp_res`: `(1 - x)^3 / 6` in Q15, `x = dist / (d << 15)`.
+#[inline]
+fn blamp_res(dist: u32, d: u32) -> i32 {
+    let mut c = 32768 - (dist / d) as i32;
+    c = (((c * c) >> 15) * c) >> 15;
+    (c * 5461) >> 15
+}
+
+/// Clipper 0.2 band-limited triangle (`osc_tri_bl`): polyBLAMP at slope corners.
+#[inline]
+pub fn osc_tri_bl(ph: u32, inc: u32) -> i32 {
+    let mut s = osc_tri(ph);
+    let d_slope = (inc >> 14) as i32;
+    let d = inc >> 15;
+    if d == 0 {
+        return s;
+    }
+    // Bottom corner (slope up: +D)
+    let q = ph;
+    if q < inc {
+        s += (d_slope * blamp_res(q, d)) >> 15;
+    } else if (!q) < inc {
+        s += (d_slope * blamp_res(!q, d)) >> 15;
+    }
+    // Top corner (slope down: -D)
+    let q = ph.wrapping_sub(0x8000_0000);
+    if q < inc {
+        s -= (d_slope * blamp_res(q, d)) >> 15;
+    } else if (!q) < inc {
+        s -= (d_slope * blamp_res(!q, d)) >> 15;
+    }
+    s
+}
+
+/// Clipper `uni_turns`: map unison phase offset `r` from pitch `p16` onto detuned osc `p16+d16`.
+#[inline]
+pub fn uni_turns(r: u32, p16: i32, d16: i32) -> u32 {
+    let b = pitch_inc(clamp_i32(p16, 0, 2047) as u32);
+    if b == 0 {
+        return r;
+    }
+    let a = pitch_inc(clamp_i32(p16 + d16, 0, 2047) as u32);
+    ((r as u64 * a as u64) / b as u64) as u32
+}
+
+/// Clipper filter MODEL enum (`core.h` FM_*); groovebox default is `FM_SVF`.
+pub const FM_SVF: i32 = 1;
+pub const FM_MOOG: i32 = 2;
+pub const FM_MS20: i32 = 3;
+pub const FM_DIODE: i32 = 4;
+pub const FM_SEM: i32 = 5;
+pub const FM_NOTCH: i32 = 6;
+pub const FM_BP: i32 = 7;
+pub const FM_HP: i32 = 8;
+
 #[derive(Clone, Copy, Default)]
 pub struct LadderCoef {
     pub g: i32,

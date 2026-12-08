@@ -5,7 +5,7 @@ use crate::voice::VoiceContext;
 use crate::clip::MAX_CLIPS;
 
 use super::acid::{acid_note_on, acid_render_block};
-use super::analog::{analog_note_on, analog_render_block};
+use super::analog::{analog_note_on, analog_render_block, analog_spread};
 use super::lofi::{lofi_note_on, lofi_render_block, lofi_spread, lofi_step_amp_scale};
 use super::noise::{noise_note_on, noise_render_block, noise_spread};
 use super::strings::{
@@ -258,21 +258,27 @@ pub enum AcidVoiceMode {
 
 #[derive(Clone, Copy)]
 pub struct AnalogVoiceState {
-    pub ph0: f32,
-    pub ph1: f32,
-    pub ic1: f32,
-    pub ic2: f32,
+    /// Q32 phase accumulators (`v->ph[0]`, `v->ph[1]`).
+    pub ph0: u32,
+    pub ph1: u32,
+    /// Trapezoidal SVF states (`v->s[0]`, `v->s[1]`).
+    pub ic1: i32,
+    pub ic2: i32,
+    /// Noise LFSR (`v->s[2]`).
     pub rng: i32,
+    /// Moog ladder stages Q12 (`v->s[3..6]`).
+    pub ladder: [i32; 4],
 }
 
 impl Default for AnalogVoiceState {
     fn default() -> Self {
         Self {
-            ph0: 0.0,
-            ph1: 0.25,
-            ic1: 0.0,
-            ic2: 0.0,
+            ph0: 0,
+            ph1: 0x4000_0000,
+            ic1: 0,
+            ic2: 0,
             rng: 0x0123_4567,
+            ladder: [0; 4],
         }
     }
 }
@@ -366,11 +372,12 @@ impl ClipperVoice {
                 gate: false,
             },
             analog: AnalogVoiceState {
-                ph0: 0.0,
-                ph1: 0.25,
-                ic1: 0.0,
-                ic2: 0.0,
+                ph0: 0,
+                ph1: 0x4000_0000,
+                ic1: 0,
+                ic2: 0,
                 rng: 0x0123_4567,
+                ladder: [0; 4],
             },
             strings: StringsVoiceState {
                 ph: [0; 3],
@@ -620,7 +627,10 @@ impl ClipperSynth {
         }
         let nv = if matches!(
             self.engine,
-            ClipperEngineId::Strings | ClipperEngineId::Lofi | ClipperEngineId::Noise
+            ClipperEngineId::Strings
+                | ClipperEngineId::Lofi
+                | ClipperEngineId::Noise
+                | ClipperEngineId::Analog
         ) {
             self.unison_n.max(1)
         } else {
@@ -670,6 +680,16 @@ impl ClipperSynth {
                 ClipperEngineId::Analog => {
                     let from_silence = v.amp < 1e-4;
                     analog_note_on(&mut v.analog, from_silence);
+                    if ui > 0 {
+                        self.unison_seed = self
+                            .unison_seed
+                            .wrapping_mul(1_664_525)
+                            .wrapping_add(1_013_904_223);
+                        let seed = self.unison_seed;
+                        let pitch16 = (note as i32) * 16;
+                        let det = self.params[1] as i32;
+                        analog_spread(&mut v.analog, seed, pitch16, det);
+                    }
                 }
                 ClipperEngineId::Strings => {
                     let from_silence = true;
