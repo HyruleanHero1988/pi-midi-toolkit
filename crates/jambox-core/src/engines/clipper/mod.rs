@@ -8,6 +8,7 @@ mod dsp;
 mod fmx_tables;
 mod fmx_wave;
 mod formant;
+mod grain;
 mod juno;
 mod lofi;
 mod macro_osc;
@@ -31,7 +32,7 @@ mod wave_tables;
 mod wseq;
 
 pub use synth::{
-    bench_acid, bench_analog, bench_digital, bench_drawbar, bench_formant, bench_juno, bench_lofi,
+    bench_acid, bench_analog, bench_digital, bench_drawbar, bench_formant, bench_grain, bench_juno, bench_lofi,
     bench_macro, bench_noise, bench_phase, bench_phys, bench_sample, bench_strings, bench_terrain, bench_trio, bench_vector,
     bench_vps, bench_wave, bench_wseq, pack_clipper_param, unpack_clipper_param, ClipperEngineId,
     ClipperSynth, CLIPPER_PARAM_COUNT, MAX_CLIPPER_VOICES,

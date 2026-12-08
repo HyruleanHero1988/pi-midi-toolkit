@@ -52,6 +52,9 @@ pub const CLIPPER_MACRO_PARAM_LABELS: [&'static str; 8] =
 pub const CLIPPER_VECTOR_PARAM_LABELS: [&'static str; 8] =
     ["A", "B", "C", "D", "X", "Y", "MOVE", "CUT"];
 
+pub const CLIPPER_GRAIN_PARAM_LABELS: [&'static str; 8] =
+    ["SRC", "POS", "SIZE", "DENS", "PTCH", "SPRD", "RAND", "TONE"];
+
 pub const CLIPPER_SAMPLE_PARAM_LABELS: [&'static str; 8] =
     ["SET", "TUNE", "BITS", "LOOP", "CUT", "-", "DRV", "-"];
 
@@ -82,7 +85,7 @@ pub const CLIPPER_ENGINE_CATALOG: [ClipperEngineCatalogEntry; 23] = [
     entry(ClipperEngineId::Formant, 5, "FORMANT", "Done"),
     entry(ClipperEngineId::Trio, 6, "TRIO", "Done"),
     entry(ClipperEngineId::Drawbar, 7, "DRAWBAR", "Done"),
-    entry(ClipperEngineId::Grain, 8, "GRAIN", "Large — granular arena"),
+    entry(ClipperEngineId::Grain, 8, "GRAIN", "Done (granular over SAMPLE ROM)"),
     entry(ClipperEngineId::Fm6, 9, "FM6", "Large — msfa 6-op"),
     entry(ClipperEngineId::Phys, 10, "PHYS", "Done (DaisySP/Rings Q fixed-point)"),
     entry(ClipperEngineId::Noise, 11, "NOISE", "Done"),
@@ -132,6 +135,7 @@ const fn entry(
                 | ClipperEngineId::Wseq
                 | ClipperEngineId::Phys
                 | ClipperEngineId::Sample
+                | ClipperEngineId::Grain
         ),
         effort_note,
     }

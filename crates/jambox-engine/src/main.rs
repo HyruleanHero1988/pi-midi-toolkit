@@ -478,6 +478,11 @@ fn bench(sample_rate: u32, block: usize, seconds: f64, voices: u8, dj: bool, cli
         let r = jambox_core::bench_clipper_wseq(sample_rate, block, seconds, voices);
         let r = jambox_core::bench_clipper_phys(sample_rate, block, seconds, voices);
         let r = jambox_core::bench_clipper_sample(sample_rate, block, seconds, voices);
+        let r = jambox_core::bench_clipper_grain(sample_rate, block, seconds, voices);
+        println!(
+            "clipper grain  :{:.2}% of one core (worst block {:.1} µs of {:.0} µs)",
+            r.cpu_percent_one_core, r.worst_block_us, r.block_us_budget
+        );
         println!(
             "clipper sample :{:.2}% of one core (worst block {:.1} µs of {:.0} µs)",
             r.cpu_percent_one_core,
