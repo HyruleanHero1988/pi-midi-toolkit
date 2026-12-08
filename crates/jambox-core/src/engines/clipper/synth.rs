@@ -8,9 +8,12 @@ use super::acid::{acid_note_on, acid_render_block};
 use super::analog::{analog_note_on, analog_render_block};
 use super::lofi::{lofi_note_on, lofi_render_block, lofi_step_amp_scale};
 use super::noise::{noise_note_on, noise_render_block};
+use super::strings::{
+    strings_block, strings_note_on, strings_render_block, strings_spread, StringsLfoState,
+};
 use crate::engines::catalog::{
     CLIPPER_ACID_PARAM_LABELS, CLIPPER_ANALOG_PARAM_LABELS, CLIPPER_LOFI_PARAM_LABELS,
-    CLIPPER_NOISE_PARAM_LABELS,
+    CLIPPER_NOISE_PARAM_LABELS, CLIPPER_STRINGS_PARAM_LABELS,
 };
 use crate::engines::BenchReport;
 
@@ -90,6 +93,7 @@ impl ClipperEngineId {
             Self::Noise => CLIPPER_NOISE_PARAM_LABELS,
             Self::Acid => CLIPPER_ACID_PARAM_LABELS,
             Self::Analog => CLIPPER_ANALOG_PARAM_LABELS,
+            Self::Strings => CLIPPER_STRINGS_PARAM_LABELS,
             _ => ["", "", "", "", "", "", "", ""],
         }
     }
@@ -104,6 +108,8 @@ impl ClipperEngineId {
             Self::Acid => [0, 30, 100, 70, 60, 90, 20, 60],
             // SAW + mild detune / mix, open filter (edit defaults)
             Self::Analog => [0, 10, 64, 0, 90, 30, 0, 64],
+            // SOLINA flavour
+            Self::Strings => [40, 127, 70, 100, 92, 50, 0, 10],
             _ => [64; CLIPPER_PARAM_COUNT],
         }
     }
@@ -111,7 +117,7 @@ impl ClipperEngineId {
     pub fn is_ported(self) -> bool {
         matches!(
             self,
-            Self::Lofi | Self::Noise | Self::Acid | Self::Analog
+            Self::Lofi | Self::Noise | Self::Acid | Self::Analog | Self::Strings
         )
     }
 }
@@ -247,6 +253,25 @@ impl Default for AnalogVoiceState {
 }
 
 #[derive(Clone, Copy)]
+pub struct StringsVoiceState {
+    /// Q32 phase accumulators for the three ensemble taps (16' pitch).
+    pub ph: [u32; 3],
+    /// Trapezoidal SVF states (Clipper `v->s[0..1]`).
+    pub ic1: i32,
+    pub ic2: i32,
+}
+
+impl Default for StringsVoiceState {
+    fn default() -> Self {
+        Self {
+            ph: [0; 3],
+            ic1: 0,
+            ic2: 0,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 struct ClipperVoice {
     active: bool,
     channel: u8,
@@ -261,6 +286,7 @@ struct ClipperVoice {
     noise: NoiseVoiceState,
     acid: AcidVoiceState,
     analog: AnalogVoiceState,
+    strings: StringsVoiceState,
 }
 
 impl ClipperVoice {
@@ -320,6 +346,11 @@ impl ClipperVoice {
                 ic2: 0.0,
                 rng: 0x0123_4567,
             },
+            strings: StringsVoiceState {
+                ph: [0; 3],
+                ic1: 0,
+                ic2: 0,
+            },
         }
     }
 }
@@ -329,6 +360,11 @@ pub struct ClipperSynth {
     params: [u8; CLIPPER_PARAM_COUNT],
     voices: [ClipperVoice; MAX_CLIPPER_VOICES],
     scratch: [f32; MAX_CLIPPER_BLOCK],
+    strings_lfo: StringsLfoState,
+    /// Clipper `V_UNISON` voice count (1 = poly / mono single; 2..=8 stacks).
+    unison_n: u8,
+    /// LCG seed for `unison_spread` (Clipper `voice.c`).
+    unison_seed: u32,
     sustain: bool,
     level: f32,
     serial: u64,
@@ -352,6 +388,9 @@ impl ClipperSynth {
             params,
             voices: [ClipperVoice::silent(); MAX_CLIPPER_VOICES],
             scratch: [0.0; MAX_CLIPPER_BLOCK],
+            strings_lfo: StringsLfoState::default(),
+            unison_n: 1,
+            unison_seed: 0x0123_4567,
             sustain: false,
             level: 0.85,
             serial: 0,
@@ -402,6 +441,11 @@ impl ClipperSynth {
         self.decay_sec = decay;
         self.sustain_level = sustain;
         self.release_sec = release;
+    }
+
+    /// Clipper track voice mode `V_UNISON`: stack 1..=8 voices on each note-on.
+    pub fn set_unison(&mut self, n: u8) {
+        self.unison_n = n.clamp(1, MAX_CLIPPER_VOICES as u8);
     }
 
     pub fn set_sustain(&mut self, on: bool) {
@@ -455,27 +499,58 @@ impl ClipperSynth {
             v.pedal = false;
             return;
         }
-        let slot = self.alloc_voice();
-        let v = &mut self.voices[slot];
-        *v = ClipperVoice::silent();
-        v.active = true;
-        v.channel = channel;
-        v.note = note;
-        v.recorded = recorded;
-        v.target = target;
-        v.amp = 0.0;
-        match self.engine {
-            ClipperEngineId::Lofi => lofi_note_on(&mut v.lofi, self.params[3]),
-            ClipperEngineId::Noise => noise_note_on(&mut v.noise, note),
-            ClipperEngineId::Acid => {
-                let from_silence = v.amp < 1e-4;
-                acid_note_on(&mut v.acid, velocity, from_silence);
+        let nv = if self.engine == ClipperEngineId::Strings {
+            self.unison_n.max(1)
+        } else {
+            1
+        };
+        // Clipper UNISON: level about the same sum for 8 or 4 voices at random phases.
+        let voice_target = if nv >= MAX_CLIPPER_VOICES as u8 {
+            target * 0.36
+        } else if nv > 1 {
+            target * 0.5
+        } else {
+            target
+        };
+        for ui in 0..nv {
+            let slot = self.alloc_voice();
+            let v = &mut self.voices[slot];
+            *v = ClipperVoice::silent();
+            v.active = true;
+            v.channel = channel;
+            v.note = note;
+            v.recorded = recorded;
+            v.target = voice_target;
+            v.amp = 0.0;
+            match self.engine {
+                ClipperEngineId::Lofi => lofi_note_on(&mut v.lofi, self.params[3]),
+                ClipperEngineId::Noise => noise_note_on(&mut v.noise, note),
+                ClipperEngineId::Acid => {
+                    let from_silence = v.amp < 1e-4;
+                    acid_note_on(&mut v.acid, velocity, from_silence);
+                }
+                ClipperEngineId::Analog => {
+                    let from_silence = v.amp < 1e-4;
+                    analog_note_on(&mut v.analog, from_silence);
+                }
+                ClipperEngineId::Strings => {
+                    let from_silence = true;
+                    strings_note_on(&mut v.strings, from_silence);
+                    // Clipper voice.c: extra UNISON voices get random start phases.
+                    if ui > 0 {
+                        self.unison_seed = self
+                            .unison_seed
+                            .wrapping_mul(1_664_525)
+                            .wrapping_add(1_013_904_223);
+                        let seed = self.unison_seed;
+                        strings_spread(&mut v.strings, seed);
+                    }
+                }
+                _ => {}
             }
-            ClipperEngineId::Analog => {
-                let from_silence = v.amp < 1e-4;
-                analog_note_on(&mut v.analog, from_silence);
+            if nv == 1 {
+                break;
             }
-            _ => {}
         }
     }
 
@@ -532,6 +607,10 @@ impl ClipperSynth {
         let rel = Self::env_step(self.release_sec.max(ctx.release_sec), sr);
         let sus = self.sustain_level.clamp(0.0, 1.0);
         let gain = self.level * ctx.live_gain;
+
+        if self.engine == ClipperEngineId::Strings {
+            strings_block(&mut self.strings_lfo, self.params[5], sr, n);
+        }
 
         for v in self.voices.iter_mut() {
             if !v.active {
@@ -601,6 +680,15 @@ impl ClipperSynth {
                 ),
                 ClipperEngineId::Analog => analog_render_block(
                     &mut v.analog,
+                    &self.params,
+                    note,
+                    sr,
+                    adsr,
+                    &mut self.scratch[..n],
+                ),
+                ClipperEngineId::Strings => strings_render_block(
+                    &mut v.strings,
+                    &self.strings_lfo,
                     &self.params,
                     note,
                     sr,
@@ -742,6 +830,28 @@ mod tests {
             "ANALOG should produce audible output, peak={peak}"
         );
     }
+
+    #[test]
+    fn strings_bench_headroom_pi4_block() {
+        let r = bench_strings(48_000, 256, 3.0, 8);
+        eprintln!(
+            "clipper strings bench: {:.2}% CPU worst {:.0}µs / {:.0}µs",
+            r.cpu_percent_one_core, r.worst_block_us, r.block_us_budget
+        );
+        assert!(
+            r.cpu_percent_one_core < 80.0,
+            "STRINGS should fit Pi 4 budget"
+        );
+    }
+
+    #[test]
+    fn strings_renders_nonzero() {
+        let peak = render_peak(ClipperEngineId::Strings);
+        assert!(
+            peak > 1e-4,
+            "STRINGS should produce audible output, peak={peak}"
+        );
+    }
 }
 
 fn bench_clipper(
@@ -815,4 +925,8 @@ pub fn bench_acid(sample_rate: u32, block: usize, seconds: f64, voices: u8) -> B
 
 pub fn bench_analog(sample_rate: u32, block: usize, seconds: f64, voices: u8) -> BenchReport {
     bench_clipper(ClipperEngineId::Analog, sample_rate, block, seconds, voices)
+}
+
+pub fn bench_strings(sample_rate: u32, block: usize, seconds: f64, voices: u8) -> BenchReport {
+    bench_clipper(ClipperEngineId::Strings, sample_rate, block, seconds, voices)
 }

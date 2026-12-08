@@ -391,6 +391,13 @@ fn bench(sample_rate: u32, block: usize, seconds: f64, voices: u8, dj: bool, cli
             r.worst_block_us,
             r.block_us_budget
         );
+        let r = jambox_core::bench_clipper_strings(sample_rate, block, seconds, voices);
+        println!(
+            "clipper strings:{:.2}% of one core (worst block {:.1} µs of {:.0} µs)",
+            r.cpu_percent_one_core,
+            r.worst_block_us,
+            r.block_us_budget
+        );
         return;
     }
     if dj {

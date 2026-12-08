@@ -2,7 +2,8 @@
  * Shared Clipper DSP helpers ported for PiDI (from dsp.c / engines.c).
  * Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments
  *
- * f32 approximations of Clipper Q15 primitives used by multiple engines.
+ * Legacy f32 helpers for engines not yet migrated to `q15` / `tables`.
+ * New / fidelity-fixed engines must use `q15` (Clipper Q15/Q32 math).
  */
 
 #![allow(dead_code)]
