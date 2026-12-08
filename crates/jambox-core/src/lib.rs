@@ -43,13 +43,14 @@ mod wavetable;
 pub use engines::{
     bench_clipper_acid, bench_clipper_analog, bench_clipper_digital, bench_clipper_drawbar,
     bench_clipper_formant, bench_clipper_lofi, bench_clipper_noise, bench_clipper_phase,
-    bench_clipper_strings, clipper_engine_meta, pack_clipper_param, unpack_clipper_param,
-    BenchReport, ClipperEngineCatalogEntry, ClipperEngineId, ClipperSynth, KeysBackend,
-    KeysEngineHost, KeysEngineRegistry, CLIPPER_ACID_PARAM_LABELS, CLIPPER_ANALOG_PARAM_LABELS,
-    CLIPPER_DIGITAL_PARAM_LABELS, CLIPPER_DRAWBAR_PARAM_LABELS, CLIPPER_ENGINE_COUNT,
-    CLIPPER_FORMANT_PARAM_LABELS, CLIPPER_LOFI_PARAM_LABELS, CLIPPER_NOISE_PARAM_LABELS,
-    CLIPPER_PARAM_COUNT, CLIPPER_PHASE_PARAM_LABELS, CLIPPER_STRINGS_PARAM_LABELS,
-    KEYS_BACKEND_COUNT, MAX_CLIPPER_VOICES,
+    bench_clipper_strings, bench_clipper_trio, clipper_engine_meta, pack_clipper_param,
+    unpack_clipper_param, BenchReport, ClipperEngineCatalogEntry, ClipperEngineId, ClipperSynth,
+    KeysBackend, KeysEngineHost, KeysEngineRegistry, CLIPPER_ACID_PARAM_LABELS,
+    CLIPPER_ANALOG_PARAM_LABELS, CLIPPER_DIGITAL_PARAM_LABELS, CLIPPER_DRAWBAR_PARAM_LABELS,
+    CLIPPER_ENGINE_COUNT, CLIPPER_FORMANT_PARAM_LABELS, CLIPPER_LOFI_PARAM_LABELS,
+    CLIPPER_NOISE_PARAM_LABELS, CLIPPER_PARAM_COUNT, CLIPPER_PHASE_PARAM_LABELS,
+    CLIPPER_STRINGS_PARAM_LABELS, CLIPPER_TRIO_PARAM_LABELS, KEYS_BACKEND_COUNT,
+    MAX_CLIPPER_VOICES,
 };
 pub use arp::{
     walk_notes, ArpDivision, ArpEvent, ArpOrder, Arpeggiator, MAX_ARP_EVENTS_PER_BLOCK,
