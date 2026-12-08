@@ -19,7 +19,7 @@ pub use catalog::{
     CLIPPER_NOISE_PARAM_LABELS, CLIPPER_PHASE_PARAM_LABELS, CLIPPER_STRINGS_PARAM_LABELS,
     CLIPPER_JUNO_PARAM_LABELS, CLIPPER_MACRO_PARAM_LABELS, CLIPPER_TERRAIN_PARAM_LABELS,
     CLIPPER_TRIO_PARAM_LABELS, CLIPPER_VECTOR_PARAM_LABELS, CLIPPER_VPS_PARAM_LABELS,
-    CLIPPER_PHYS_PARAM_LABELS, CLIPPER_SAMPLE_PARAM_LABELS, CLIPPER_GRAIN_PARAM_LABELS, CLIPPER_WAVE_PARAM_LABELS, CLIPPER_WSEQ_PARAM_LABELS,
+    CLIPPER_PHYS_PARAM_LABELS, CLIPPER_SAMPLE_PARAM_LABELS, CLIPPER_GRAIN_PARAM_LABELS, CLIPPER_HYBRID_PARAM_LABELS, CLIPPER_WAVE_PARAM_LABELS, CLIPPER_WSEQ_PARAM_LABELS,
     KEYS_BACKEND_COUNT,
 };
 pub use clipper::{
@@ -172,6 +172,10 @@ pub fn bench_clipper_vector(
     voices: u8,
 ) -> BenchReport {
     clipper::bench_vector(sample_rate, block, seconds, voices)
+}
+
+pub fn bench_clipper_hybrid(sample_rate: u32, block: usize, seconds: f64, voices: u8) -> BenchReport {
+    clipper::bench_hybrid(sample_rate, block, seconds, voices)
 }
 
 /// Offline CPU benchmark for Clipper GRAIN (no audio device).

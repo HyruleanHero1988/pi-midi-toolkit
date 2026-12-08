@@ -52,6 +52,9 @@ pub const CLIPPER_MACRO_PARAM_LABELS: [&'static str; 8] =
 pub const CLIPPER_VECTOR_PARAM_LABELS: [&'static str; 8] =
     ["A", "B", "C", "D", "X", "Y", "MOVE", "CUT"];
 
+pub const CLIPPER_HYBRID_PARAM_LABELS: [&'static str; 8] =
+    ["CUT", "RES", "FENV", "PTCH", "M1", "M2", "M3", "M4"];
+
 pub const CLIPPER_GRAIN_PARAM_LABELS: [&'static str; 8] =
     ["SRC", "POS", "SIZE", "DENS", "PTCH", "SPRD", "RAND", "TONE"];
 
@@ -89,7 +92,7 @@ pub const CLIPPER_ENGINE_CATALOG: [ClipperEngineCatalogEntry; 23] = [
     entry(ClipperEngineId::Fm6, 9, "FM6", "Large — msfa 6-op"),
     entry(ClipperEngineId::Phys, 10, "PHYS", "Done (DaisySP/Rings Q fixed-point)"),
     entry(ClipperEngineId::Noise, 11, "NOISE", "Done"),
-    entry(ClipperEngineId::Hybrid, 12, "HYBRID", "Large — 3 osc matrix"),
+    entry(ClipperEngineId::Hybrid, 12, "HYBRID", "Done (vendored factory patches)"),
     entry(ClipperEngineId::Wave, 13, "WAVE", "Done"),
     entry(ClipperEngineId::Acid, 14, "ACID", "Done"),
     entry(ClipperEngineId::Strings, 15, "STRINGS", "Done"),
@@ -136,6 +139,7 @@ const fn entry(
                 | ClipperEngineId::Phys
                 | ClipperEngineId::Sample
                 | ClipperEngineId::Grain
+                | ClipperEngineId::Hybrid
         ),
         effort_note,
     }
