@@ -7,6 +7,9 @@ pub const KEYS_BACKEND_COUNT: usize = 5;
 pub const CLIPPER_LOFI_PARAM_LABELS: [&'static str; 8] =
     ["CHIP", "WAVE", "DUTY", "CRSH", "SWP", "VIB", "ARP", "TONE"];
 
+pub const CLIPPER_NOISE_PARAM_LABELS: [&'static str; 8] =
+    ["MODE", "COLR", "FREQ", "RES", "TRK", "DENS", "DRFT", "CRSH"];
+
 #[derive(Debug, Clone, Copy)]
 pub struct ClipperEngineCatalogEntry {
     pub id: ClipperEngineId,
@@ -23,7 +26,7 @@ pub const CLIPPER_ENGINE_CATALOG: [ClipperEngineCatalogEntry; 23] = [
     entry(ClipperEngineId::Analog, 0, "ANALOG", "Medium — VA osc + filter"),
     entry(ClipperEngineId::Digital, 1, "DIGITAL", "Medium — oversampled digital"),
     entry(ClipperEngineId::Phase, 2, "PHASE", "Medium — phase distortion"),
-    entry(ClipperEngineId::Lofi, 3, "LOFI", "Done in this PR"),
+    entry(ClipperEngineId::Lofi, 3, "LOFI", "Done"),
     entry(ClipperEngineId::Sample, 4, "SAMPLE", "Large — RAM + pitch"),
     entry(ClipperEngineId::Formant, 5, "FORMANT", "Medium — vowel bank"),
     entry(ClipperEngineId::Trio, 6, "TRIO", "Medium — 3 detuned"),
@@ -31,7 +34,7 @@ pub const CLIPPER_ENGINE_CATALOG: [ClipperEngineCatalogEntry; 23] = [
     entry(ClipperEngineId::Grain, 8, "GRAIN", "Large — granular arena"),
     entry(ClipperEngineId::Fm6, 9, "FM6", "Large — msfa 6-op"),
     entry(ClipperEngineId::Phys, 10, "PHYS", "Large — Rings/symp arena"),
-    entry(ClipperEngineId::Noise, 11, "NOISE", "Small — filtered noise"),
+    entry(ClipperEngineId::Noise, 11, "NOISE", "Done"),
     entry(ClipperEngineId::Hybrid, 12, "HYBRID", "Large — 3 osc matrix"),
     entry(ClipperEngineId::Wave, 13, "WAVE", "Medium — WT RAM"),
     entry(ClipperEngineId::Acid, 14, "ACID", "Medium — 303-style"),
@@ -57,7 +60,7 @@ const fn entry(
         id,
         clipper_index,
         name,
-        ported: matches!(id, ClipperEngineId::Lofi),
+        ported: matches!(id, ClipperEngineId::Lofi | ClipperEngineId::Noise),
         effort_note,
     }
 }
