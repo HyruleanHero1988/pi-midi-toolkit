@@ -22,6 +22,7 @@ use super::vps::{vps_note_on, vps_render_block, vps_spread};
 use super::terrain::{terrain_note_on, terrain_render_block, terrain_spread};
 use super::macro_osc::{macro_block, macro_note_on, macro_render_block, macro_spread};
 use super::vector::{vector_note_on, vector_render_block_model, vector_spread};
+use super::wseq::{wseq_note_on, wseq_render_block, wseq_spread};
 use super::noise::{noise_note_on, noise_render_block};
 use super::phase::{phase_note_on, phase_render_block, phase_spread};
 use super::strings::{
@@ -33,7 +34,7 @@ use crate::engines::catalog::{
     CLIPPER_LOFI_PARAM_LABELS, CLIPPER_NOISE_PARAM_LABELS, CLIPPER_PHASE_PARAM_LABELS,
     CLIPPER_MACRO_PARAM_LABELS, CLIPPER_STRINGS_PARAM_LABELS, CLIPPER_TERRAIN_PARAM_LABELS,
     CLIPPER_TRIO_PARAM_LABELS, CLIPPER_VECTOR_PARAM_LABELS, CLIPPER_VPS_PARAM_LABELS,
-    CLIPPER_WAVE_PARAM_LABELS,
+    CLIPPER_WAVE_PARAM_LABELS, CLIPPER_WSEQ_PARAM_LABELS,
 };
 use crate::engines::BenchReport;
 
@@ -125,6 +126,7 @@ impl ClipperEngineId {
             Self::Terrain => CLIPPER_TERRAIN_PARAM_LABELS,
             Self::Macro => CLIPPER_MACRO_PARAM_LABELS,
             Self::Vector => CLIPPER_VECTOR_PARAM_LABELS,
+            Self::Wseq => CLIPPER_WSEQ_PARAM_LABELS,
             _ => ["", "", "", "", "", "", "", ""],
         }
     }
@@ -163,6 +165,8 @@ impl ClipperEngineId {
             Self::Macro => [0, 50, 20, 20, 100, 10, 60, 90],
             // VS PAD (X/Y BIPCT 0 → 64; MOVE=CIRC)
             Self::Vector => [2, 7, 14, 9, 64, 64, 1, 100],
+            // WAVE STEPS
+            Self::Wseq => [0, 40, 20, 0, 0, 64, 110, 10],
             _ => [64; CLIPPER_PARAM_COUNT],
         }
     }
@@ -186,6 +190,7 @@ impl ClipperEngineId {
                 | Self::Terrain
                 | Self::Macro
                 | Self::Vector
+                | Self::Wseq
         )
     }
 }
@@ -561,6 +566,21 @@ impl Default for VectorVoiceState {
 }
 
 #[derive(Clone, Copy)]
+pub struct WseqVoiceState {
+    pub ph: [u32; 3],
+    pub s: [i32; 8],
+}
+
+impl Default for WseqVoiceState {
+    fn default() -> Self {
+        Self {
+            ph: [0; 3],
+            s: [0; 8],
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 struct ClipperVoice {
     active: bool,
     channel: u8,
@@ -587,6 +607,7 @@ struct ClipperVoice {
     terrain: TerrainVoiceState,
     macro_osc: MacroVoiceState,
     vector: VectorVoiceState,
+    wseq: WseqVoiceState,
 }
 
 impl ClipperVoice {
@@ -617,6 +638,7 @@ impl ClipperVoice {
             terrain: TerrainVoiceState::default(),
             macro_osc: MacroVoiceState::default(),
             vector: VectorVoiceState::default(),
+            wseq: WseqVoiceState::default(),
         }
     }
 }
@@ -808,6 +830,7 @@ impl ClipperSynth {
                 | ClipperEngineId::Terrain
                 | ClipperEngineId::Macro
                 | ClipperEngineId::Vector
+                | ClipperEngineId::Wseq
         ) {
             self.unison_n.max(1)
         } else {
@@ -963,6 +986,17 @@ impl ClipperSynth {
                         vector_spread(&mut v.vector, seed);
                     }
                 }
+                ClipperEngineId::Wseq => {
+                    wseq_note_on(&mut v.wseq, &self.params, note, true);
+                    if ui > 0 {
+                        self.unison_seed = self
+                            .unison_seed
+                            .wrapping_mul(1_664_525)
+                            .wrapping_add(1_013_904_223);
+                        let seed = self.unison_seed;
+                        wseq_spread(&mut v.wseq, seed);
+                    }
+                }
                 _ => {}
             }
             if nv == 1 {
@@ -1043,6 +1077,7 @@ impl ClipperSynth {
                 | ClipperEngineId::Terrain
                 | ClipperEngineId::Macro
                 | ClipperEngineId::Vector
+                | ClipperEngineId::Wseq
         ) {
             if n <= MAX_CLIPPER_BLOCK {
                 for v in self.voices.iter_mut() {
@@ -1148,6 +1183,14 @@ impl ClipperSynth {
                                 sr,
                                 adsr,
                                 self.filter_model,
+                                &mut self.scratch[..chunk],
+                            ),
+                            ClipperEngineId::Wseq => wseq_render_block(
+                                &mut v.wseq,
+                                &self.params,
+                                note,
+                                sr,
+                                adsr,
                                 &mut self.scratch[..chunk],
                             ),
                             _ => {}
@@ -1277,7 +1320,8 @@ impl ClipperSynth {
                     | ClipperEngineId::Vps
                     | ClipperEngineId::Terrain
                     | ClipperEngineId::Macro
-                    | ClipperEngineId::Vector => {}
+                    | ClipperEngineId::Vector
+                    | ClipperEngineId::Wseq => {}
                     _ => {}
                 }
                 for i in 0..n {
@@ -1672,6 +1716,28 @@ mod tests {
             "VECTOR should produce audible output, peak={peak}"
         );
     }
+
+    #[test]
+    fn wseq_bench_headroom_pi4_block() {
+        let r = bench_wseq(48_000, 256, 3.0, 8);
+        eprintln!(
+            "clipper wseq bench: {:.2}% CPU worst {:.0}µs / {:.0}µs",
+            r.cpu_percent_one_core, r.worst_block_us, r.block_us_budget
+        );
+        assert!(
+            r.cpu_percent_one_core < 80.0,
+            "WSEQ should fit Pi 4 budget"
+        );
+    }
+
+    #[test]
+    fn wseq_renders_nonzero() {
+        let peak = render_peak(ClipperEngineId::Wseq);
+        assert!(
+            peak > 1e-4,
+            "WSEQ should produce audible output, peak={peak}"
+        );
+    }
 }
 
 fn bench_clipper(
@@ -1793,4 +1859,8 @@ pub fn bench_macro(sample_rate: u32, block: usize, seconds: f64, voices: u8) -> 
 
 pub fn bench_vector(sample_rate: u32, block: usize, seconds: f64, voices: u8) -> BenchReport {
     bench_clipper(ClipperEngineId::Vector, sample_rate, block, seconds, voices)
+}
+
+pub fn bench_wseq(sample_rate: u32, block: usize, seconds: f64, voices: u8) -> BenchReport {
+    bench_clipper(ClipperEngineId::Wseq, sample_rate, block, seconds, voices)
 }

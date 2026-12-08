@@ -6,9 +6,9 @@
 
 #![allow(dead_code)]
 
-use super::tables::{CLIPPER_FS, PITCH_OCT, SINE, SVF_G, TANH_Q15, VOICE_FS};
+use super::tables::{PITCH_OCT, SINE, SVF_G, TANH_Q15, VOICE_FS};
 
-pub use super::tables::CLIPPER_CTL;
+pub use super::tables::{CLIPPER_CTL, CLIPPER_FS};
 
 #[inline]
 pub fn mulq15(a: i32, b: i32) -> i32 {

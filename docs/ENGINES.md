@@ -59,6 +59,7 @@ Constraints: no `dyn` or heap allocs in `render`; use pre-sized scratch inside `
 | **TERRAIN** | 18 | `engines/clipper/terrain.rs` | Wave-terrain orbit over Clipper `terrain_tables.h` (8×32×32); ORB/DRIFT; SVF. Default: **TERRAIN**. |
 | **MACRO** | 16 | `engines/clipper/macro_osc.rs` | Plaits-style CHORD/SWARM/ADDTV/SPEECH + LPG; Q15; `macro_spread` + per-part `mac_t`. Default: **CHORD STAB**. |
 | **VECTOR** | 22 | `engines/clipper/vector.rs` | 4-corner morph over Clipper `VEC_WAVE` mips; MOVE paths; SVF. Default: **VS PAD**. |
+| **WSEQ** | 20 | `engines/clipper/wseq.rs` | Wave sequencing over Clipper FMX waves; XFADE/LOOP; 120 BPM default; `wseq_spread`. Default: **WAVE STEPS**. |
 
 ## All 23 Clipper engines (effort hints)
 
@@ -86,7 +87,7 @@ Indices match Clipper `ENGINES[]` / editor protocol (`core.h`).
 | 17 | VPS | **yes** | Done |
 | 18 | TERRAIN | **yes** | Done |
 | 19 | FMX | | XL |
-| 20 | WSEQ | | Large |
+| 20 | WSEQ | **yes** | Done |
 | 21 | JUNO | **yes** | Done |
 | 22 | VECTOR | **yes** | Done |
 
