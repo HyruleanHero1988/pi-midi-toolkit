@@ -41,10 +41,11 @@ mod voice;
 mod wavetable;
 
 pub use engines::{
-    bench_clipper_lofi, clipper_engine_meta, pack_clipper_param, unpack_clipper_param,
-    BenchReport, ClipperEngineCatalogEntry, ClipperEngineId, ClipperSynth, KeysBackend,
-    KeysEngineHost, KeysEngineRegistry, CLIPPER_ENGINE_COUNT, CLIPPER_LOFI_PARAM_LABELS,
-    CLIPPER_PARAM_COUNT, KEYS_BACKEND_COUNT, MAX_CLIPPER_VOICES,
+    bench_clipper_lofi, bench_clipper_noise, clipper_engine_meta, pack_clipper_param,
+    unpack_clipper_param, BenchReport, ClipperEngineCatalogEntry, ClipperEngineId, ClipperSynth,
+    KeysBackend, KeysEngineHost, KeysEngineRegistry, CLIPPER_ENGINE_COUNT,
+    CLIPPER_LOFI_PARAM_LABELS, CLIPPER_NOISE_PARAM_LABELS, CLIPPER_PARAM_COUNT, KEYS_BACKEND_COUNT,
+    MAX_CLIPPER_VOICES,
 };
 pub use arp::{
     walk_notes, ArpDivision, ArpEvent, ArpOrder, Arpeggiator, MAX_ARP_EVENTS_PER_BLOCK,

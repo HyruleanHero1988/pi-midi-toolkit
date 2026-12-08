@@ -5,7 +5,8 @@ use crate::voice::VoiceContext;
 use crate::clip::MAX_CLIPS;
 
 use super::lofi::{lofi_note_on, lofi_render_block, lofi_step_amp_scale};
-use crate::engines::catalog::CLIPPER_LOFI_PARAM_LABELS;
+use super::noise::{noise_note_on, noise_render_block};
+use crate::engines::catalog::{CLIPPER_LOFI_PARAM_LABELS, CLIPPER_NOISE_PARAM_LABELS};
 use crate::engines::BenchReport;
 
 pub const CLIPPER_PARAM_COUNT: usize = 8;
@@ -13,7 +14,7 @@ pub const MAX_CLIPPER_VOICES: usize = 8;
 /// Matches [`crate::MAX_RENDER_BLOCK`].
 const MAX_CLIPPER_BLOCK: usize = 8192;
 
-/// Mirrors Clipper `ENGINES[]` indices for metadata; only [`Self::Lofi`] is rendered.
+/// Mirrors Clipper `ENGINES[]` indices for metadata; ported engines render via enum dispatch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum ClipperEngineId {
@@ -81,19 +82,23 @@ impl ClipperEngineId {
     pub fn param_labels(self) -> [&'static str; CLIPPER_PARAM_COUNT] {
         match self {
             Self::Lofi => CLIPPER_LOFI_PARAM_LABELS,
+            Self::Noise => CLIPPER_NOISE_PARAM_LABELS,
             _ => ["", "", "", "", "", "", "", ""],
         }
     }
 
     pub fn default_params(self) -> [u8; CLIPPER_PARAM_COUNT] {
         match self {
+            // GAME LEAD / 8BIT ARP flavour
             Self::Lofi => [2, 0, 64, 0, 0, 0, 0, 127],
+            // WIND-style: ANLG, pink, resonant, tracked, with drift
+            Self::Noise => [0, 64, 70, 100, 127, 0, 70, 0],
             _ => [64; CLIPPER_PARAM_COUNT],
         }
     }
 
     pub fn is_ported(self) -> bool {
-        self == Self::Lofi
+        matches!(self, Self::Lofi | Self::Noise)
     }
 }
 
@@ -141,6 +146,45 @@ impl Default for LofiVoiceState {
 }
 
 #[derive(Clone, Copy)]
+pub struct NoiseVoiceState {
+    pub ic1: f32,
+    pub ic2: f32,
+    pub rng: i32,
+    pub b0: f32,
+    pub b1: f32,
+    pub b2: f32,
+    pub br: f32,
+    pub ph: u32,
+    pub reg: u32,
+    pub drift: f32,
+    pub drift_tg: f32,
+    pub drift_cnt: i32,
+    pub crush_held: f32,
+    pub crush_cnt: i32,
+}
+
+impl Default for NoiseVoiceState {
+    fn default() -> Self {
+        Self {
+            ic1: 0.0,
+            ic2: 0.0,
+            rng: 1,
+            b0: 0.0,
+            b1: 0.0,
+            b2: 0.0,
+            br: 0.0,
+            ph: 0,
+            reg: 0,
+            drift: 0.0,
+            drift_tg: 0.0,
+            drift_cnt: 0,
+            crush_held: 0.0,
+            crush_cnt: 0,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 struct ClipperVoice {
     active: bool,
     channel: u8,
@@ -152,6 +196,7 @@ struct ClipperVoice {
     target: f32,
     env_peaked: bool,
     lofi: LofiVoiceState,
+    noise: NoiseVoiceState,
 }
 
 impl ClipperVoice {
@@ -177,6 +222,22 @@ impl ClipperVoice {
                 arp_cnt: 0,
                 step_env: 15,
                 step_frame: 0.0,
+            },
+            noise: NoiseVoiceState {
+                ic1: 0.0,
+                ic2: 0.0,
+                rng: 1,
+                b0: 0.0,
+                b1: 0.0,
+                b2: 0.0,
+                br: 0.0,
+                ph: 0,
+                reg: 0,
+                drift: 0.0,
+                drift_tg: 0.0,
+                drift_cnt: 0,
+                crush_held: 0.0,
+                crush_cnt: 0,
             },
         }
     }
@@ -322,7 +383,11 @@ impl ClipperSynth {
         v.recorded = recorded;
         v.target = target;
         v.amp = 0.0;
-        lofi_note_on(&mut v.lofi, self.params[3]);
+        match self.engine {
+            ClipperEngineId::Lofi => lofi_note_on(&mut v.lofi, self.params[3]),
+            ClipperEngineId::Noise => noise_note_on(&mut v.noise, note),
+            _ => {}
+        }
     }
 
     fn release_note(&mut self, channel: u8, note: u8, recorded: bool) {
@@ -402,23 +467,25 @@ impl ClipperSynth {
             }
 
             let mut adsr = v.amp * gain;
-            let step_amp = lofi_step_amp_scale(
-                &mut v.lofi,
-                self.params[0],
-                self.params[3],
-                adsr,
-                v.releasing,
-            );
-            if self.params[0] == 4 {
-                adsr = step_amp * gain;
+            if self.engine == ClipperEngineId::Lofi {
+                let step_amp = lofi_step_amp_scale(
+                    &mut v.lofi,
+                    self.params[0],
+                    self.params[3],
+                    adsr,
+                    v.releasing,
+                );
+                if self.params[0] == 4 {
+                    adsr = step_amp * gain;
+                }
             }
 
             if n > MAX_CLIPPER_BLOCK {
                 continue;
             }
             self.scratch[..n].fill(0.0);
-            if self.engine == ClipperEngineId::Lofi {
-                lofi_render_block(
+            match self.engine {
+                ClipperEngineId::Lofi => lofi_render_block(
                     &mut v.lofi,
                     &self.params,
                     note,
@@ -426,7 +493,16 @@ impl ClipperSynth {
                     sr,
                     adsr,
                     &mut self.scratch[..n],
-                );
+                ),
+                ClipperEngineId::Noise => noise_render_block(
+                    &mut v.noise,
+                    &self.params,
+                    note,
+                    sr,
+                    adsr,
+                    &mut self.scratch[..n],
+                ),
+                _ => {}
             }
             for i in 0..n {
                 left[i] += self.scratch[i];
@@ -475,10 +551,61 @@ mod tests {
         );
         assert!(r.cpu_percent_one_core < 80.0, "LOFI should fit Pi 4 budget");
     }
+
+    #[test]
+    fn noise_bench_headroom_pi4_block() {
+        let r = bench_noise(48_000, 256, 3.0, 8);
+        eprintln!(
+            "clipper noise bench: {:.2}% CPU worst {:.0}µs / {:.0}µs",
+            r.cpu_percent_one_core, r.worst_block_us, r.block_us_budget
+        );
+        assert!(r.cpu_percent_one_core < 80.0, "NOISE should fit Pi 4 budget");
+    }
+
+    #[test]
+    fn noise_renders_nonzero() {
+        let mut synth = ClipperSynth::new(ClipperEngineId::Noise);
+        synth.note_on(0, 60, 100);
+        let ctx = VoiceContext {
+            sample_rate: 48_000.0,
+            pitch_mul: 1.0,
+            wheel_mul: 1.0,
+            release_drift_semis: 0.0,
+            bend_slew_dt: 0.0,
+            attack_sec: 0.01,
+            decay_sec: 0.2,
+            sustain_level: 0.8,
+            release_sec: 0.2,
+            live_gain: 0.85,
+            clip_gains: [1.0; MAX_CLIPS],
+            live_tone: 1.0,
+            tone_lfo_amount: 0.0,
+            tone_lfo_rate_hz: 5.0,
+            tone_lfo_phase: 0.0,
+            stereo_width: 0.0,
+            morph: 0.0,
+        };
+        let mut l = [0.0f32; 256];
+        let mut r = [0.0f32; 256];
+        // Warm up envelope
+        for _ in 0..8 {
+            l.fill(0.0);
+            r.fill(0.0);
+            synth.render_stereo(&mut l, &mut r, ctx);
+        }
+        let peak = l.iter().map(|x| x.abs()).fold(0.0f32, f32::max);
+        assert!(peak > 1e-4, "NOISE should produce audible output, peak={peak}");
+    }
 }
 
-pub fn bench_lofi(sample_rate: u32, block: usize, seconds: f64, voices: u8) -> BenchReport {
-    let mut synth = ClipperSynth::new(ClipperEngineId::Lofi);
+fn bench_clipper(
+    engine: ClipperEngineId,
+    sample_rate: u32,
+    block: usize,
+    seconds: f64,
+    voices: u8,
+) -> BenchReport {
+    let mut synth = ClipperSynth::new(engine);
     synth.set_envelope(0.01, 0.2, 0.8, 0.2);
     for i in 0..voices.min(MAX_CLIPPER_VOICES as u8) {
         synth.note_on(0, 48 + i, 110);
@@ -526,4 +653,12 @@ pub fn bench_lofi(sample_rate: u32, block: usize, seconds: f64, voices: u8) -> B
         worst_block_us: worst * 1e6,
         block_us_budget: block_budget * 1e6,
     }
+}
+
+pub fn bench_lofi(sample_rate: u32, block: usize, seconds: f64, voices: u8) -> BenchReport {
+    bench_clipper(ClipperEngineId::Lofi, sample_rate, block, seconds, voices)
+}
+
+pub fn bench_noise(sample_rate: u32, block: usize, seconds: f64, voices: u8) -> BenchReport {
+    bench_clipper(ClipperEngineId::Noise, sample_rate, block, seconds, voices)
 }
