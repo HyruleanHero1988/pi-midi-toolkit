@@ -27,6 +27,7 @@ use super::phys::{phys_note_on, phys_render_block, PhysArena};
 use super::sample::{sample_note_on, sample_render_block, sample_spread};
 use super::grain::{grain_block, grain_note_on, grain_render_block, GrainArena};
 use super::hybrid::{hybrid_note_on, hybrid_render_block, hybrid_spread};
+use super::fm6::{fm6_block, fm6_note_on, fm6_render_block, fm6_spread, Fm6PartState};
 use super::noise::{noise_note_on, noise_render_block};
 use super::phase::{phase_note_on, phase_render_block, phase_spread};
 use super::strings::{
@@ -38,7 +39,7 @@ use crate::engines::catalog::{
     CLIPPER_LOFI_PARAM_LABELS, CLIPPER_NOISE_PARAM_LABELS, CLIPPER_PHASE_PARAM_LABELS,
     CLIPPER_MACRO_PARAM_LABELS, CLIPPER_STRINGS_PARAM_LABELS, CLIPPER_TERRAIN_PARAM_LABELS,
     CLIPPER_TRIO_PARAM_LABELS, CLIPPER_VECTOR_PARAM_LABELS, CLIPPER_VPS_PARAM_LABELS,
-    CLIPPER_WAVE_PARAM_LABELS, CLIPPER_PHYS_PARAM_LABELS, CLIPPER_SAMPLE_PARAM_LABELS, CLIPPER_GRAIN_PARAM_LABELS, CLIPPER_HYBRID_PARAM_LABELS, CLIPPER_WSEQ_PARAM_LABELS,
+    CLIPPER_WAVE_PARAM_LABELS, CLIPPER_PHYS_PARAM_LABELS, CLIPPER_SAMPLE_PARAM_LABELS, CLIPPER_GRAIN_PARAM_LABELS, CLIPPER_HYBRID_PARAM_LABELS, CLIPPER_FM6_PARAM_LABELS, CLIPPER_WSEQ_PARAM_LABELS,
 };
 use crate::engines::BenchReport;
 
@@ -135,6 +136,7 @@ impl ClipperEngineId {
             Self::Sample => CLIPPER_SAMPLE_PARAM_LABELS,
             Self::Grain => CLIPPER_GRAIN_PARAM_LABELS,
             Self::Hybrid => CLIPPER_HYBRID_PARAM_LABELS,
+            Self::Fm6 => CLIPPER_FM6_PARAM_LABELS,
             _ => ["", "", "", "", "", "", "", ""],
         }
     }
@@ -183,6 +185,8 @@ impl ClipperEngineId {
             Self::Grain => [0, 85, 96, 92, 0, 30, 8, 96],
             // CLIPPER (PTCH=0)
             Self::Hybrid => [64, 40, 40, 0, 50, 50, 0, 0],
+            // TINE EP
+            Self::Fm6 => [0, 0, 64, 64, 64, 64, 0, 0],
             _ => [64; CLIPPER_PARAM_COUNT],
         }
     }
@@ -211,6 +215,7 @@ impl ClipperEngineId {
                 | Self::Sample
                 | Self::Grain
                 | Self::Hybrid
+                | Self::Fm6
         )
     }
 }
@@ -628,6 +633,26 @@ impl Default for HybridVoiceState {
     }
 }
 
+#[derive(Clone, Copy)]
+pub struct Fm6VoiceState {
+    pub note: [u8; 320],
+    pub dc: i32,
+    pub midi: u8,
+    pub live: bool,
+}
+
+impl Default for Fm6VoiceState {
+    fn default() -> Self {
+        Self {
+            note: [0; 320],
+            dc: 0,
+            midi: 0,
+            live: false,
+        }
+    }
+}
+
+
 #[derive(Clone, Copy, Default)]
 pub struct SampleVoiceState {
     pub zone: u16,
@@ -705,6 +730,7 @@ struct ClipperVoice {
     sample: SampleVoiceState,
     grain: GrainVoiceState,
     hybrid: HybridVoiceState,
+    fm6: Fm6VoiceState,
 }
 
 impl ClipperVoice {
@@ -740,6 +766,7 @@ impl ClipperVoice {
             sample: SampleVoiceState::default(),
             grain: GrainVoiceState::default(),
             hybrid: HybridVoiceState::default(),
+            fm6: Fm6VoiceState::default(),
         }
     }
 }
@@ -761,6 +788,7 @@ pub struct ClipperSynth {
     /// PHYS DaisySP/Rings arena (3 slots; 2 for SYMP).
     phys_arena: PhysArena,
     grain_arena: GrainArena,
+    fm6_part: Fm6PartState,
     /// Clipper `V_UNISON` voice count (1 = poly / mono single; 2..=8 stacks).
     unison_n: u8,
     /// LCG seed for `unison_spread` (Clipper `voice.c`).
@@ -797,6 +825,7 @@ impl ClipperSynth {
             macro_shared: MacroSharedState::default(),
             phys_arena: PhysArena::default(),
             grain_arena: GrainArena::default(),
+            fm6_part: Fm6PartState::default(),
             unison_n: 1,
             unison_seed: 0x0123_4567,
             filter_model: FM_SVF,
@@ -835,6 +864,7 @@ impl ClipperSynth {
         self.filter_model = FM_SVF;
         self.phys_arena = PhysArena::default();
         self.grain_arena = GrainArena::default();
+        self.fm6_part = Fm6PartState::default();
     }
 
     pub fn set_filter_model(&mut self, model: i32) {
@@ -1039,6 +1069,25 @@ impl ClipperSynth {
                             .wrapping_mul(1_664_525)
                             .wrapping_add(1_013_904_223);
                         hybrid_spread(&mut v.hybrid, self.unison_seed);
+                    }
+                }
+                ClipperEngineId::Fm6 => {
+                    let from_silence = v.amp < 1e-4;
+                    fm6_note_on(
+                        &mut self.fm6_part,
+                        &mut v.fm6,
+                        &self.params,
+                        note,
+                        velocity,
+                        from_silence,
+                    );
+                    if ui > 0 {
+                        self.unison_seed = self
+                            .unison_seed
+                            .wrapping_mul(1_664_525)
+                            .wrapping_add(1_013_904_223);
+                        let seed = self.unison_seed;
+                        fm6_spread(&mut v.fm6, &self.fm6_part, seed, note as i32 * 16);
                     }
                 }
                 ClipperEngineId::Lofi => lofi_note_on(&mut v.lofi, self.params[3]),
@@ -1268,6 +1317,7 @@ impl ClipperSynth {
                 | ClipperEngineId::Sample
                 | ClipperEngineId::Grain
                 | ClipperEngineId::Hybrid
+                | ClipperEngineId::Fm6
         ) {
             if n <= MAX_CLIPPER_BLOCK {
                 for v in self.voices.iter_mut() {
@@ -1302,6 +1352,9 @@ impl ClipperSynth {
                     if self.engine == ClipperEngineId::Grain {
                         grain_block(&mut self.grain_arena, &self.params);
                     }
+                    if self.engine == ClipperEngineId::Fm6 {
+                        fm6_block(&mut self.fm6_part, &self.params);
+                    }
                     // Disjoint field borrows for PHYS arena + voice state.
                     let engine = self.engine;
                     let params = self.params;
@@ -1310,6 +1363,7 @@ impl ClipperSynth {
                     {
                         let phys_arena = &mut self.phys_arena;
                         let grain_arena = &mut self.grain_arena;
+                        let fm6_part = &self.fm6_part;
                         let scratch = &mut self.scratch;
                         let drawbar = &self.drawbar;
                         let drawbar_acc = &mut self.drawbar_acc;
@@ -1431,6 +1485,16 @@ impl ClipperSynth {
                                 ),
                                 ClipperEngineId::Hybrid => hybrid_render_block(
                                     &mut v.hybrid,
+                                    &params,
+                                    note,
+                                    sr,
+                                    adsr,
+                                    !v.releasing,
+                                    &mut scratch[..chunk],
+                                ),
+                                ClipperEngineId::Fm6 => fm6_render_block(
+                                    fm6_part,
+                                    &mut v.fm6,
                                     &params,
                                     note,
                                     sr,
@@ -1569,7 +1633,7 @@ impl ClipperSynth {
                     | ClipperEngineId::Vector
                     | ClipperEngineId::Wseq
                     | ClipperEngineId::Phys
-                    | ClipperEngineId::Sample | ClipperEngineId::Grain | ClipperEngineId::Hybrid => {}
+                    | ClipperEngineId::Sample | ClipperEngineId::Grain | ClipperEngineId::Hybrid | ClipperEngineId::Fm6 => {}
                     _ => {}
                 }
                 for i in 0..n {
@@ -1997,6 +2061,12 @@ mod tests {
     }
 
     #[test]
+    fn fm6_renders_nonzero() {
+        let peak = render_peak(ClipperEngineId::Fm6);
+        assert!(peak > 1e-5, "fm6 peak {peak}");
+    }
+
+    #[test]
     fn hybrid_renders_nonzero() {
         let peak = render_peak(ClipperEngineId::Hybrid);
         assert!(peak > 1e-5, "hybrid peak {peak}");
@@ -2175,4 +2245,8 @@ pub fn bench_grain(sample_rate: u32, block: usize, seconds: f64, voices: u8) -> 
 
 pub fn bench_hybrid(sample_rate: u32, block: usize, seconds: f64, voices: u8) -> BenchReport {
     bench_clipper(ClipperEngineId::Hybrid, sample_rate, block, seconds, voices)
+}
+
+pub fn bench_fm6(sample_rate: u32, block: usize, seconds: f64, voices: u8) -> BenchReport {
+    bench_clipper(ClipperEngineId::Fm6, sample_rate, block, seconds, voices)
 }

@@ -8,6 +8,7 @@ description = "Jambox soft-synth DSP and sample-accurate sequencer (no I/O, no a
 [dependencies]
 midi-core = { workspace = true }
 clipper-phys-sys = { workspace = true }
+clipper-fm6-sys = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 
