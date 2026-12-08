@@ -55,6 +55,7 @@ Constraints: no `dyn` or heap allocs in `render`; use pre-sized scratch inside `
 | **TRIO** | 6 | `engines/clipper/trio.rs` | 3 osc (saw/pulse/tri/noise/combos) + RING/SYNC into multimode SVF; INT2/INT3/DTN. Q15 polyBLEP + `trio_spread`. Default: **FAT BASS**. |
 | **WAVE** | 13 | `engines/clipper/wave.rs` | Wavetable morph from Clipper `WT_SPEC` spectra + mip IFFT; POS/DTN/SUB; SVF+drive. Default: **WT BASIC**. |
 | **JUNO** | 21 | `engines/clipper/juno.rs` | DCO saw/pulse/S+P + sub/noise, HPF positions, Q15 Zavalishin ladder; `juno_spread`. CHOR is FX-side. Default: **JUNO 106 PAD**. |
+| **VPS** | 17 | `engines/clipper/vps.rs` | Vector phaseshaping: D/V bent-phase sine, VENV formant sweep, OSC2+SUB into SVF. Q15/Q32 + `vps_spread`. Default: **VPS LEAD**. |
 
 ## All 23 Clipper engines (effort hints)
 
@@ -79,7 +80,7 @@ Indices match Clipper `ENGINES[]` / editor protocol (`core.h`).
 | 14 | ACID | **yes** | Done |
 | 15 | STRINGS | **yes** | Done |
 | 16 | MACRO | | Large |
-| 17 | VPS | | Large |
+| 17 | VPS | **yes** | Done |
 | 18 | TERRAIN | | Large |
 | 19 | FMX | | XL |
 | 20 | WSEQ | | Large |
