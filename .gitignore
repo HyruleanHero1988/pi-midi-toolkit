@@ -61,3 +61,7 @@ tools/midi-tone/.update-credentials
 
 tmp_ui_shots/
 
+# UI framework spike local deps / build dirs
+spikes/ui-framework/web/node_modules/
+spikes/ui-framework/slint/target/
+

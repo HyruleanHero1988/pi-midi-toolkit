@@ -1,0 +1,19 @@
+{
+  "name": "pidi-ui-framework-web-spike",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Spike: web kiosk UI for PiDI (home + FX + BACK) with mock/bridge engines",
+  "type": "module",
+  "scripts": {
+    "start": "node static-server.mjs",
+    "mock": "node mock-engine.mjs",
+    "bridge": "node bridge.mjs",
+    "test": "node test-smoke.mjs"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}
