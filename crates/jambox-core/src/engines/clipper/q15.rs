@@ -15,6 +15,12 @@ pub fn mulq15(a: i32, b: i32) -> i32 {
     (a * b) >> 15
 }
 
+/// `a * k / 65536` without requiring a 64-bit multiply path for the high half (`dsp.c`).
+#[inline]
+pub fn mulq16(a: i32, k: u32) -> i32 {
+    ((a >> 16) * k as i32) + ((((a as u32) & 0xFFFF) * k) >> 16) as i32
+}
+
 #[inline]
 pub fn clamp_i32(v: i32, lo: i32, hi: i32) -> i32 {
     if v < lo {

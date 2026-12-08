@@ -49,6 +49,7 @@ Constraints: no `dyn` or heap allocs in `render`; use pre-sized scratch inside `
 | **ANALOG** | 0 | `engines/clipper/analog.rs` | Dual osc (SAW/SQR/TRI/SIN/PWM) + noise + drive + SVF LPF; DTN/MIX/KTR. Default edit params. *(Fidelity follow-up: `fmod_tick` models + Q15.)* |
 | **STRINGS** | 15 | `engines/clipper/strings.rs` | Ensemble: 16'/8'/4' divide-down + 3 chorus taps (ENS/RATE) + SVF. Default: **SOLINA**. Q15/Q32 + `strings_spread` (Clipper 1.2 UNISON); one `ClipperSynth` = one part LFO. |
 | **PHASE** | 2 | `engines/clipper/phase.rs` | CZ-style phase distortion: WAVE/WAVE2, DCW+ENV bend, DTN second line (MIX/RING), SUB. Q15/Q32 + `phase_spread`. |
+| **DIGITAL** | 1 | `engines/clipper/digital.rs` | 4-op FM, 8 algorithms, ratios, INDEX+mod envelope, FB. Q15/Q32 + `digital_spread`. |
 
 ## All 23 Clipper engines (effort hints)
 
@@ -57,7 +58,7 @@ Indices match Clipper `ENGINES[]` / editor protocol (`core.h`).
 | # | Name | Ported | Effort |
 |---|------|--------|--------|
 | 0 | ANALOG | **yes** | Done |
-| 1 | DIGITAL | | Medium |
+| 1 | DIGITAL | **yes** | Done |
 | 2 | PHASE | **yes** | Done |
 | 3 | LOFI | **yes** | Done |
 | 4 | SAMPLE | | Large — RAM + pitch |
