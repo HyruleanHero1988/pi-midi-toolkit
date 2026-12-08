@@ -7,6 +7,11 @@ use crate::clip::MAX_CLIPS;
 use super::acid::{acid_note_on, acid_render_block};
 use super::analog::{analog_note_on, analog_render_block};
 use super::digital::{digital_note_on, digital_render_block, digital_spread};
+use super::drawbar::{
+    drawbar_block, drawbar_note_off_click, drawbar_note_on, drawbar_render_block, DrawbarTrkState,
+    DrawbarVoiceState,
+};
+use super::q15::CLIPPER_CTL;
 use super::formant::{formant_note_on, formant_render_block};
 use super::lofi::{lofi_note_on, lofi_render_block, lofi_step_amp_scale};
 use super::noise::{noise_note_on, noise_render_block};
@@ -16,8 +21,8 @@ use super::strings::{
 };
 use crate::engines::catalog::{
     CLIPPER_ACID_PARAM_LABELS, CLIPPER_ANALOG_PARAM_LABELS, CLIPPER_DIGITAL_PARAM_LABELS,
-    CLIPPER_FORMANT_PARAM_LABELS, CLIPPER_LOFI_PARAM_LABELS, CLIPPER_NOISE_PARAM_LABELS,
-    CLIPPER_PHASE_PARAM_LABELS, CLIPPER_STRINGS_PARAM_LABELS,
+    CLIPPER_DRAWBAR_PARAM_LABELS, CLIPPER_FORMANT_PARAM_LABELS, CLIPPER_LOFI_PARAM_LABELS,
+    CLIPPER_NOISE_PARAM_LABELS, CLIPPER_PHASE_PARAM_LABELS, CLIPPER_STRINGS_PARAM_LABELS,
 };
 use crate::engines::BenchReport;
 
@@ -101,6 +106,7 @@ impl ClipperEngineId {
             Self::Phase => CLIPPER_PHASE_PARAM_LABELS,
             Self::Digital => CLIPPER_DIGITAL_PARAM_LABELS,
             Self::Formant => CLIPPER_FORMANT_PARAM_LABELS,
+            Self::Drawbar => CLIPPER_DRAWBAR_PARAM_LABELS,
             _ => ["", "", "", "", "", "", "", ""],
         }
     }
@@ -123,6 +129,8 @@ impl ClipperEngineId {
             Self::Digital => [4, 1, 1, 14, 26, 35, 0, 0],
             // CHOIR AAH
             Self::Formant => [0, 0, 0, 64, 40, 22, 60, 0],
+            // SOUL ORGAN (REG=SMOOT); SUB/BODY/TOP mid=0
+            Self::Drawbar => [3, 64, 64, 64, 0, 25, 10, 1],
             _ => [64; CLIPPER_PARAM_COUNT],
         }
     }
@@ -138,6 +146,7 @@ impl ClipperEngineId {
                 | Self::Phase
                 | Self::Digital
                 | Self::Formant
+                | Self::Drawbar
         )
     }
 }
@@ -390,6 +399,7 @@ struct ClipperVoice {
     phase: PhaseVoiceState,
     digital: DigitalVoiceState,
     formant: FormantVoiceState,
+    drawbar: DrawbarVoiceState,
 }
 
 impl ClipperVoice {
@@ -412,6 +422,7 @@ impl ClipperVoice {
             phase: PhaseVoiceState::default(),
             digital: DigitalVoiceState::default(),
             formant: FormantVoiceState::default(),
+            drawbar: DrawbarVoiceState::default(),
         }
     }
 }
@@ -421,9 +432,13 @@ pub struct ClipperSynth {
     params: [u8; CLIPPER_PARAM_COUNT],
     voices: [ClipperVoice; MAX_CLIPPER_VOICES],
     scratch: [f32; MAX_CLIPPER_BLOCK],
+    /// Pre-sized Q15 accumulator for DRAWBAR partials (no heap in render).
+    drawbar_acc: [i32; MAX_CLIPPER_BLOCK],
     strings_lfo: StringsLfoState,
     /// Shared breath LFSR for FORMANT (`formant_nz` in eng_formant.c).
     formant_nz: i32,
+    /// Per-part DRAWBAR track state (`drw_t`).
+    drawbar: DrawbarTrkState,
     /// Clipper `V_UNISON` voice count (1 = poly / mono single; 2..=8 stacks).
     unison_n: u8,
     /// LCG seed for `unison_spread` (Clipper `voice.c`).
@@ -451,8 +466,10 @@ impl ClipperSynth {
             params,
             voices: [ClipperVoice::silent(); MAX_CLIPPER_VOICES],
             scratch: [0.0; MAX_CLIPPER_BLOCK],
+            drawbar_acc: [0; MAX_CLIPPER_BLOCK],
             strings_lfo: StringsLfoState::default(),
             formant_nz: 0x2545_F491u32 as i32,
+            drawbar: DrawbarTrkState::default(),
             unison_n: 1,
             unison_seed: 0x0123_4567,
             sustain: false,
@@ -563,6 +580,13 @@ impl ClipperSynth {
             v.pedal = false;
             return;
         }
+        let other_held = self.engine == ClipperEngineId::Drawbar
+            && self.voices.iter().any(|v| {
+                v.active
+                    && !v.releasing
+                    && v.target > 0.0
+                    && !(v.channel == channel && v.note == note)
+            });
         let nv = if matches!(
             self.engine,
             ClipperEngineId::Strings | ClipperEngineId::Phase | ClipperEngineId::Digital
@@ -640,6 +664,9 @@ impl ClipperSynth {
                 ClipperEngineId::Formant => {
                     formant_note_on(&mut v.formant, &mut self.formant_nz, velocity, true);
                 }
+                ClipperEngineId::Drawbar => {
+                    drawbar_note_on(&mut v.drawbar, slot, other_held);
+                }
                 _ => {}
             }
             if nv == 1 {
@@ -651,6 +678,9 @@ impl ClipperSynth {
     fn release_note(&mut self, channel: u8, note: u8, recorded: bool) {
         for v in self.voices.iter_mut() {
             if v.active && v.channel == channel && v.note == note && v.recorded == recorded {
+                if self.engine == ClipperEngineId::Drawbar {
+                    drawbar_note_off_click(&mut v.drawbar);
+                }
                 if self.sustain && !recorded {
                     v.pedal = true;
                 } else {
@@ -706,120 +736,175 @@ impl ClipperSynth {
             strings_block(&mut self.strings_lfo, self.params[5], sr, n);
         }
 
-        for v in self.voices.iter_mut() {
-            if !v.active {
-                continue;
-            }
-            let note = v.note as f32 + 12.0 * (ctx.pitch_mul.log2());
-
-            if v.releasing {
-                v.amp += (0.0 - v.amp) * rel;
-                if v.amp < 1e-5 && !v.pedal {
-                    v.active = false;
+        // DRAWBAR: Clipper runs `drawbar_block`/`drawbar_render` once per CTL (32) sample
+        // block — gain ramps, click tau, and rotor slews assume that rate.
+        if self.engine == ClipperEngineId::Drawbar {
+            if n <= MAX_CLIPPER_BLOCK {
+                for v in self.voices.iter_mut() {
+                    if !v.active {
+                        continue;
+                    }
+                    if v.releasing {
+                        v.amp += (0.0 - v.amp) * rel;
+                        if v.amp < 1e-5 && !v.pedal {
+                            v.active = false;
+                        }
+                    } else if !v.env_peaked {
+                        v.amp += (v.target - v.amp) * atk;
+                        if (v.amp - v.target).abs() < 0.02 {
+                            v.env_peaked = true;
+                        }
+                    } else {
+                        let peak = v.target;
+                        let floor = peak * sus;
+                        v.amp += (floor - v.amp) * dec;
+                    }
                 }
-            } else if !v.env_peaked {
-                v.amp += (v.target - v.amp) * atk;
-                if (v.amp - v.target).abs() < 0.02 {
-                    v.env_peaked = true;
+                let mut off = 0usize;
+                while off < n {
+                    let chunk = (n - off).min(CLIPPER_CTL as usize);
+                    drawbar_block(&mut self.drawbar, &self.params, sr, chunk);
+                    for v in self.voices.iter_mut() {
+                        if !v.active {
+                            continue;
+                        }
+                        let note = v.note as f32 + 12.0 * (ctx.pitch_mul.log2());
+                        let adsr = v.amp * gain;
+                        self.scratch[..chunk].fill(0.0);
+                        drawbar_render_block(
+                            &mut v.drawbar,
+                            &self.drawbar,
+                            note,
+                            sr,
+                            adsr,
+                            &mut self.drawbar_acc[..chunk],
+                            &mut self.scratch[..chunk],
+                        );
+                        for i in 0..chunk {
+                            left[off + i] += self.scratch[i];
+                            right[off + i] += self.scratch[i];
+                        }
+                    }
+                    off += chunk;
                 }
-            } else {
-                let peak = v.target;
-                let floor = peak * sus;
-                v.amp += (floor - v.amp) * dec;
             }
-
-            let mut adsr = v.amp * gain;
-            if self.engine == ClipperEngineId::Lofi {
-                let step_amp = lofi_step_amp_scale(
-                    &mut v.lofi,
-                    self.params[0],
-                    self.params[3],
-                    adsr,
-                    v.releasing,
-                );
-                if self.params[0] == 4 {
-                    adsr = step_amp * gain;
+        } else {
+            for v in self.voices.iter_mut() {
+                if !v.active {
+                    continue;
                 }
-            }
+                let note = v.note as f32 + 12.0 * (ctx.pitch_mul.log2());
 
-            if n > MAX_CLIPPER_BLOCK {
-                continue;
-            }
-            self.scratch[..n].fill(0.0);
-            match self.engine {
-                ClipperEngineId::Lofi => lofi_render_block(
-                    &mut v.lofi,
-                    &self.params,
-                    note,
-                    ctx.pitch_mul,
-                    sr,
-                    adsr,
-                    &mut self.scratch[..n],
-                ),
-                ClipperEngineId::Noise => noise_render_block(
-                    &mut v.noise,
-                    &self.params,
-                    note,
-                    sr,
-                    adsr,
-                    &mut self.scratch[..n],
-                ),
-                ClipperEngineId::Acid => acid_render_block(
-                    &mut v.acid,
-                    &self.params,
-                    note,
-                    sr,
-                    adsr,
-                    &mut self.scratch[..n],
-                ),
-                ClipperEngineId::Analog => analog_render_block(
-                    &mut v.analog,
-                    &self.params,
-                    note,
-                    sr,
-                    adsr,
-                    &mut self.scratch[..n],
-                ),
-                ClipperEngineId::Strings => strings_render_block(
-                    &mut v.strings,
-                    &self.strings_lfo,
-                    &self.params,
-                    note,
-                    sr,
-                    adsr,
-                    &mut self.scratch[..n],
-                ),
-                ClipperEngineId::Phase => phase_render_block(
-                    &mut v.phase,
-                    &self.params,
-                    note,
-                    sr,
-                    adsr,
-                    v.amp,
-                    &mut self.scratch[..n],
-                ),
-                ClipperEngineId::Digital => digital_render_block(
-                    &mut v.digital,
-                    &self.params,
-                    note,
-                    sr,
-                    adsr,
-                    &mut self.scratch[..n],
-                ),
-                ClipperEngineId::Formant => formant_render_block(
-                    &mut v.formant,
-                    &mut self.formant_nz,
-                    &self.params,
-                    note,
-                    sr,
-                    adsr,
-                    &mut self.scratch[..n],
-                ),
-                _ => {}
-            }
-            for i in 0..n {
-                left[i] += self.scratch[i];
-                right[i] += self.scratch[i];
+                if v.releasing {
+                    v.amp += (0.0 - v.amp) * rel;
+                    if v.amp < 1e-5 && !v.pedal {
+                        v.active = false;
+                    }
+                } else if !v.env_peaked {
+                    v.amp += (v.target - v.amp) * atk;
+                    if (v.amp - v.target).abs() < 0.02 {
+                        v.env_peaked = true;
+                    }
+                } else {
+                    let peak = v.target;
+                    let floor = peak * sus;
+                    v.amp += (floor - v.amp) * dec;
+                }
+
+                let mut adsr = v.amp * gain;
+                if self.engine == ClipperEngineId::Lofi {
+                    let step_amp = lofi_step_amp_scale(
+                        &mut v.lofi,
+                        self.params[0],
+                        self.params[3],
+                        adsr,
+                        v.releasing,
+                    );
+                    if self.params[0] == 4 {
+                        adsr = step_amp * gain;
+                    }
+                }
+
+                if n > MAX_CLIPPER_BLOCK {
+                    continue;
+                }
+                self.scratch[..n].fill(0.0);
+                match self.engine {
+                    ClipperEngineId::Lofi => lofi_render_block(
+                        &mut v.lofi,
+                        &self.params,
+                        note,
+                        ctx.pitch_mul,
+                        sr,
+                        adsr,
+                        &mut self.scratch[..n],
+                    ),
+                    ClipperEngineId::Noise => noise_render_block(
+                        &mut v.noise,
+                        &self.params,
+                        note,
+                        sr,
+                        adsr,
+                        &mut self.scratch[..n],
+                    ),
+                    ClipperEngineId::Acid => acid_render_block(
+                        &mut v.acid,
+                        &self.params,
+                        note,
+                        sr,
+                        adsr,
+                        &mut self.scratch[..n],
+                    ),
+                    ClipperEngineId::Analog => analog_render_block(
+                        &mut v.analog,
+                        &self.params,
+                        note,
+                        sr,
+                        adsr,
+                        &mut self.scratch[..n],
+                    ),
+                    ClipperEngineId::Strings => strings_render_block(
+                        &mut v.strings,
+                        &self.strings_lfo,
+                        &self.params,
+                        note,
+                        sr,
+                        adsr,
+                        &mut self.scratch[..n],
+                    ),
+                    ClipperEngineId::Phase => phase_render_block(
+                        &mut v.phase,
+                        &self.params,
+                        note,
+                        sr,
+                        adsr,
+                        v.amp,
+                        &mut self.scratch[..n],
+                    ),
+                    ClipperEngineId::Digital => digital_render_block(
+                        &mut v.digital,
+                        &self.params,
+                        note,
+                        sr,
+                        adsr,
+                        &mut self.scratch[..n],
+                    ),
+                    ClipperEngineId::Formant => formant_render_block(
+                        &mut v.formant,
+                        &mut self.formant_nz,
+                        &self.params,
+                        note,
+                        sr,
+                        adsr,
+                        &mut self.scratch[..n],
+                    ),
+                    ClipperEngineId::Drawbar => {}
+                    _ => {}
+                }
+                for i in 0..n {
+                    left[i] += self.scratch[i];
+                    right[i] += self.scratch[i];
+                }
             }
         }
 
@@ -1038,6 +1123,28 @@ mod tests {
             "FORMANT should produce audible output, peak={peak}"
         );
     }
+
+    #[test]
+    fn drawbar_bench_headroom_pi4_block() {
+        let r = bench_drawbar(48_000, 256, 3.0, 8);
+        eprintln!(
+            "clipper drawbar bench: {:.2}% CPU worst {:.0}µs / {:.0}µs",
+            r.cpu_percent_one_core, r.worst_block_us, r.block_us_budget
+        );
+        assert!(
+            r.cpu_percent_one_core < 80.0,
+            "DRAWBAR should fit Pi 4 budget"
+        );
+    }
+
+    #[test]
+    fn drawbar_renders_nonzero() {
+        let peak = render_peak(ClipperEngineId::Drawbar);
+        assert!(
+            peak > 1e-4,
+            "DRAWBAR should produce audible output, peak={peak}"
+        );
+    }
 }
 
 fn bench_clipper(
@@ -1127,4 +1234,8 @@ pub fn bench_digital(sample_rate: u32, block: usize, seconds: f64, voices: u8) -
 
 pub fn bench_formant(sample_rate: u32, block: usize, seconds: f64, voices: u8) -> BenchReport {
     bench_clipper(ClipperEngineId::Formant, sample_rate, block, seconds, voices)
+}
+
+pub fn bench_drawbar(sample_rate: u32, block: usize, seconds: f64, voices: u8) -> BenchReport {
+    bench_clipper(ClipperEngineId::Drawbar, sample_rate, block, seconds, voices)
 }
