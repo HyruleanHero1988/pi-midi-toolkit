@@ -4,7 +4,7 @@
  *
  * TB-303-style bass: polyBLEP saw/square → four-pole ladder → HPF + drive.
  * Fixed-point Q15/Q32 math matches eng_acid.c (Clipper 0.2).
- * Clipper ACID is mono; PiDI still allocates poly voices (host choice).
+ * Mono + LEGATO/glide live in `ClipperSynth` (voice.c); accent is live vel>=120.
  */
 
 #![allow(dead_code)]
@@ -45,7 +45,9 @@ pub fn acid_render_block(
     let dist = params[6] as i32;
     let dg = 32768 + dist * 1024;
     let dw = dist * 258;
-    let acc_amt = if v.accent {
+    // eng_acid.c: accent from live velocity each block, not only note_on latch.
+    let accent = v.velocity >= 120;
+    let acc_amt = if accent {
         params[5] as i32 * 258
     } else {
         0
@@ -63,7 +65,7 @@ pub fn acid_render_block(
     let mut hp = v.hp;
     // Envelope / coef refresh every Clipper CTL samples (eng_acid.c block rate).
     let refresh = |fenv: &mut i32, aenv: &mut i32, swp: &mut i32| -> (super::q15::LadderCoef, i32) {
-        let f_idx = if v.accent {
+        let f_idx = if accent {
             60u32
         } else {
             50 + (params[4] as u32) * 3 / 5
@@ -77,7 +79,7 @@ pub fn acid_render_block(
             + ((*aenv * (acc_amt >> 7)) >> 10)
             + ((*swp * params[7] as i32) >> 9);
         let res = clamp_i32(params[2] as i32 + ((*aenv * params[5] as i32) >> 17), 0, 118);
-        let gain = 32767 + if v.accent { (*aenv >> 2) + 8192 } else { 0 };
+        let gain = 32767 + if accent { (*aenv >> 2) + 8192 } else { 0 };
         (ladder_coef(cut, res), gain)
     };
 
@@ -184,5 +186,24 @@ mod tests {
         acid_note_on(&mut v, 127, false);
         assert_eq!(v.aenv, 32767);
         assert!(v.accent);
+        assert_eq!(v.velocity, 127);
+    }
+
+    #[test]
+    fn live_accent_follows_velocity() {
+        let mut v = AcidVoiceState::default();
+        acid_note_on(&mut v, 100, true);
+        assert_eq!(v.aenv, 0);
+        v.velocity = 127; // mid-phrase accent (legato vel raise)
+        let mut out = [0.0f32; 32];
+        acid_render_block(
+            &mut v,
+            &[0, 30, 100, 70, 60, 90, 20, 60],
+            36.0,
+            44100.0,
+            1.0,
+            &mut out,
+        );
+        assert!(out.iter().any(|s| s.abs() > 1e-6));
     }
 }

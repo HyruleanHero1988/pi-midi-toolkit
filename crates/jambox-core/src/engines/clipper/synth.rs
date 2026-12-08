@@ -215,8 +215,17 @@ pub struct AcidVoiceState {
     pub fenv: i32,
     pub aenv: i32,
     pub sweep: i32,
+    /// Latched at `acid_note_on` for aenv start; render uses live `velocity >= 120`.
     pub accent: bool,
     pub velocity: u8,
+    /// Clipper `pitch_cur` in 1/16 semitone (glide source).
+    pub pitch_cur: i32,
+    /// Clipper `pitch_frac` (1/256 of a 1/16-semitone step).
+    pub pitch_frac: u8,
+    /// Clipper `gstep` (TIME glide); 0 → RATE path.
+    pub gstep: i32,
+    /// Clipper `gate`: key held on the mono lead.
+    pub gate: bool,
 }
 
 impl Default for AcidVoiceState {
@@ -230,8 +239,21 @@ impl Default for AcidVoiceState {
             sweep: 0,
             accent: false,
             velocity: 0,
+            pitch_cur: 0,
+            pitch_frac: 0,
+            gstep: 0,
+            gate: false,
         }
     }
+}
+
+/// Clipper voice mode for ACID (engine `poly=1`; factory presets map mono→`V_LEGATO`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AcidVoiceMode {
+    /// Overlapping notes: pitch change, no `acid_note_on` (Clipper default).
+    Legato,
+    /// Overlapping notes: always retrigger filter envs (`V_MONO`).
+    Mono,
 }
 
 #[derive(Clone, Copy)]
@@ -338,6 +360,10 @@ impl ClipperVoice {
                 sweep: 0,
                 accent: false,
                 velocity: 0,
+                pitch_cur: 0,
+                pitch_frac: 0,
+                gstep: 0,
+                gate: false,
             },
             analog: AnalogVoiceState {
                 ph0: 0.0,
@@ -365,6 +391,17 @@ pub struct ClipperSynth {
     unison_n: u8,
     /// LCG seed for `unison_spread` (Clipper `voice.c`).
     unison_seed: u32,
+    /// ACID: Clipper mono stack (`voice.c` `mono_stack` / `nmono` / `mono_note`).
+    acid_mono_stack: [u8; 8],
+    acid_nmono: u8,
+    acid_mono_note: u8,
+    acid_voice_mode: AcidVoiceMode,
+    /// Clipper `P_GLIDE` (0 = slides only via `slide_glide` / SLIDE_T).
+    acid_glide: u8,
+    /// Clipper `P_GLMODE`: true = TIME (factory ACID default).
+    acid_glmode_time: bool,
+    /// Sequencer slide flag (`slide_glide`).
+    acid_slide_glide: bool,
     sustain: bool,
     level: f32,
     serial: u64,
@@ -391,6 +428,13 @@ impl ClipperSynth {
             strings_lfo: StringsLfoState::default(),
             unison_n: 1,
             unison_seed: 0x0123_4567,
+            acid_mono_stack: [0; 8],
+            acid_nmono: 0,
+            acid_mono_note: 0,
+            acid_voice_mode: AcidVoiceMode::Legato,
+            acid_glide: 0,
+            acid_glmode_time: true,
+            acid_slide_glide: false,
             sustain: false,
             level: 0.85,
             serial: 0,
@@ -423,6 +467,30 @@ impl ClipperSynth {
         self.all_notes_off();
         self.engine = id;
         self.params = id.default_params();
+        self.acid_nmono = 0;
+        self.acid_mono_note = 0;
+        self.acid_slide_glide = false;
+        // Factory ACID: mono→V_LEGATO, GLMODE TIME, GLIDE 0 (slides use SLIDE_T).
+        if id == ClipperEngineId::Acid {
+            self.acid_voice_mode = AcidVoiceMode::Legato;
+            self.acid_glmode_time = true;
+            self.acid_glide = 0;
+        }
+    }
+
+    /// ACID: Clipper `V_LEGATO` (default) vs `V_MONO` retrigger.
+    pub fn set_acid_voice_mode(&mut self, mode: AcidVoiceMode) {
+        self.acid_voice_mode = mode;
+    }
+
+    /// ACID: Clipper `P_GLIDE` 0..=127.
+    pub fn set_acid_glide(&mut self, glide: u8) {
+        self.acid_glide = glide.min(127);
+    }
+
+    /// ACID: Clipper sequencer `slide_glide` (acid-style TIME slide when GLIDE=0).
+    pub fn set_acid_slide_glide(&mut self, on: bool) {
+        self.acid_slide_glide = on;
     }
 
     pub fn set_param(&mut self, index: usize, unit: f32) {
@@ -469,8 +537,12 @@ impl ClipperSynth {
             if v.active {
                 v.releasing = true;
                 v.target = 0.0;
+                v.acid.gate = false;
             }
         }
+        self.acid_nmono = 0;
+        self.acid_mono_note = 0;
+        self.acid_slide_glide = false;
     }
 
     pub fn all_notes_off_live(&mut self) {
@@ -488,6 +560,10 @@ impl ClipperSynth {
             return;
         }
         if !self.engine.is_ported() {
+            return;
+        }
+        if self.engine == ClipperEngineId::Acid {
+            self.acid_start_note(channel, note, velocity, recorded);
             return;
         }
         self.serial = self.serial.wrapping_add(1);
@@ -548,10 +624,6 @@ impl ClipperSynth {
                         noise_spread(&mut v.noise, seed);
                     }
                 }
-                ClipperEngineId::Acid => {
-                    let from_silence = v.amp < 1e-4;
-                    acid_note_on(&mut v.acid, velocity, from_silence);
-                }
                 ClipperEngineId::Analog => {
                     let from_silence = v.amp < 1e-4;
                     analog_note_on(&mut v.analog, from_silence);
@@ -578,6 +650,10 @@ impl ClipperSynth {
     }
 
     fn release_note(&mut self, channel: u8, note: u8, recorded: bool) {
+        if self.engine == ClipperEngineId::Acid {
+            self.acid_release_note(channel, note, recorded);
+            return;
+        }
         for v in self.voices.iter_mut() {
             if v.active && v.channel == channel && v.note == note && v.recorded == recorded {
                 if self.sustain && !recorded {
@@ -588,6 +664,204 @@ impl ClipperSynth {
                 }
             }
         }
+    }
+
+    /// Clipper `SLIDE_T` TIME_MS index (~50 ms) when GLIDE=0 but slide_glide.
+    const ACID_SLIDE_T: u8 = 54;
+
+    fn acid_mono_remove(&mut self, note: u8) {
+        let mut w = 0u8;
+        for i in 0..self.acid_nmono {
+            let n = self.acid_mono_stack[i as usize];
+            if n != note {
+                self.acid_mono_stack[w as usize] = n;
+                w += 1;
+            }
+        }
+        self.acid_nmono = w;
+    }
+
+    fn acid_mono_pick(&self) -> u8 {
+        if self.acid_nmono == 0 {
+            return 0;
+        }
+        // PRIO LAST (Clipper default 0): top of stack.
+        self.acid_mono_stack[self.acid_nmono as usize - 1]
+    }
+
+    fn acid_glide_ticks(g: u8) -> i32 {
+        let k = super::tables::ENV_LIN[(g & 127) as usize];
+        if k == 0 {
+            1
+        } else {
+            ((1u32 << 24) / k).max(1) as i32
+        }
+    }
+
+    fn acid_apply_glide(
+        acid: &mut AcidVoiceState,
+        target16: i32,
+        do_glide: bool,
+        glide_param: u8,
+        glmode_time: bool,
+    ) {
+        if !do_glide || acid.pitch_cur == 0 {
+            acid.pitch_cur = target16;
+            acid.pitch_frac = 0;
+            acid.gstep = 0;
+            return;
+        }
+        if glmode_time || glide_param == 0 {
+            let mut d = (target16 << 8) - ((acid.pitch_cur << 8) + acid.pitch_frac as i32);
+            if d < 0 {
+                d = -d;
+            }
+            let g = if glide_param != 0 {
+                glide_param
+            } else {
+                Self::ACID_SLIDE_T
+            };
+            let ticks = Self::acid_glide_ticks(g);
+            let step = d / ticks;
+            acid.gstep = if step > 0 { step } else { 1 };
+        } else {
+            acid.gstep = 0;
+        }
+    }
+
+    fn acid_tick_glide(acid: &mut AcidVoiceState, target16: i32, glide_param: u8) {
+        if acid.pitch_cur == target16 && acid.pitch_frac == 0 {
+            return;
+        }
+        let mut q = (acid.pitch_cur << 8) + acid.pitch_frac as i32;
+        let d = (target16 << 8) - q;
+        let mut st = if acid.gstep != 0 {
+            acid.gstep
+        } else {
+            ((super::tables::ENV_LIN[(glide_param & 127) as usize] as i64 * 3) >> 10) as i32
+        };
+        if st < 1 {
+            st = 1;
+        }
+        if d > 0 {
+            q += if d < st { d } else { st };
+        } else {
+            q += if -d < st { d } else { -st };
+        }
+        acid.pitch_cur = q >> 8;
+        acid.pitch_frac = (q & 255) as u8;
+    }
+
+    fn acid_start_note(&mut self, channel: u8, note: u8, velocity: u8, recorded: bool) {
+        self.serial = self.serial.wrapping_add(1);
+        let target = (velocity as f32 / 127.0).clamp(0.05, 1.0);
+
+        // Push onto mono stack (Clipper trk_note_on1 mono path).
+        self.acid_mono_remove(note);
+        if self.acid_nmono >= 8 {
+            let drop = self.acid_mono_stack[0];
+            self.acid_mono_remove(drop);
+        }
+        self.acid_mono_stack[self.acid_nmono as usize] = note;
+        self.acid_nmono += 1;
+
+        let lead = &self.voices[0];
+        let sounding = self.acid_mono_note != 0 && lead.active && lead.acid.gate && !lead.releasing;
+        let want = self.acid_mono_pick();
+        if sounding && want == self.acid_mono_note {
+            return;
+        }
+
+        let glide = self.acid_glide != 0 || self.acid_slide_glide;
+        let (retrig, do_glide) = match self.acid_voice_mode {
+            AcidVoiceMode::Mono => (true, glide),
+            AcidVoiceMode::Legato => (!sounding, sounding && glide),
+        };
+        self.acid_mono_play(channel, want, velocity, target, recorded, retrig, do_glide);
+        self.acid_slide_glide = false;
+    }
+
+    fn acid_mono_play(
+        &mut self,
+        channel: u8,
+        note: u8,
+        velocity: u8,
+        target: f32,
+        recorded: bool,
+        retrig: bool,
+        do_glide: bool,
+    ) {
+        let target16 = note as i32 * 16;
+        let glmode_time = self.acid_glmode_time;
+        let glide_param = self.acid_glide;
+        let v = &mut self.voices[0];
+        let idle = !v.active || !v.acid.gate || v.releasing;
+        if retrig || idle {
+            let from_silence = !v.active || v.amp < 1e-4 || (!v.acid.gate && v.amp < 1e-4);
+            let mut st = v.acid;
+            if from_silence {
+                st = AcidVoiceState::default();
+            }
+            v.active = true;
+            v.channel = channel;
+            v.note = note;
+            v.recorded = recorded;
+            v.releasing = false;
+            v.pedal = false;
+            v.target = target;
+            if from_silence {
+                v.amp = 0.0;
+                v.env_peaked = false;
+            }
+            v.acid = st;
+            acid_note_on(&mut v.acid, velocity, from_silence);
+            v.acid.velocity = velocity;
+            v.acid.gate = true;
+            Self::acid_apply_glide(&mut v.acid, target16, do_glide, glide_param, glmode_time);
+            if !do_glide || v.acid.pitch_cur == 0 {
+                v.acid.pitch_cur = target16;
+                v.acid.pitch_frac = 0;
+                v.acid.gstep = 0;
+            }
+        } else {
+            // Legato: new pitch, same envelope (no acid_note_on).
+            v.note = note;
+            v.channel = channel;
+            v.recorded = recorded;
+            v.releasing = false;
+            v.pedal = false;
+            v.target = target.max(v.target);
+            if velocity > v.acid.velocity {
+                v.acid.velocity = velocity;
+            }
+            v.acid.gate = true;
+            Self::acid_apply_glide(&mut v.acid, target16, do_glide, glide_param, glmode_time);
+        }
+        self.acid_mono_note = note;
+    }
+
+    fn acid_release_note(&mut self, channel: u8, note: u8, recorded: bool) {
+        self.acid_mono_remove(note);
+        let want = self.acid_mono_pick();
+        if want != 0 {
+            // Fall back to held note: legato (no retrig), glide if GLIDE set.
+            let vel = self.voices[0].acid.velocity.max(1);
+            let target = self.voices[0].target.max(0.05);
+            let glide = self.acid_glide != 0 || self.acid_slide_glide;
+            self.acid_mono_play(channel, want, vel, target, recorded, false, glide);
+            return;
+        }
+        let v = &mut self.voices[0];
+        if v.active && v.channel == channel && v.recorded == recorded {
+            v.acid.gate = false;
+            if self.sustain && !recorded {
+                v.pedal = true;
+            } else {
+                v.releasing = true;
+                v.target = 0.0;
+            }
+        }
+        self.acid_mono_note = 0;
     }
 
     fn find_voice(&self, channel: u8, note: u8, recorded: bool) -> Option<usize> {
@@ -639,7 +913,18 @@ impl ClipperSynth {
             if !v.active {
                 continue;
             }
-            let note = v.note as f32 + 12.0 * (ctx.pitch_mul.log2());
+            let note = if self.engine == ClipperEngineId::Acid {
+                let target16 = v.note as i32 * 16;
+                Self::acid_tick_glide(&mut v.acid, target16, self.acid_glide);
+                // CTL-rate glide step once per block (Clipper advances per CTL inside voice render).
+                let blocks = (n / super::q15::CLIPPER_CTL as usize).max(1);
+                for _ in 1..blocks {
+                    Self::acid_tick_glide(&mut v.acid, target16, self.acid_glide);
+                }
+                (v.acid.pitch_cur as f32 / 16.0) + 12.0 * (ctx.pitch_mul.log2())
+            } else {
+                v.note as f32 + 12.0 * (ctx.pitch_mul.log2())
+            };
 
             if v.releasing {
                 v.amp += (0.0 - v.amp) * rel;
@@ -740,6 +1025,9 @@ impl ClipperSynth {
 
     pub fn silence(&mut self) {
         self.voices = [ClipperVoice::silent(); MAX_CLIPPER_VOICES];
+        self.acid_nmono = 0;
+        self.acid_mono_note = 0;
+        self.acid_slide_glide = false;
     }
 }
 
@@ -781,12 +1069,98 @@ mod tests {
 
     #[test]
     fn acid_bench_headroom_pi4_block() {
-        let r = bench_acid(48_000, 256, 3.0, 8);
+        // Clipper ACID is mono (poly=1); bench one voice.
+        let r = bench_acid(48_000, 256, 3.0, 1);
         eprintln!(
             "clipper acid bench: {:.2}% CPU worst {:.0}µs / {:.0}µs",
             r.cpu_percent_one_core, r.worst_block_us, r.block_us_budget
         );
         assert!(r.cpu_percent_one_core < 80.0, "ACID should fit Pi 4 budget");
+    }
+
+    #[test]
+    fn acid_legato_keeps_single_voice_and_skips_env_restart() {
+        let mut synth = ClipperSynth::new(ClipperEngineId::Acid);
+        synth.note_on(0, 36, 100);
+        assert_eq!(synth.active_count(), 1);
+        let fenv0 = synth.voices[0].acid.fenv;
+        // Decay a bit via render so fenv drops, then legato to new note.
+        let mut l = [0.0f32; 256];
+        let mut r = [0.0f32; 256];
+        let ctx = test_ctx(44100.0);
+        for _ in 0..8 {
+            l.fill(0.0);
+            r.fill(0.0);
+            synth.render_stereo(&mut l, &mut r, ctx);
+        }
+        let fenv_mid = synth.voices[0].acid.fenv;
+        assert!(fenv_mid < fenv0);
+        synth.note_on(0, 40, 100);
+        assert_eq!(synth.active_count(), 1);
+        assert_eq!(synth.voices[0].note, 40);
+        // LEGATO: no acid_note_on → fenv not restarted to 32767.
+        assert!(synth.voices[0].acid.fenv < 32767);
+        assert_eq!(synth.voices[0].acid.fenv, fenv_mid);
+    }
+
+    #[test]
+    fn acid_mono_retrig_restarts_fenv() {
+        let mut synth = ClipperSynth::new(ClipperEngineId::Acid);
+        synth.set_acid_voice_mode(AcidVoiceMode::Mono);
+        synth.note_on(0, 36, 100);
+        let mut l = [0.0f32; 256];
+        let mut r = [0.0f32; 256];
+        let ctx = test_ctx(44100.0);
+        for _ in 0..8 {
+            l.fill(0.0);
+            r.fill(0.0);
+            synth.render_stereo(&mut l, &mut r, ctx);
+        }
+        assert!(synth.voices[0].acid.fenv < 32767);
+        synth.note_on(0, 40, 100);
+        assert_eq!(synth.voices[0].acid.fenv, 32767);
+    }
+
+    #[test]
+    fn acid_glide_time_moves_pitch_cur() {
+        let mut synth = ClipperSynth::new(ClipperEngineId::Acid);
+        synth.set_acid_glide(40);
+        synth.note_on(0, 36, 100);
+        assert_eq!(synth.voices[0].acid.pitch_cur, 36 * 16);
+        synth.note_on(0, 48, 100);
+        assert!(synth.voices[0].acid.gstep > 0);
+        assert!(synth.voices[0].acid.pitch_cur < 48 * 16);
+        let mut l = [0.0f32; 512];
+        let mut r = [0.0f32; 512];
+        let ctx = test_ctx(44100.0);
+        for _ in 0..40 {
+            l.fill(0.0);
+            r.fill(0.0);
+            synth.render_stereo(&mut l, &mut r, ctx);
+        }
+        assert_eq!(synth.voices[0].acid.pitch_cur, 48 * 16);
+    }
+
+    fn test_ctx(sample_rate: f32) -> VoiceContext {
+        VoiceContext {
+            sample_rate,
+            pitch_mul: 1.0,
+            wheel_mul: 1.0,
+            release_drift_semis: 0.0,
+            bend_slew_dt: 0.0,
+            attack_sec: 0.01,
+            decay_sec: 0.2,
+            sustain_level: 0.8,
+            release_sec: 0.2,
+            live_gain: 0.85,
+            clip_gains: [1.0; MAX_CLIPS],
+            live_tone: 1.0,
+            tone_lfo_amount: 0.0,
+            tone_lfo_rate_hz: 5.0,
+            tone_lfo_phase: 0.0,
+            stereo_width: 0.0,
+            morph: 0.0,
+        }
     }
 
     fn render_peak(engine: ClipperEngineId) -> f32 {
