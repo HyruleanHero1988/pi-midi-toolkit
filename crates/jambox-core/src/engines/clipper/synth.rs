@@ -7,6 +7,10 @@ use crate::clip::MAX_CLIPS;
 use super::acid::{acid_note_on, acid_render_block};
 use super::analog::{analog_note_on, analog_render_block};
 use super::digital::{digital_note_on, digital_render_block, digital_spread};
+use super::drawbar::{
+    drawbar_block, drawbar_note_off_click, drawbar_note_on, drawbar_render_block, DrawbarTrkState,
+    DrawbarVoiceState,
+};
 use super::formant::{formant_note_on, formant_render_block};
 use super::lofi::{lofi_note_on, lofi_render_block, lofi_step_amp_scale};
 use super::noise::{noise_note_on, noise_render_block};
@@ -16,8 +20,8 @@ use super::strings::{
 };
 use crate::engines::catalog::{
     CLIPPER_ACID_PARAM_LABELS, CLIPPER_ANALOG_PARAM_LABELS, CLIPPER_DIGITAL_PARAM_LABELS,
-    CLIPPER_FORMANT_PARAM_LABELS, CLIPPER_LOFI_PARAM_LABELS, CLIPPER_NOISE_PARAM_LABELS,
-    CLIPPER_PHASE_PARAM_LABELS, CLIPPER_STRINGS_PARAM_LABELS,
+    CLIPPER_DRAWBAR_PARAM_LABELS, CLIPPER_FORMANT_PARAM_LABELS, CLIPPER_LOFI_PARAM_LABELS,
+    CLIPPER_NOISE_PARAM_LABELS, CLIPPER_PHASE_PARAM_LABELS, CLIPPER_STRINGS_PARAM_LABELS,
 };
 use crate::engines::BenchReport;
 
@@ -101,6 +105,7 @@ impl ClipperEngineId {
             Self::Phase => CLIPPER_PHASE_PARAM_LABELS,
             Self::Digital => CLIPPER_DIGITAL_PARAM_LABELS,
             Self::Formant => CLIPPER_FORMANT_PARAM_LABELS,
+            Self::Drawbar => CLIPPER_DRAWBAR_PARAM_LABELS,
             _ => ["", "", "", "", "", "", "", ""],
         }
     }
@@ -123,6 +128,8 @@ impl ClipperEngineId {
             Self::Digital => [4, 1, 1, 14, 26, 35, 0, 0],
             // CHOIR AAH
             Self::Formant => [0, 0, 0, 64, 40, 22, 60, 0],
+            // SOUL ORGAN (REG=SMOOT); SUB/BODY/TOP mid=0
+            Self::Drawbar => [3, 64, 64, 64, 0, 25, 10, 1],
             _ => [64; CLIPPER_PARAM_COUNT],
         }
     }
@@ -138,6 +145,7 @@ impl ClipperEngineId {
                 | Self::Phase
                 | Self::Digital
                 | Self::Formant
+                | Self::Drawbar
         )
     }
 }
@@ -390,6 +398,7 @@ struct ClipperVoice {
     phase: PhaseVoiceState,
     digital: DigitalVoiceState,
     formant: FormantVoiceState,
+    drawbar: DrawbarVoiceState,
 }
 
 impl ClipperVoice {
@@ -412,6 +421,7 @@ impl ClipperVoice {
             phase: PhaseVoiceState::default(),
             digital: DigitalVoiceState::default(),
             formant: FormantVoiceState::default(),
+            drawbar: DrawbarVoiceState::default(),
         }
     }
 }
@@ -421,9 +431,13 @@ pub struct ClipperSynth {
     params: [u8; CLIPPER_PARAM_COUNT],
     voices: [ClipperVoice; MAX_CLIPPER_VOICES],
     scratch: [f32; MAX_CLIPPER_BLOCK],
+    /// Pre-sized Q15 accumulator for DRAWBAR partials (no heap in render).
+    drawbar_acc: [i32; MAX_CLIPPER_BLOCK],
     strings_lfo: StringsLfoState,
     /// Shared breath LFSR for FORMANT (`formant_nz` in eng_formant.c).
     formant_nz: i32,
+    /// Per-part DRAWBAR track state (`drw_t`).
+    drawbar: DrawbarTrkState,
     /// Clipper `V_UNISON` voice count (1 = poly / mono single; 2..=8 stacks).
     unison_n: u8,
     /// LCG seed for `unison_spread` (Clipper `voice.c`).
@@ -451,8 +465,10 @@ impl ClipperSynth {
             params,
             voices: [ClipperVoice::silent(); MAX_CLIPPER_VOICES],
             scratch: [0.0; MAX_CLIPPER_BLOCK],
+            drawbar_acc: [0; MAX_CLIPPER_BLOCK],
             strings_lfo: StringsLfoState::default(),
             formant_nz: 0x2545_F491u32 as i32,
+            drawbar: DrawbarTrkState::default(),
             unison_n: 1,
             unison_seed: 0x0123_4567,
             sustain: false,
@@ -563,6 +579,13 @@ impl ClipperSynth {
             v.pedal = false;
             return;
         }
+        let other_held = self.engine == ClipperEngineId::Drawbar
+            && self.voices.iter().any(|v| {
+                v.active
+                    && !v.releasing
+                    && v.target > 0.0
+                    && !(v.channel == channel && v.note == note)
+            });
         let nv = if matches!(
             self.engine,
             ClipperEngineId::Strings | ClipperEngineId::Phase | ClipperEngineId::Digital
@@ -640,6 +663,9 @@ impl ClipperSynth {
                 ClipperEngineId::Formant => {
                     formant_note_on(&mut v.formant, &mut self.formant_nz, velocity, true);
                 }
+                ClipperEngineId::Drawbar => {
+                    drawbar_note_on(&mut v.drawbar, slot, other_held);
+                }
                 _ => {}
             }
             if nv == 1 {
@@ -651,6 +677,9 @@ impl ClipperSynth {
     fn release_note(&mut self, channel: u8, note: u8, recorded: bool) {
         for v in self.voices.iter_mut() {
             if v.active && v.channel == channel && v.note == note && v.recorded == recorded {
+                if self.engine == ClipperEngineId::Drawbar {
+                    drawbar_note_off_click(&mut v.drawbar);
+                }
                 if self.sustain && !recorded {
                     v.pedal = true;
                 } else {
@@ -704,6 +733,9 @@ impl ClipperSynth {
 
         if self.engine == ClipperEngineId::Strings {
             strings_block(&mut self.strings_lfo, self.params[5], sr, n);
+        }
+        if self.engine == ClipperEngineId::Drawbar {
+            drawbar_block(&mut self.drawbar, &self.params, sr, n);
         }
 
         for v in self.voices.iter_mut() {
@@ -813,6 +845,15 @@ impl ClipperSynth {
                     note,
                     sr,
                     adsr,
+                    &mut self.scratch[..n],
+                ),
+                ClipperEngineId::Drawbar => drawbar_render_block(
+                    &mut v.drawbar,
+                    &self.drawbar,
+                    note,
+                    sr,
+                    adsr,
+                    &mut self.drawbar_acc[..n],
                     &mut self.scratch[..n],
                 ),
                 _ => {}
@@ -1038,6 +1079,28 @@ mod tests {
             "FORMANT should produce audible output, peak={peak}"
         );
     }
+
+    #[test]
+    fn drawbar_bench_headroom_pi4_block() {
+        let r = bench_drawbar(48_000, 256, 3.0, 8);
+        eprintln!(
+            "clipper drawbar bench: {:.2}% CPU worst {:.0}µs / {:.0}µs",
+            r.cpu_percent_one_core, r.worst_block_us, r.block_us_budget
+        );
+        assert!(
+            r.cpu_percent_one_core < 80.0,
+            "DRAWBAR should fit Pi 4 budget"
+        );
+    }
+
+    #[test]
+    fn drawbar_renders_nonzero() {
+        let peak = render_peak(ClipperEngineId::Drawbar);
+        assert!(
+            peak > 1e-4,
+            "DRAWBAR should produce audible output, peak={peak}"
+        );
+    }
 }
 
 fn bench_clipper(
@@ -1127,4 +1190,8 @@ pub fn bench_digital(sample_rate: u32, block: usize, seconds: f64, voices: u8) -
 
 pub fn bench_formant(sample_rate: u32, block: usize, seconds: f64, voices: u8) -> BenchReport {
     bench_clipper(ClipperEngineId::Formant, sample_rate, block, seconds, voices)
+}
+
+pub fn bench_drawbar(sample_rate: u32, block: usize, seconds: f64, voices: u8) -> BenchReport {
+    bench_clipper(ClipperEngineId::Drawbar, sample_rate, block, seconds, voices)
 }
