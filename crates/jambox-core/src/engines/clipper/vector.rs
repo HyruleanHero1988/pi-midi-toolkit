@@ -3,14 +3,14 @@
  * Copyright (C) 2026 3dSam (Clipper)
  *
  * Four-corner vector morph over Clipper VEC_WAVE tables. Fixed-point Q15/Q32.
- * Filter path uses SVF (Clipper FM_SVF default); full fmod_tick models deferred.
+ * Filter: Clipper FX > FILTER > MODL via `fmod_coef` / `fmod_tick`.
  */
 
 #![allow(dead_code)]
 
 use super::q15::{
-    clamp_i32, mulq15, osc_sine, pitch_inc_host, q15_to_f32, soft_knee, tsvf_coef_q_sr, tsvf_lp_q,
-    voice_fs, CLIPPER_CTL,
+    clamp_i32, fm_model_clamp, fmod_coef, fmod_tick, mulq15, osc_sine, pitch_inc_host, q15_to_f32,
+    soft_knee, tsvf_lp_q, voice_fs, CLIPPER_CTL, FM_DIODE, FM_MOOG, FM_MS20, FM_SVF,
 };
 use super::synth::VectorVoiceState;
 use super::vector_tables::{VEC_NW, VEC_WAVE};
@@ -142,6 +142,19 @@ pub fn vector_render_block(
     amp: f32,
     out: &mut [f32],
 ) {
+    vector_render_block_model(v, params, note, sample_rate, amp, FM_SVF, out);
+}
+
+/// Same as [`vector_render_block`] with Clipper `P_FMODEL` (`FM_*`).
+pub fn vector_render_block_model(
+    v: &mut VectorVoiceState,
+    params: &[u8; 8],
+    note: f32,
+    sample_rate: f32,
+    amp: f32,
+    filter_model: i32,
+    out: &mut [f32],
+) {
     if amp <= 1e-6 {
         return;
     }
@@ -193,11 +206,13 @@ pub fn vector_render_block(
         0,
         127 << 8,
     );
-    // FM_SVF default resonance 24
-    let coef = tsvf_coef_q_sr(cut, 24, sample_rate);
+    let model = fm_model_clamp(filter_model);
+    // eng_vector.c: res 24 for SVF, 64 for other MODELs.
+    let res = if model == FM_SVF { 24 } else { 64 };
+    let fm = fmod_coef(model, cut, res);
     let mut ph = v.ph[0];
-    let mut ic1 = v.s[0];
-    let mut ic2 = v.s[1];
+    // Shared st[4]: SVF uses [0],[1]; ladder/ZDF use all four (C: fmod_tick(..., st, st)).
+    let mut st = [v.s[0], v.s[1], v.s[2], v.s[3]];
 
     for i in 0..n {
         let k = (ph >> sh) as usize;
@@ -212,7 +227,23 @@ pub fn vector_render_block(
         c0 += dc;
         d0 += dd;
         let mut y = (s >> 14) * 3 >> 2;
-        y = tsvf_lp_q(&coef, y, &mut ic1, &mut ic2);
+        // eng_vector.c: `y = model == FM_SVF ? tsvf_lp(...) : fmod_tick(..., st, st)`.
+        y = if model == FM_SVF {
+            let (s0, s1) = st.split_at_mut(1);
+            tsvf_lp_q(&fm.sv, y, &mut s0[0], &mut s1[0])
+        } else {
+            let mut sv = [st[0], st[1]];
+            let mut ls = st;
+            let out_y = fmod_tick(&fm, y << 1, &mut sv, &mut ls);
+            match model {
+                FM_MOOG | FM_MS20 | FM_DIODE => st = ls,
+                _ => {
+                    st[0] = sv[0];
+                    st[1] = sv[1];
+                }
+            }
+            out_y
+        };
         if y > 16000 || y < -16000 {
             y = soft_knee(y, 16000);
         }
@@ -222,8 +253,10 @@ pub fn vector_render_block(
     }
 
     v.ph[0] = ph;
-    v.s[0] = ic1;
-    v.s[1] = ic2;
+    v.s[0] = st[0];
+    v.s[1] = st[1];
+    v.s[2] = st[2];
+    v.s[3] = st[3];
     v.s[6] = x1;
     v.s[7] = y1;
 }
@@ -238,6 +271,7 @@ pub const VECTOR_PRESETS: &[(&str, [u8; 8])] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::q15::{FM_BP, FM_DIODE, FM_HP, FM_MOOG, FM_MS20, FM_NOTCH, FM_SEM};
 
     #[test]
     fn vector_tables_vendored() {
@@ -253,5 +287,28 @@ mod tests {
         let p = vec_pk(-1000, 2000);
         assert_eq!(vec_lo(p), -1000);
         assert_eq!(vec_hi(p), 2000);
+    }
+
+    #[test]
+    fn vector_all_fmod_models_nonzero() {
+        for model in [FM_SVF, FM_MOOG, FM_MS20, FM_DIODE, FM_SEM, FM_NOTCH, FM_BP, FM_HP] {
+            let mut v = VectorVoiceState::default();
+            vector_note_on(&mut v, 48, true);
+            let mut out = [0.0f32; 64];
+            // VS BRASS-ish, high res so non-SVF MODELs engage.
+            vector_render_block_model(
+                &mut v,
+                &[11, 2, 3, 12, 24, 44, 0, 84],
+                48.0,
+                44100.0,
+                1.0,
+                model,
+                &mut out,
+            );
+            assert!(
+                out.iter().any(|s| s.abs() > 1e-6),
+                "model {model} silent"
+            );
+        }
     }
 }

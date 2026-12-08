@@ -21,7 +21,7 @@ use super::juno::{juno_note_on, juno_render_block, juno_spread};
 use super::vps::{vps_note_on, vps_render_block, vps_spread};
 use super::terrain::{terrain_note_on, terrain_render_block, terrain_spread};
 use super::macro_osc::{macro_block, macro_note_on, macro_render_block, macro_spread};
-use super::vector::{vector_note_on, vector_render_block, vector_spread};
+use super::vector::{vector_note_on, vector_render_block_model, vector_spread};
 use super::noise::{noise_note_on, noise_render_block};
 use super::phase::{phase_note_on, phase_render_block, phase_spread};
 use super::strings::{
@@ -1141,12 +1141,13 @@ impl ClipperSynth {
                                 adsr,
                                 &mut self.scratch[..chunk],
                             ),
-                            ClipperEngineId::Vector => vector_render_block(
+                            ClipperEngineId::Vector => vector_render_block_model(
                                 &mut v.vector,
                                 &self.params,
                                 note,
                                 sr,
                                 adsr,
+                                self.filter_model,
                                 &mut self.scratch[..chunk],
                             ),
                             _ => {}
