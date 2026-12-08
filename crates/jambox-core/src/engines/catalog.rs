@@ -13,6 +13,9 @@ pub const CLIPPER_NOISE_PARAM_LABELS: [&'static str; 8] =
 pub const CLIPPER_ACID_PARAM_LABELS: [&'static str; 8] =
     ["WAVE", "CUT", "RES", "ENV", "DEC", "ACC", "DIST", "SWP"];
 
+pub const CLIPPER_ANALOG_PARAM_LABELS: [&'static str; 8] =
+    ["WAVE", "DTN", "MIX", "NOIS", "CUT", "RES", "DRV", "KTR"];
+
 #[derive(Debug, Clone, Copy)]
 pub struct ClipperEngineCatalogEntry {
     pub id: ClipperEngineId,
@@ -26,7 +29,7 @@ pub struct ClipperEngineCatalogEntry {
 
 /// All 23 Clipper synth engines (Clipper 1.2+ `CLIPPER_SYNTH` table).
 pub const CLIPPER_ENGINE_CATALOG: [ClipperEngineCatalogEntry; 23] = [
-    entry(ClipperEngineId::Analog, 0, "ANALOG", "Medium — VA osc + filter"),
+    entry(ClipperEngineId::Analog, 0, "ANALOG", "Done"),
     entry(ClipperEngineId::Digital, 1, "DIGITAL", "Medium — oversampled digital"),
     entry(ClipperEngineId::Phase, 2, "PHASE", "Medium — phase distortion"),
     entry(ClipperEngineId::Lofi, 3, "LOFI", "Done"),
@@ -65,7 +68,10 @@ const fn entry(
         name,
         ported: matches!(
             id,
-            ClipperEngineId::Lofi | ClipperEngineId::Noise | ClipperEngineId::Acid
+            ClipperEngineId::Lofi
+                | ClipperEngineId::Noise
+                | ClipperEngineId::Acid
+                | ClipperEngineId::Analog
         ),
         effort_note,
     }

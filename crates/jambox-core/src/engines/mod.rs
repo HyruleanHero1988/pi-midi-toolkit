@@ -13,9 +13,9 @@ mod host;
 mod registry;
 
 pub use catalog::{
-    clipper_engine_meta, ClipperEngineCatalogEntry, CLIPPER_ENGINE_COUNT,
-    CLIPPER_ACID_PARAM_LABELS, CLIPPER_LOFI_PARAM_LABELS, CLIPPER_NOISE_PARAM_LABELS,
-    KEYS_BACKEND_COUNT,
+    clipper_engine_meta, ClipperEngineCatalogEntry, CLIPPER_ACID_PARAM_LABELS,
+    CLIPPER_ANALOG_PARAM_LABELS, CLIPPER_ENGINE_COUNT, CLIPPER_LOFI_PARAM_LABELS,
+    CLIPPER_NOISE_PARAM_LABELS, KEYS_BACKEND_COUNT,
 };
 pub use clipper::{
     pack_clipper_param, unpack_clipper_param, ClipperEngineId, ClipperSynth, CLIPPER_PARAM_COUNT,
@@ -37,6 +37,16 @@ pub fn bench_clipper_noise(sample_rate: u32, block: usize, seconds: f64, voices:
 /// Offline CPU benchmark for Clipper ACID (no audio device).
 pub fn bench_clipper_acid(sample_rate: u32, block: usize, seconds: f64, voices: u8) -> BenchReport {
     clipper::bench_acid(sample_rate, block, seconds, voices)
+}
+
+/// Offline CPU benchmark for Clipper ANALOG (no audio device).
+pub fn bench_clipper_analog(
+    sample_rate: u32,
+    block: usize,
+    seconds: f64,
+    voices: u8,
+) -> BenchReport {
+    clipper::bench_analog(sample_rate, block, seconds, voices)
 }
 
 #[derive(Debug, Clone, Copy)]
