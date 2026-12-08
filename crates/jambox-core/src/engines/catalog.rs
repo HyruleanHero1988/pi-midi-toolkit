@@ -52,6 +52,9 @@ pub const CLIPPER_MACRO_PARAM_LABELS: [&'static str; 8] =
 pub const CLIPPER_VECTOR_PARAM_LABELS: [&'static str; 8] =
     ["A", "B", "C", "D", "X", "Y", "MOVE", "CUT"];
 
+pub const CLIPPER_PHYS_PARAM_LABELS: [&'static str; 8] =
+    ["MODEL", "STRC", "BRIT", "DAMP", "POS", "ACC", "BOW", "EXC"];
+
 pub const CLIPPER_WSEQ_PARAM_LABELS: [&'static str; 8] =
     ["SEQ", "RATE", "XFADE", "LOOP", "START", "PITCH", "CUT", "RES"];
 
@@ -78,7 +81,7 @@ pub const CLIPPER_ENGINE_CATALOG: [ClipperEngineCatalogEntry; 23] = [
     entry(ClipperEngineId::Drawbar, 7, "DRAWBAR", "Done"),
     entry(ClipperEngineId::Grain, 8, "GRAIN", "Large — granular arena"),
     entry(ClipperEngineId::Fm6, 9, "FM6", "Large — msfa 6-op"),
-    entry(ClipperEngineId::Phys, 10, "PHYS", "Large — Rings/symp arena"),
+    entry(ClipperEngineId::Phys, 10, "PHYS", "Done (DaisySP/Rings Q fixed-point)"),
     entry(ClipperEngineId::Noise, 11, "NOISE", "Done"),
     entry(ClipperEngineId::Hybrid, 12, "HYBRID", "Large — 3 osc matrix"),
     entry(ClipperEngineId::Wave, 13, "WAVE", "Done"),
@@ -124,6 +127,7 @@ const fn entry(
                 | ClipperEngineId::Macro
                 | ClipperEngineId::Vector
                 | ClipperEngineId::Wseq
+                | ClipperEngineId::Phys
         ),
         effort_note,
     }
