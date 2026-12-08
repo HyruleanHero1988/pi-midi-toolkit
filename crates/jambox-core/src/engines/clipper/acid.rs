@@ -4,7 +4,9 @@
  *
  * TB-303-style bass: polyBLEP saw/square → four-pole ladder → HPF + drive.
  * Fixed-point Q15/Q32 math matches eng_acid.c (Clipper 0.2).
- * Mono + LEGATO/glide live in `ClipperSynth` (voice.c); accent is live vel>=120.
+ * Mono/poly flag mirrors FM (`acid_mono`, default mono). Mono = Clipper
+ * LEGATO/glide stack in `ClipperSynth`; poly = per-voice ladder/env/accent.
+ * Accent is live vel>=120.
  */
 
 #![allow(dead_code)]
