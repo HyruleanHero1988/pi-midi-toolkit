@@ -25,6 +25,9 @@ pub const CLIPPER_PHASE_PARAM_LABELS: [&'static str; 8] =
 pub const CLIPPER_DIGITAL_PARAM_LABELS: [&'static str; 8] =
     ["ALG", "R2", "R3", "R4", "IDX", "MDEC", "FB", "-"];
 
+pub const CLIPPER_FORMANT_PARAM_LABELS: [&'static str; 8] =
+    ["VOWL", "VOWL2", "TALK", "SHIFT", "BUZZ", "BRTH", "Q", "RAND"];
+
 #[derive(Debug, Clone, Copy)]
 pub struct ClipperEngineCatalogEntry {
     pub id: ClipperEngineId,
@@ -43,7 +46,7 @@ pub const CLIPPER_ENGINE_CATALOG: [ClipperEngineCatalogEntry; 23] = [
     entry(ClipperEngineId::Phase, 2, "PHASE", "Done"),
     entry(ClipperEngineId::Lofi, 3, "LOFI", "Done"),
     entry(ClipperEngineId::Sample, 4, "SAMPLE", "Large — RAM + pitch"),
-    entry(ClipperEngineId::Formant, 5, "FORMANT", "Medium — vowel bank"),
+    entry(ClipperEngineId::Formant, 5, "FORMANT", "Done"),
     entry(ClipperEngineId::Trio, 6, "TRIO", "Medium — 3 detuned"),
     entry(ClipperEngineId::Drawbar, 7, "DRAWBAR", "Medium — additive"),
     entry(ClipperEngineId::Grain, 8, "GRAIN", "Large — granular arena"),
@@ -84,6 +87,7 @@ const fn entry(
                 | ClipperEngineId::Strings
                 | ClipperEngineId::Phase
                 | ClipperEngineId::Digital
+                | ClipperEngineId::Formant
         ),
         effort_note,
     }

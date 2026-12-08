@@ -7,6 +7,7 @@ use crate::clip::MAX_CLIPS;
 use super::acid::{acid_note_on, acid_render_block};
 use super::analog::{analog_note_on, analog_render_block};
 use super::digital::{digital_note_on, digital_render_block, digital_spread};
+use super::formant::{formant_note_on, formant_render_block};
 use super::lofi::{lofi_note_on, lofi_render_block, lofi_step_amp_scale};
 use super::noise::{noise_note_on, noise_render_block};
 use super::phase::{phase_note_on, phase_render_block, phase_spread};
@@ -15,8 +16,8 @@ use super::strings::{
 };
 use crate::engines::catalog::{
     CLIPPER_ACID_PARAM_LABELS, CLIPPER_ANALOG_PARAM_LABELS, CLIPPER_DIGITAL_PARAM_LABELS,
-    CLIPPER_LOFI_PARAM_LABELS, CLIPPER_NOISE_PARAM_LABELS, CLIPPER_PHASE_PARAM_LABELS,
-    CLIPPER_STRINGS_PARAM_LABELS,
+    CLIPPER_FORMANT_PARAM_LABELS, CLIPPER_LOFI_PARAM_LABELS, CLIPPER_NOISE_PARAM_LABELS,
+    CLIPPER_PHASE_PARAM_LABELS, CLIPPER_STRINGS_PARAM_LABELS,
 };
 use crate::engines::BenchReport;
 
@@ -99,6 +100,7 @@ impl ClipperEngineId {
             Self::Strings => CLIPPER_STRINGS_PARAM_LABELS,
             Self::Phase => CLIPPER_PHASE_PARAM_LABELS,
             Self::Digital => CLIPPER_DIGITAL_PARAM_LABELS,
+            Self::Formant => CLIPPER_FORMANT_PARAM_LABELS,
             _ => ["", "", "", "", "", "", "", ""],
         }
     }
@@ -119,6 +121,8 @@ impl ClipperEngineId {
             Self::Phase => [0, 0, 60, 64, 0, 0, 0, 0],
             // RHODES-ish 4-op stack
             Self::Digital => [4, 1, 1, 14, 26, 35, 0, 0],
+            // CHOIR AAH
+            Self::Formant => [0, 0, 0, 64, 40, 22, 60, 0],
             _ => [64; CLIPPER_PARAM_COUNT],
         }
     }
@@ -133,6 +137,7 @@ impl ClipperEngineId {
                 | Self::Strings
                 | Self::Phase
                 | Self::Digital
+                | Self::Formant
         )
     }
 }
@@ -337,6 +342,36 @@ impl Default for DigitalVoiceState {
 }
 
 #[derive(Clone, Copy)]
+pub struct FormantVoiceState {
+    /// Glottal phase Q32 (`v->ph[0]`).
+    pub ph: u32,
+    /// F4 resonator states stored in `ph[1]`/`ph[2]` on Clipper.
+    pub y7: i32,
+    pub y8: i32,
+    /// F1..F3 y1/y2 (`v->s[0..5]`).
+    pub y: [i32; 6],
+    /// Spectral tilt LP (`v->s[6]`).
+    pub lp: i32,
+    /// TALK progress Q24 in low 25 bits + random vowel in bits 25..31 (`v->s[7]`).
+    pub s7: i32,
+    pub velocity: u8,
+}
+
+impl Default for FormantVoiceState {
+    fn default() -> Self {
+        Self {
+            ph: 0,
+            y7: 0,
+            y8: 0,
+            y: [0; 6],
+            lp: 0,
+            s7: 0,
+            velocity: 100,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 struct ClipperVoice {
     active: bool,
     channel: u8,
@@ -354,10 +389,11 @@ struct ClipperVoice {
     strings: StringsVoiceState,
     phase: PhaseVoiceState,
     digital: DigitalVoiceState,
+    formant: FormantVoiceState,
 }
 
 impl ClipperVoice {
-    const fn silent() -> Self {
+    fn silent() -> Self {
         Self {
             active: false,
             channel: 0,
@@ -368,72 +404,14 @@ impl ClipperVoice {
             amp: 0.0,
             target: 0.0,
             env_peaked: false,
-            lofi: LofiVoiceState {
-                ph0: 0,
-                ph1: 0,
-                held: 0.0,
-                hold_cnt: 0,
-                lfsr: 0x7FFF,
-                sweep: 0.0,
-                lp: 0.0,
-                arp_cnt: 0,
-                step_env: 15,
-                step_frame: 0.0,
-            },
-            noise: NoiseVoiceState {
-                ic1: 0.0,
-                ic2: 0.0,
-                rng: 1,
-                b0: 0.0,
-                b1: 0.0,
-                b2: 0.0,
-                br: 0.0,
-                ph: 0,
-                reg: 0,
-                drift: 0.0,
-                drift_tg: 0.0,
-                drift_cnt: 0,
-                crush_held: 0.0,
-                crush_cnt: 0,
-            },
-            acid: AcidVoiceState {
-                ph: 0.0,
-                ladder: [0.0; 4],
-                hp: 0.0,
-                fenv: 1.0,
-                aenv: 0.0,
-                sweep: 0.0,
-                accent: false,
-                velocity: 0,
-            },
-            analog: AnalogVoiceState {
-                ph0: 0.0,
-                ph1: 0.25,
-                ic1: 0.0,
-                ic2: 0.0,
-                rng: 0x0123_4567,
-            },
-            strings: StringsVoiceState {
-                ph: [0; 3],
-                ic1: 0,
-                ic2: 0,
-            },
-            phase: PhaseVoiceState {
-                ph0: 0,
-                ph1: 0,
-                ph2: 0,
-                tg0: 0,
-                tg1: 0,
-            },
-            digital: DigitalVoiceState {
-                ph: [0; 3],
-                ph4: 0,
-                mod_env_q24: 1 << 24,
-                fb1: 0,
-                fb2: 0,
-                prev_idx: -1,
-                velocity: 100,
-            },
+            lofi: LofiVoiceState::default(),
+            noise: NoiseVoiceState::default(),
+            acid: AcidVoiceState::default(),
+            analog: AnalogVoiceState::default(),
+            strings: StringsVoiceState::default(),
+            phase: PhaseVoiceState::default(),
+            digital: DigitalVoiceState::default(),
+            formant: FormantVoiceState::default(),
         }
     }
 }
@@ -444,6 +422,8 @@ pub struct ClipperSynth {
     voices: [ClipperVoice; MAX_CLIPPER_VOICES],
     scratch: [f32; MAX_CLIPPER_BLOCK],
     strings_lfo: StringsLfoState,
+    /// Shared breath LFSR for FORMANT (`formant_nz` in eng_formant.c).
+    formant_nz: i32,
     /// Clipper `V_UNISON` voice count (1 = poly / mono single; 2..=8 stacks).
     unison_n: u8,
     /// LCG seed for `unison_spread` (Clipper `voice.c`).
@@ -472,6 +452,7 @@ impl ClipperSynth {
             voices: [ClipperVoice::silent(); MAX_CLIPPER_VOICES],
             scratch: [0.0; MAX_CLIPPER_BLOCK],
             strings_lfo: StringsLfoState::default(),
+            formant_nz: 0x2545_F491u32 as i32,
             unison_n: 1,
             unison_seed: 0x0123_4567,
             sustain: false,
@@ -656,6 +637,9 @@ impl ClipperSynth {
                         digital_spread(&mut v.digital, seed, &self.params);
                     }
                 }
+                ClipperEngineId::Formant => {
+                    formant_note_on(&mut v.formant, &mut self.formant_nz, velocity, true);
+                }
                 _ => {}
             }
             if nv == 1 {
@@ -816,6 +800,15 @@ impl ClipperSynth {
                 ),
                 ClipperEngineId::Digital => digital_render_block(
                     &mut v.digital,
+                    &self.params,
+                    note,
+                    sr,
+                    adsr,
+                    &mut self.scratch[..n],
+                ),
+                ClipperEngineId::Formant => formant_render_block(
+                    &mut v.formant,
+                    &mut self.formant_nz,
                     &self.params,
                     note,
                     sr,
@@ -1023,6 +1016,28 @@ mod tests {
             "DIGITAL should produce audible output, peak={peak}"
         );
     }
+
+    #[test]
+    fn formant_bench_headroom_pi4_block() {
+        let r = bench_formant(48_000, 256, 3.0, 8);
+        eprintln!(
+            "clipper formant bench: {:.2}% CPU worst {:.0}µs / {:.0}µs",
+            r.cpu_percent_one_core, r.worst_block_us, r.block_us_budget
+        );
+        assert!(
+            r.cpu_percent_one_core < 80.0,
+            "FORMANT should fit Pi 4 budget"
+        );
+    }
+
+    #[test]
+    fn formant_renders_nonzero() {
+        let peak = render_peak(ClipperEngineId::Formant);
+        assert!(
+            peak > 1e-4,
+            "FORMANT should produce audible output, peak={peak}"
+        );
+    }
 }
 
 fn bench_clipper(
@@ -1108,4 +1123,8 @@ pub fn bench_phase(sample_rate: u32, block: usize, seconds: f64, voices: u8) -> 
 
 pub fn bench_digital(sample_rate: u32, block: usize, seconds: f64, voices: u8) -> BenchReport {
     bench_clipper(ClipperEngineId::Digital, sample_rate, block, seconds, voices)
+}
+
+pub fn bench_formant(sample_rate: u32, block: usize, seconds: f64, voices: u8) -> BenchReport {
+    bench_clipper(ClipperEngineId::Formant, sample_rate, block, seconds, voices)
 }

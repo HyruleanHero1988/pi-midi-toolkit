@@ -50,6 +50,7 @@ Constraints: no `dyn` or heap allocs in `render`; use pre-sized scratch inside `
 | **STRINGS** | 15 | `engines/clipper/strings.rs` | Ensemble: 16'/8'/4' divide-down + 3 chorus taps (ENS/RATE) + SVF. Default: **SOLINA**. Q15/Q32 + `strings_spread` (Clipper 1.2 UNISON); one `ClipperSynth` = one part LFO. |
 | **PHASE** | 2 | `engines/clipper/phase.rs` | CZ-style phase distortion: WAVE/WAVE2, DCW+ENV bend, DTN second line (MIX/RING), SUB. Q15/Q32 + `phase_spread`. |
 | **DIGITAL** | 1 | `engines/clipper/digital.rs` | 4-op FM, 8 algorithms, ratios, INDEX+mod envelope, FB. Q15/Q32 + `digital_spread`. |
+| **FORMANT** | 5 | `engines/clipper/formant.rs` | Glottal pulse → cascade resonators (A E I O U); TALK/SHIFT/BUZZ/BRTH/Q/RAND. Q30 `fres_coef` + shared breath LFSR. |
 
 ## All 23 Clipper engines (effort hints)
 
@@ -62,7 +63,7 @@ Indices match Clipper `ENGINES[]` / editor protocol (`core.h`).
 | 2 | PHASE | **yes** | Done |
 | 3 | LOFI | **yes** | Done |
 | 4 | SAMPLE | | Large — RAM + pitch |
-| 5 | FORMANT | | Medium |
+| 5 | FORMANT | **yes** | Done |
 | 6 | TRIO | | Medium |
 | 7 | DRAWBAR | | Medium |
 | 8 | GRAIN | | Large — granular arena |
