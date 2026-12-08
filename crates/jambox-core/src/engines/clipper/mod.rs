@@ -1,11 +1,13 @@
 //! Clipper-format engines ported to PiDI (GPL-3.0-only sections keep Clipper headers).
 
 mod acid;
+mod analog;
+mod dsp;
 mod lofi;
 mod noise;
 mod synth;
 
 pub use synth::{
-    bench_acid, bench_lofi, bench_noise, pack_clipper_param, unpack_clipper_param, ClipperEngineId,
-    ClipperSynth, CLIPPER_PARAM_COUNT, MAX_CLIPPER_VOICES,
+    bench_acid, bench_analog, bench_lofi, bench_noise, pack_clipper_param, unpack_clipper_param,
+    ClipperEngineId, ClipperSynth, CLIPPER_PARAM_COUNT, MAX_CLIPPER_VOICES,
 };
