@@ -54,6 +54,7 @@ Constraints: no `dyn` or heap allocs in `render`; use pre-sized scratch inside `
 | **DRAWBAR** | 7 | `engines/clipper/drawbar.rs` | Tonewheel organ: 9 sine partials, REG + SUB/BODY/TOP, PERC/CLICK/DRV, dual-rotor ROTR. Q15/`sine_lut` + per-part `DrawbarTrkState`. Default: **SOUL ORGAN**. |
 | **TRIO** | 6 | `engines/clipper/trio.rs` | 3 osc (saw/pulse/tri/noise/combos) + RING/SYNC into multimode SVF; INT2/INT3/DTN. Q15 polyBLEP + `trio_spread`. Default: **FAT BASS**. |
 | **WAVE** | 13 | `engines/clipper/wave.rs` | Wavetable morph from Clipper `WT_SPEC` spectra + mip IFFT; POS/DTN/SUB; SVF+drive. Default: **WT BASIC**. |
+| **JUNO** | 21 | `engines/clipper/juno.rs` | DCO saw/pulse/S+P + sub/noise, HPF positions, Q15 Zavalishin ladder; `juno_spread`. CHOR is FX-side. Default: **JUNO 106 PAD**. |
 
 ## All 23 Clipper engines (effort hints)
 
@@ -82,7 +83,7 @@ Indices match Clipper `ENGINES[]` / editor protocol (`core.h`).
 | 18 | TERRAIN | | Large |
 | 19 | FMX | | XL |
 | 20 | WSEQ | | Large |
-| 21 | JUNO | | Large (+ chorus in FX) |
+| 21 | JUNO | **yes** | Done |
 | 22 | VECTOR | | Large |
 
 Full strings live in `CLIPPER_ENGINE_CATALOG` (`jambox-core/src/engines/catalog.rs`).

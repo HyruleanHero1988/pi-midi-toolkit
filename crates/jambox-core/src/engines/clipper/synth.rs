@@ -17,6 +17,7 @@ use super::lofi::{lofi_note_on, lofi_render_block, lofi_step_amp_scale};
 use super::trio::{trio_note_on, trio_render_block, trio_spread};
 use super::q15::{fm_model_clamp, FM_SVF};
 use super::wave::{wave_note_on, wave_render_block_model, wave_spread};
+use super::juno::{juno_note_on, juno_render_block, juno_spread};
 use super::noise::{noise_note_on, noise_render_block};
 use super::phase::{phase_note_on, phase_render_block, phase_spread};
 use super::strings::{
@@ -24,9 +25,9 @@ use super::strings::{
 };
 use crate::engines::catalog::{
     CLIPPER_ACID_PARAM_LABELS, CLIPPER_ANALOG_PARAM_LABELS, CLIPPER_DIGITAL_PARAM_LABELS,
-    CLIPPER_DRAWBAR_PARAM_LABELS, CLIPPER_FORMANT_PARAM_LABELS, CLIPPER_LOFI_PARAM_LABELS,
-    CLIPPER_NOISE_PARAM_LABELS, CLIPPER_PHASE_PARAM_LABELS, CLIPPER_STRINGS_PARAM_LABELS,
-    CLIPPER_TRIO_PARAM_LABELS,
+    CLIPPER_DRAWBAR_PARAM_LABELS, CLIPPER_FORMANT_PARAM_LABELS, CLIPPER_JUNO_PARAM_LABELS,
+    CLIPPER_LOFI_PARAM_LABELS, CLIPPER_NOISE_PARAM_LABELS, CLIPPER_PHASE_PARAM_LABELS,
+    CLIPPER_STRINGS_PARAM_LABELS, CLIPPER_TRIO_PARAM_LABELS, CLIPPER_WAVE_PARAM_LABELS,
 };
 use crate::engines::BenchReport;
 
@@ -112,6 +113,8 @@ impl ClipperEngineId {
             Self::Formant => CLIPPER_FORMANT_PARAM_LABELS,
             Self::Drawbar => CLIPPER_DRAWBAR_PARAM_LABELS,
             Self::Trio => CLIPPER_TRIO_PARAM_LABELS,
+            Self::Wave => CLIPPER_WAVE_PARAM_LABELS,
+            Self::Juno => CLIPPER_JUNO_PARAM_LABELS,
             _ => ["", "", "", "", "", "", "", ""],
         }
     }
@@ -138,6 +141,10 @@ impl ClipperEngineId {
             Self::Drawbar => [3, 64, 64, 64, 0, 25, 10, 1],
             // FAT BASS (INT3=-12 → 52)
             Self::Trio => [0, 64, 52, 9, 0, 72, 45, 64],
+            // WT BASIC
+            Self::Wave => [0, 40, 0, 0, 110, 10, 0, 64],
+            // JUNO 106 PAD
+            Self::Juno => [2, 40, 40, 0, 1, 88, 20, 1],
             _ => [64; CLIPPER_PARAM_COUNT],
         }
     }
@@ -156,6 +163,7 @@ impl ClipperEngineId {
                 | Self::Drawbar
                 | Self::Trio
                 | Self::Wave
+                | Self::Juno
         )
     }
 }
@@ -437,6 +445,27 @@ impl Default for WaveVoiceState {
 }
 
 #[derive(Clone, Copy)]
+pub struct JunoVoiceState {
+    pub ph: [u32; 2],
+    pub nz: u32,
+    pub ladder: [i32; 4],
+    pub hp: i32,
+    pub bb: i32,
+}
+
+impl Default for JunoVoiceState {
+    fn default() -> Self {
+        Self {
+            ph: [0; 2],
+            nz: 0,
+            ladder: [0; 4],
+            hp: 0,
+            bb: 0,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 struct ClipperVoice {
     active: bool,
     channel: u8,
@@ -458,6 +487,7 @@ struct ClipperVoice {
     drawbar: DrawbarVoiceState,
     trio: TrioVoiceState,
     wave: WaveVoiceState,
+    juno: JunoVoiceState,
 }
 
 impl ClipperVoice {
@@ -483,6 +513,7 @@ impl ClipperVoice {
             drawbar: DrawbarVoiceState::default(),
             trio: TrioVoiceState::default(),
             wave: WaveVoiceState::default(),
+            juno: JunoVoiceState::default(),
         }
     }
 }
@@ -666,6 +697,7 @@ impl ClipperSynth {
                 | ClipperEngineId::Digital
                 | ClipperEngineId::Trio
                 | ClipperEngineId::Wave
+                | ClipperEngineId::Juno
         ) {
             self.unison_n.max(1)
         } else {
@@ -766,6 +798,17 @@ impl ClipperSynth {
                         wave_spread(&mut v.wave, seed, self.params[2] as i32);
                     }
                 }
+                ClipperEngineId::Juno => {
+                    juno_note_on(&mut v.juno, note, true);
+                    if ui > 0 {
+                        self.unison_seed = self
+                            .unison_seed
+                            .wrapping_mul(1_664_525)
+                            .wrapping_add(1_013_904_223);
+                        let seed = self.unison_seed;
+                        juno_spread(&mut v.juno, seed);
+                    }
+                }
                 _ => {}
             }
             if nv == 1 {
@@ -836,7 +879,7 @@ impl ClipperSynth {
         }
 
         // DRAWBAR / TRIO: Clipper control rate is CTL=32 (`eng_*.c` caps n to CTL).
-        if matches!(self.engine, ClipperEngineId::Drawbar | ClipperEngineId::Trio | ClipperEngineId::Wave) {
+        if matches!(self.engine, ClipperEngineId::Drawbar | ClipperEngineId::Trio | ClipperEngineId::Wave | ClipperEngineId::Juno) {
             if n <= MAX_CLIPPER_BLOCK {
                 for v in self.voices.iter_mut() {
                     if !v.active {
@@ -896,6 +939,14 @@ impl ClipperSynth {
                                 sr,
                                 adsr,
                                 self.filter_model,
+                                &mut self.scratch[..chunk],
+                            ),
+                            ClipperEngineId::Juno => juno_render_block(
+                                &mut v.juno,
+                                &self.params,
+                                note,
+                                sr,
+                                adsr,
                                 &mut self.scratch[..chunk],
                             ),
                             _ => {}
@@ -1018,7 +1069,7 @@ impl ClipperSynth {
                         adsr,
                         &mut self.scratch[..n],
                     ),
-                    ClipperEngineId::Drawbar | ClipperEngineId::Trio | ClipperEngineId::Wave => {}
+                    ClipperEngineId::Drawbar | ClipperEngineId::Trio | ClipperEngineId::Wave | ClipperEngineId::Juno => {}
                     _ => {}
                 }
                 for i in 0..n {
@@ -1309,6 +1360,22 @@ mod tests {
             "WAVE should produce audible output, peak={peak}"
         );
     }
+
+    #[test]
+    fn juno_bench_headroom_pi4_block() {
+        let r = bench_juno(48_000, 256, 3.0, 8);
+        eprintln!(
+            "clipper juno bench: {:.2}% CPU worst {:.0}µs / {:.0}µs",
+            r.cpu_percent_one_core, r.worst_block_us, r.block_us_budget
+        );
+        assert!(r.cpu_percent_one_core < 80.0, "JUNO should fit Pi 4 budget");
+    }
+
+    #[test]
+    fn juno_renders_nonzero() {
+        let peak = render_peak(ClipperEngineId::Juno);
+        assert!(peak > 1e-4, "JUNO should produce audible output, peak={peak}");
+    }
 }
 
 fn bench_clipper(
@@ -1410,4 +1477,8 @@ pub fn bench_trio(sample_rate: u32, block: usize, seconds: f64, voices: u8) -> B
 
 pub fn bench_wave(sample_rate: u32, block: usize, seconds: f64, voices: u8) -> BenchReport {
     bench_clipper(ClipperEngineId::Wave, sample_rate, block, seconds, voices)
+}
+
+pub fn bench_juno(sample_rate: u32, block: usize, seconds: f64, voices: u8) -> BenchReport {
+    bench_clipper(ClipperEngineId::Juno, sample_rate, block, seconds, voices)
 }
