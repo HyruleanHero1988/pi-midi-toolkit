@@ -9,8 +9,8 @@
 #![allow(dead_code)]
 
 use super::q15::{
-    clamp_i32, mulq15, osc_sine, pitch_inc_host, q15_to_f32, softclip, tsvf_coef_q_sr, tsvf_lp_q,
-    voice_fs, CLIPPER_CTL,
+    clamp_i32, fm_model_clamp, fmod_coef, fmod_tick, mulq15, osc_sine, pitch_inc_host, q15_to_f32,
+    softclip, tsvf_lp_q, voice_fs, CLIPPER_CTL, FM_SVF,
 };
 use super::synth::WaveVoiceState;
 use super::tables::SINE;
@@ -215,6 +215,7 @@ pub fn wave_note_on(v: &mut WaveVoiceState, from_silence: bool) {
         v.ph[2] = 0;
         v.ic1 = 0;
         v.ic2 = 0;
+        v.ladder = [0; 4];
         v.pos = -1;
     }
 }
@@ -233,6 +234,19 @@ pub fn wave_render_block(
     note: f32,
     sample_rate: f32,
     amp: f32,
+    out: &mut [f32],
+) {
+    wave_render_block_model(v, params, note, sample_rate, amp, FM_SVF, out);
+}
+
+/// Same as [`wave_render_block`] with Clipper `P_FMODEL` (`FM_*`).
+pub fn wave_render_block_model(
+    v: &mut WaveVoiceState,
+    params: &[u8; 8],
+    note: f32,
+    sample_rate: f32,
+    amp: f32,
+    filter_model: i32,
     out: &mut [f32],
 ) {
     if amp <= 1e-6 {
@@ -290,10 +304,11 @@ pub fn wave_render_block(
         v.ph[2] = v.ph[2].wrapping_add((inc1 >> 1).wrapping_mul(n as u32));
     }
 
-    let coef = tsvf_coef_q_sr(cut, params[5] as i32, sample_rate);
+    let model = fm_model_clamp(filter_model);
+    let fm = fmod_coef(model, cut, params[5] as i32);
     let amp_q = (amp * 32767.0).round().clamp(0.0, 32767.0) as i32;
-    let mut ic1 = v.ic1;
-    let mut ic2 = v.ic2;
+    let mut sv = [v.ic1, v.ic2];
+    let mut ls = v.ladder;
     for i in 0..n {
         let mut s = acc[i];
         if drv != 0 {
@@ -302,7 +317,12 @@ pub fn wave_render_block(
                 dw,
             );
         }
-        let mut y = tsvf_lp_q(&coef, s >> 1, &mut ic1, &mut ic2);
+        let mut y = if model == FM_SVF {
+            let (s0, s1) = sv.split_at_mut(1);
+            tsvf_lp_q(&fm.sv, s >> 1, &mut s0[0], &mut s1[0])
+        } else {
+            fmod_tick(&fm, s, &mut sv, &mut ls)
+        };
         let mut a = if y < 0 { -y } else { y };
         if a > 16000 {
             a = 16000 + (softclip((a - 16000) * 2) >> 1);
@@ -312,8 +332,9 @@ pub fn wave_render_block(
         let o = mulq15(mulq15(s, amp_q), voice_fs()) << 1;
         out[i] += q15_to_f32(o);
     }
-    v.ic1 = ic1;
-    v.ic2 = ic2;
+    v.ic1 = sv[0];
+    v.ic2 = sv[1];
+    v.ladder = ls;
     v.pos = p1;
 }
 
@@ -344,5 +365,25 @@ mod tests {
     fn ensure_table_builds() {
         ensure_table(0);
         BANK.with(|b| assert_eq!(b.borrow().have, 0));
+    }
+
+    #[test]
+    fn wave_all_fmod_models_nonzero() {
+        use super::super::q15::{FM_BP, FM_DIODE, FM_HP, FM_MOOG, FM_MS20, FM_NOTCH, FM_SEM, FM_SVF};
+        for model in [FM_SVF, FM_MOOG, FM_MS20, FM_DIODE, FM_SEM, FM_NOTCH, FM_BP, FM_HP] {
+            let mut v = WaveVoiceState::default();
+            wave_note_on(&mut v, true);
+            let mut out = [0.0f32; 32];
+            wave_render_block_model(
+                &mut v,
+                &[0, 40, 0, 0, 110, 40, 0, 64],
+                60.0,
+                44100.0,
+                1.0,
+                model,
+                &mut out,
+            );
+            assert!(out.iter().any(|s| s.abs() > 1e-6), "model {model} silent");
+        }
     }
 }

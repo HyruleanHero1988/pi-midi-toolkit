@@ -141,6 +141,80 @@ pub fn hy_saw(ph: u32, inc: u32) -> i32 {
     s
 }
 
+/// Clipper filter MODEL enum (`core.h` FM_*); groovebox default is `FM_SVF`.
+pub const FM_SVF: i32 = 1;
+pub const FM_MOOG: i32 = 2;
+pub const FM_MS20: i32 = 3;
+pub const FM_DIODE: i32 = 4;
+pub const FM_SEM: i32 = 5;
+pub const FM_NOTCH: i32 = 6;
+pub const FM_BP: i32 = 7;
+pub const FM_HP: i32 = 8;
+
+#[derive(Clone, Copy, Default)]
+pub struct LadderCoef {
+    pub g: i32,
+    pub h: i32,
+    pub g4: i32,
+    pub inv: i32,
+    pub k: i32,
+}
+
+#[inline]
+fn mul_sh(a: i32, b: i32, sh: i32) -> i32 {
+    ((a as i64 * b as i64) >> sh) as i32
+}
+
+/// Clipper `ladder_coef` (Zavalishin TPT Moog ladder).
+#[inline]
+pub fn ladder_coef(cut: i32, res: i32) -> LadderCoef {
+    let cut = clamp_i32(cut, 0, 127 << 8);
+    let i = (cut >> 8) as usize;
+    let mut g = SVF_G[i] as i32;
+    if i < 127 {
+        g += ((SVF_G[i + 1] as i32 - g) * (cut & 255)) >> 8;
+    }
+    g = clamp_i32(g, 1, 3 * 4096);
+    let g_coef = (((g as u32) << 16) / (4096 + g) as u32) as i32;
+    let g2 = mul_sh(g_coef, g_coef, 16);
+    let k = clamp_i32(res, 0, 127) * 16900 / 127;
+    let g4 = mul_sh(g2, g2, 16);
+    let inv = (0xFFFF_FFFFu32 / (65536u32.wrapping_add(mul_sh(k, g4, 12) as u32))) as i32;
+    LadderCoef {
+        g: g_coef,
+        h: 65536 - g_coef,
+        g4,
+        inv,
+        k,
+    }
+}
+
+/// Clipper `ladder_tick`: input full-scale, output ~full-scale (caller often `>> 1`).
+#[inline]
+pub fn ladder_tick(c: &LadderCoef, x: i32, s: &mut [i32; 4]) -> i32 {
+    let mut inn = (clamp_i32(x, -131_072, 131_072) as i64) << 12;
+    inn += (inn * c.k as i64) >> 13;
+    let g = c.g as i64;
+    let mut ss = (g * s[0] as i64 >> 16) + s[1] as i64;
+    ss = (g * ss >> 16) + s[2] as i64;
+    ss = (g * ss >> 16) + s[3] as i64;
+    ss = (c.h as i64 * ss) >> 16;
+    let y = ((((c.g4 as i64 * inn) >> 16) + ss) * c.inv as i64) >> 16;
+    let u = inn - ((c.k as i64 * y) >> 12);
+    let h = u >> 13;
+    let mut uq = if h <= -65536 || h >= 65536 {
+        (softclip(if h < 0 { -65536 } else { 65536 }) as i64) << 13
+    } else {
+        ((softclip(h as i32) as i64) << 13) + (u - (h << 13))
+    };
+    for j in 0..4 {
+        let v = ((g * (uq - s[j] as i64) + 32768) >> 16) as i32;
+        uq = v as i64 + s[j] as i64;
+        s[j] = (uq as i32) + v;
+    }
+    ((uq + 2048) >> 12) as i32
+}
+
 #[derive(Clone, Copy, Default)]
 pub struct TsvfCoefQ {
     pub a1: i32,
@@ -200,6 +274,184 @@ pub fn tsvf_lp_q(c: &TsvfCoefQ, input: i32, ic1: &mut i32, ic2: &mut i32) -> i32
     *ic1 = clamp_i32(2 * v1 - *ic1, -150_000, 150_000);
     *ic2 = clamp_i32(2 * v2 - *ic2, -150_000, 150_000);
     v2
+}
+
+/// Clipper `zdf_t` (Q16 gains; `k` Q12) for MS20 / DIODE MODELs.
+#[derive(Clone, Copy, Default)]
+pub struct ZdfCoef {
+    pub g: i32,
+    pub h: i32,
+    pub g1: i32,
+    pub h1: i32,
+    pub pg: i32,
+    pub inv: i32,
+    pub k: i32,
+}
+
+/// Clipper `fmod_t`: FX > FILTER > MODL circuit for ANALOG / WAVE / VECTOR.
+#[derive(Clone, Copy, Default)]
+pub struct FmodCoef {
+    pub model: u8,
+    pub sv: TsvfCoefQ,
+    /// SVF-family damping Q12 (SEM / NOTCH / BP / HP).
+    pub k: i32,
+    pub lad: LadderCoef,
+    pub z: ZdfCoef,
+}
+
+#[inline]
+fn clamp64(x: i64, lo: i64, hi: i64) -> i64 {
+    if x < lo {
+        lo
+    } else if x > hi {
+        hi
+    } else {
+        x
+    }
+}
+
+/// Clipper `zdf_sat`: ladder tanh at 65536 (Q12).
+#[inline]
+pub fn zdf_sat(u: i64) -> i32 {
+    let h = u >> 13;
+    if h <= -65536 || h >= 65536 {
+        return softclip(if h < 0 { -65536 } else { 65536 }) << 13;
+    }
+    (softclip(h as i32) << 13) + (u - (h << 13)) as i32
+}
+
+/// Clipper `fmod_g`: prewarped g (Q12) from `SVF_G[]`.
+#[inline]
+pub fn fmod_g(cut: i32) -> i32 {
+    let cut = clamp_i32(cut, 0, 127 << 8);
+    let i = (cut >> 8) as usize;
+    let mut g = SVF_G[i] as i32;
+    if i < 127 {
+        g += ((SVF_G[i + 1] as i32 - g) * (cut & 255)) >> 8;
+    }
+    clamp_i32(g, 1, 3 * 4096)
+}
+
+/// Clipper `fmod_coef` (`dsp.c`): cut 0..127<<8, res 0..127.
+#[inline]
+pub fn fmod_coef(model: i32, cut: i32, res: i32) -> FmodCoef {
+    let mut f = FmodCoef {
+        model: model as u8,
+        ..Default::default()
+    };
+    let res = clamp_i32(res, 0, 127);
+    if model == FM_MOOG {
+        f.lad = ladder_coef(cut, res);
+    } else if model == FM_MS20 || model == FM_DIODE {
+        let g = fmod_g(cut);
+        let g_coef = (((g as u32) << 16) / (4096 + g) as u32) as i32;
+        f.z.g = g_coef;
+        f.z.h = 65536 - g_coef;
+        let g2 = mul_sh(g_coef, g_coef, 16);
+        if model == FM_MS20 {
+            f.z.k = res * 9000 / 127;
+            f.z.pg = g2;
+        } else {
+            let g1 = g >> 1;
+            f.z.g1 = (((g1 as u32) << 16) / (4096 + g1) as u32) as i32;
+            f.z.h1 = 65536 - f.z.g1;
+            f.z.k = res * 19000 / 127;
+            f.z.pg = mul_sh(mul_sh(f.z.g1, g2, 16), g_coef, 16);
+        }
+        f.z.inv = (0xFFFF_FFFFu32
+            / (65536u32.wrapping_add(mul_sh(f.z.k, f.z.pg, 12) as u32))) as i32;
+    } else {
+        let r = if model == FM_SEM {
+            res * 100 / 127
+        } else {
+            res
+        };
+        f.sv = tsvf_coef_q(cut, r);
+        f.k = 8192 - r * 7600 / 127;
+    }
+    f
+}
+
+/// Clipper `fmod_tick`: full-scale in → half-scale out (same as `tsvf_lp(x/2)` / `ladder_tick>>1`).
+#[inline]
+pub fn fmod_tick(f: &FmodCoef, x: i32, sv: &mut [i32; 2], ls: &mut [i32; 4]) -> i32 {
+    match f.model as i32 {
+        FM_MOOG => ladder_tick(&f.lad, x, ls) >> 1,
+        FM_MS20 => {
+            let z = &f.z;
+            let mut inn = (clamp_i32(x, -131_072, 131_072) as i64) << 12;
+            inn += (inn * z.k as i64) >> 14;
+            let s = ((((z.g as i64 * ls[0] as i64) >> 16) * z.h as i64) >> 16)
+                + ((z.h as i64 * ls[1] as i64) >> 16);
+            let y = ((((z.pg as i64 * inn) >> 16) + s) * z.inv as i64) >> 16;
+            let mut u = clamp64(
+                inn - ((z.k as i64 * zdf_sat(y) as i64) >> 12),
+                -400_000_000,
+                400_000_000,
+            ) as i32;
+            let v = (((z.g as i64 * (u as i64 - ls[0] as i64) + 32768) >> 16) as i32);
+            u = v + ls[0];
+            ls[0] = u + v;
+            let v = (((z.g as i64 * (u as i64 - ls[1] as i64) + 32768) >> 16) as i32);
+            u = v + ls[1];
+            ls[1] = u + v;
+            (u + 4096) >> 13
+        }
+        FM_DIODE => {
+            let z = &f.z;
+            let mut inn = (clamp_i32(x, -131_072, 131_072) as i64) << 12;
+            inn += (inn * z.k as i64) >> 13;
+            let mut t = ((z.g as i64 * ls[1] as i64) >> 16) + ls[2] as i64;
+            t = ((z.g as i64 * t) >> 16) + ls[3] as i64;
+            t = (z.h as i64 * t) >> 16;
+            let mut s = mul_sh(mul_sh(mul_sh(z.g, z.g, 16), z.g, 16), z.h1, 16) as i64;
+            s = ((s * ls[0] as i64) >> 16) + t;
+            let y = ((((z.pg as i64 * inn) >> 16) + s) * z.inv as i64) >> 16;
+            let mut u = zdf_sat(inn - ((z.k as i64 * y) >> 12));
+            let v = (((z.g1 as i64 * (u as i64 - ls[0] as i64) + 32768) >> 16) as i32);
+            u = v + ls[0];
+            ls[0] = u + v;
+            for j in 1..4 {
+                let v = (((z.g as i64 * (u as i64 - ls[j] as i64) + 32768) >> 16) as i32);
+                u = v + ls[j];
+                ls[j] = u + v;
+            }
+            (u + 4096) >> 13
+        }
+        FM_SVF => {
+            let (s0, s1) = sv.split_at_mut(1);
+            tsvf_lp_q(&f.sv, x >> 1, &mut s0[0], &mut s1[0])
+        }
+        _ => {
+            // SEM / NOTCH / BP / HP
+            let c = &f.sv;
+            let mut inn = x >> 1;
+            if f.model as i32 == FM_SEM {
+                let a = if inn < 0 { -inn } else { inn };
+                if a > 12000 {
+                    let soft = 12000 + (softclip((a - 12000) * 2) >> 1);
+                    inn = if inn < 0 { -soft } else { soft };
+                }
+            }
+            let v3 = inn - sv[1];
+            let v1 = (c.a1 * sv[0] + c.a2 * v3) >> 13;
+            let v2 = sv[1] + ((c.a2 * sv[0] + c.a3 * v3) >> 13);
+            sv[0] = clamp_i32(2 * v1 - sv[0], -150_000, 150_000);
+            sv[1] = clamp_i32(2 * v2 - sv[1], -150_000, 150_000);
+            match f.model as i32 {
+                FM_NOTCH => inn - ((f.k * v1) >> 12),
+                FM_BP => (f.k * v1) >> 12,
+                FM_HP => inn - ((f.k * v1) >> 12) - v2,
+                _ => v2, // SEM → LP
+            }
+        }
+    }
+}
+
+/// Clamp Clipper `P_FMODEL` into `FM_SVF..=FM_HP` (engines.c `fm_model` without duck).
+#[inline]
+pub fn fm_model_clamp(model: i32) -> i32 {
+    clamp_i32(model, FM_SVF, FM_HP)
 }
 
 #[inline]

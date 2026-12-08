@@ -15,7 +15,8 @@ use super::q15::CLIPPER_CTL;
 use super::formant::{formant_note_on, formant_render_block};
 use super::lofi::{lofi_note_on, lofi_render_block, lofi_step_amp_scale};
 use super::trio::{trio_note_on, trio_render_block, trio_spread};
-use super::wave::{wave_note_on, wave_render_block, wave_spread};
+use super::q15::{fm_model_clamp, FM_SVF};
+use super::wave::{wave_note_on, wave_render_block_model, wave_spread};
 use super::noise::{noise_note_on, noise_render_block};
 use super::phase::{phase_note_on, phase_render_block, phase_spread};
 use super::strings::{
@@ -418,6 +419,8 @@ pub struct WaveVoiceState {
     pub ph: [u32; 3],
     pub ic1: i32,
     pub ic2: i32,
+    /// Ladder / ZDF stages (`v->s[3..6]`) for non-SVF `fmod_tick` MODELs.
+    pub ladder: [i32; 4],
     pub pos: i32,
 }
 
@@ -427,6 +430,7 @@ impl Default for WaveVoiceState {
             ph: [0; 3],
             ic1: 0,
             ic2: 0,
+            ladder: [0; 4],
             pos: -1,
         }
     }
@@ -499,6 +503,8 @@ pub struct ClipperSynth {
     unison_n: u8,
     /// LCG seed for `unison_spread` (Clipper `voice.c`).
     unison_seed: u32,
+    /// Clipper `P_FMODEL` for WAVE (and later ANALOG/VECTOR on tip).
+    filter_model: i32,
     sustain: bool,
     level: f32,
     serial: u64,
@@ -528,6 +534,7 @@ impl ClipperSynth {
             drawbar: DrawbarTrkState::default(),
             unison_n: 1,
             unison_seed: 0x0123_4567,
+            filter_model: FM_SVF,
             sustain: false,
             level: 0.85,
             serial: 0,
@@ -560,6 +567,15 @@ impl ClipperSynth {
         self.all_notes_off();
         self.engine = id;
         self.params = id.default_params();
+        self.filter_model = FM_SVF;
+    }
+
+    pub fn set_filter_model(&mut self, model: i32) {
+        self.filter_model = fm_model_clamp(model);
+    }
+
+    pub fn filter_model(&self) -> i32 {
+        self.filter_model
     }
 
     pub fn set_param(&mut self, index: usize, unit: f32) {
@@ -873,12 +889,13 @@ impl ClipperSynth {
                                 adsr,
                                 &mut self.scratch[..chunk],
                             ),
-                            ClipperEngineId::Wave => wave_render_block(
+                            ClipperEngineId::Wave => wave_render_block_model(
                                 &mut v.wave,
                                 &self.params,
                                 note,
                                 sr,
                                 adsr,
+                                self.filter_model,
                                 &mut self.scratch[..chunk],
                             ),
                             _ => {}
