@@ -17,7 +17,7 @@ pub use catalog::{
     CLIPPER_ANALOG_PARAM_LABELS, CLIPPER_DIGITAL_PARAM_LABELS, CLIPPER_ENGINE_COUNT,
     CLIPPER_DRAWBAR_PARAM_LABELS, CLIPPER_FORMANT_PARAM_LABELS, CLIPPER_LOFI_PARAM_LABELS,
     CLIPPER_NOISE_PARAM_LABELS, CLIPPER_PHASE_PARAM_LABELS, CLIPPER_STRINGS_PARAM_LABELS,
-    KEYS_BACKEND_COUNT,
+    CLIPPER_TRIO_PARAM_LABELS, KEYS_BACKEND_COUNT,
 };
 pub use clipper::{
     pack_clipper_param, unpack_clipper_param, ClipperEngineId, ClipperSynth, CLIPPER_PARAM_COUNT,
@@ -99,6 +99,16 @@ pub fn bench_clipper_drawbar(
     voices: u8,
 ) -> BenchReport {
     clipper::bench_drawbar(sample_rate, block, seconds, voices)
+}
+
+/// Offline CPU benchmark for Clipper TRIO (no audio device).
+pub fn bench_clipper_trio(
+    sample_rate: u32,
+    block: usize,
+    seconds: f64,
+    voices: u8,
+) -> BenchReport {
+    clipper::bench_trio(sample_rate, block, seconds, voices)
 }
 
 #[derive(Debug, Clone, Copy)]

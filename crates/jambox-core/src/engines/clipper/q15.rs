@@ -120,6 +120,17 @@ pub fn osc_saw(ph: u32, inc: u32) -> i32 {
     ((ph >> 16) as i32 - 32768) - blep(ph, inc)
 }
 
+/// Naive triangle (`dsp.c` `osc_tri`).
+#[inline]
+pub fn osc_tri(ph: u32) -> i32 {
+    let s = (ph >> 15) as i32;
+    if s < 65536 {
+        s - 32768
+    } else {
+        98303 - s
+    }
+}
+
 /// Band-limited saw used by HYBRID / STRINGS (`eng_hybrid.c` hy_saw).
 #[inline]
 pub fn hy_saw(ph: u32, inc: u32) -> i32 {
