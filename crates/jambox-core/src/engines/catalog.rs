@@ -31,6 +31,9 @@ pub const CLIPPER_FORMANT_PARAM_LABELS: [&'static str; 8] =
 pub const CLIPPER_DRAWBAR_PARAM_LABELS: [&'static str; 8] =
     ["REG", "SUB", "BODY", "TOP", "PERC", "CLICK", "DRV", "ROTR"];
 
+pub const CLIPPER_TRIO_PARAM_LABELS: [&'static str; 8] =
+    ["WAVE", "INT2", "INT3", "DTN", "MODE", "CUT", "RES", "PW"];
+
 #[derive(Debug, Clone, Copy)]
 pub struct ClipperEngineCatalogEntry {
     pub id: ClipperEngineId,
@@ -50,7 +53,7 @@ pub const CLIPPER_ENGINE_CATALOG: [ClipperEngineCatalogEntry; 23] = [
     entry(ClipperEngineId::Lofi, 3, "LOFI", "Done"),
     entry(ClipperEngineId::Sample, 4, "SAMPLE", "Large — RAM + pitch"),
     entry(ClipperEngineId::Formant, 5, "FORMANT", "Done"),
-    entry(ClipperEngineId::Trio, 6, "TRIO", "Medium — 3 detuned"),
+    entry(ClipperEngineId::Trio, 6, "TRIO", "Done"),
     entry(ClipperEngineId::Drawbar, 7, "DRAWBAR", "Done"),
     entry(ClipperEngineId::Grain, 8, "GRAIN", "Large — granular arena"),
     entry(ClipperEngineId::Fm6, 9, "FM6", "Large — msfa 6-op"),
@@ -92,6 +95,7 @@ const fn entry(
                 | ClipperEngineId::Digital
                 | ClipperEngineId::Formant
                 | ClipperEngineId::Drawbar
+                | ClipperEngineId::Trio
         ),
         effort_note,
     }
