@@ -556,4 +556,62 @@ mod tests {
             ph = ph.wrapping_add(inc);
         }
     }
+
+    /// Fixed impulse → 8 ticks per MODEL (cut=40<<8, res=90, x=20000 then zeros).
+    #[test]
+    fn fmod_tick_models_impulse_golden() {
+        let cut = 40 << 8;
+        let res = 90;
+        let models = [FM_SVF, FM_MOOG, FM_MS20, FM_DIODE, FM_SEM, FM_NOTCH, FM_BP, FM_HP];
+        let want: [[i32; 8]; 8] = [
+            [1, 6, 14, 22, 30, 38, 45, 51],
+            [0, 0, 0, 0, 0, 0, 0, 1],
+            [3, 13, 24, 36, 46, 56, 65, 73],
+            [0, 0, 0, 0, 0, 0, 0, 0],
+            [1, 6, 14, 22, 30, 37, 43, 49],
+            [9897, -204, -198, -193, -187, -182, -176, -171],
+            [103, 204, 198, 193, 187, 182, 176, 171],
+            [9896, -210, -212, -215, -217, -220, -221, -222],
+        ];
+        for (mi, model) in models.into_iter().enumerate() {
+            let fm = fmod_coef(model, cut, res);
+            let mut sv = [0i32; 2];
+            let mut ls = [0i32; 4];
+            let mut got = [0i32; 8];
+            for t in 0..8 {
+                let x = if t == 0 { 20_000 } else { 0 };
+                got[t] = if model == FM_SVF {
+                    let (s0, s1) = sv.split_at_mut(1);
+                    tsvf_lp_q(&fm.sv, x >> 1, &mut s0[0], &mut s1[0])
+                } else {
+                    fmod_tick(&fm, x, &mut sv, &mut ls)
+                };
+            }
+            assert_eq!(got, want[mi], "model {model}");
+        }
+    }
+
+    /// Sustained drive so MOOG/DIODE ladders leave the zero basin within 32 ticks.
+    #[test]
+    fn fmod_tick_ladder_models_sustain_golden() {
+        let cut = 64 << 8;
+        let res = 100;
+        let x = 24_000i32;
+        for (model, want_tail) in [
+            (FM_MOOG, [5625, 6110, 6595, 7076, 7549, 8012, 8460, 8890]),
+            (FM_DIODE, [3772, 4146, 4529, 4919, 5315, 5714, 6114, 6514]),
+        ] {
+            let fm = fmod_coef(model, cut, res);
+            let mut sv = [0i32; 2];
+            let mut ls = [0i32; 4];
+            let mut last8 = [0i32; 8];
+            for t in 0..32 {
+                let y = fmod_tick(&fm, x, &mut sv, &mut ls);
+                if t >= 24 {
+                    last8[t - 24] = y;
+                }
+            }
+            assert_eq!(last8, want_tail, "model {model}");
+        }
+    }
 }
