@@ -3,6 +3,7 @@
 mod acid;
 mod analog;
 mod digital;
+mod drawbar;
 mod dsp;
 mod formant;
 mod lofi;
@@ -14,8 +15,8 @@ mod tables;
 mod synth;
 
 pub use synth::{
-    bench_acid, bench_analog, bench_digital, bench_formant, bench_lofi, bench_noise, bench_phase,
-    bench_strings,
+    bench_acid, bench_analog, bench_digital, bench_drawbar, bench_formant, bench_lofi, bench_noise,
+    bench_phase, bench_strings,
     pack_clipper_param, unpack_clipper_param, ClipperEngineId, ClipperSynth, CLIPPER_PARAM_COUNT,
     MAX_CLIPPER_VOICES,
 };

@@ -51,6 +51,7 @@ Constraints: no `dyn` or heap allocs in `render`; use pre-sized scratch inside `
 | **PHASE** | 2 | `engines/clipper/phase.rs` | CZ-style phase distortion: WAVE/WAVE2, DCW+ENV bend, DTN second line (MIX/RING), SUB. Q15/Q32 + `phase_spread`. |
 | **DIGITAL** | 1 | `engines/clipper/digital.rs` | 4-op FM, 8 algorithms, ratios, INDEX+mod envelope, FB. Q15/Q32 + `digital_spread`. |
 | **FORMANT** | 5 | `engines/clipper/formant.rs` | Glottal pulse → cascade resonators (A E I O U); TALK/SHIFT/BUZZ/BRTH/Q/RAND. Q30 `fres_coef` + shared breath LFSR. |
+| **DRAWBAR** | 7 | `engines/clipper/drawbar.rs` | Tonewheel organ: 9 sine partials, REG + SUB/BODY/TOP, PERC/CLICK/DRV, dual-rotor ROTR. Q15/`sine_lut` + per-part `DrawbarTrkState`. Default: **SOUL ORGAN**. |
 
 ## All 23 Clipper engines (effort hints)
 
@@ -65,7 +66,7 @@ Indices match Clipper `ENGINES[]` / editor protocol (`core.h`).
 | 4 | SAMPLE | | Large — RAM + pitch |
 | 5 | FORMANT | **yes** | Done |
 | 6 | TRIO | | Medium |
-| 7 | DRAWBAR | | Medium |
+| 7 | DRAWBAR | **yes** | Done |
 | 8 | GRAIN | | Large — granular arena |
 | 9 | FM6 | | Large — msfa 6-op |
 | 10 | PHYS | | Large — physical models |
