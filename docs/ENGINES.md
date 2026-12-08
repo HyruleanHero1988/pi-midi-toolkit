@@ -34,6 +34,7 @@ Constraints: no `dyn` or heap allocs in `render`; use pre-sized scratch inside `
 |--------|-----------|--------|------------|
 | **LOFI** | 3 | `engines/clipper/lofi.rs` | Chip/8-bit character: pulse, triangle, saw, noise, WRAM tables; SWEEP bend; STEP mode with CRSH decay; ARP patterns. Default preset flavour: **GAME LEAD** / **8BIT ARP** (CHIP=2, WAVE=0). |
 | **NOISE** | 11 | `engines/clipper/noise.rs` | Filtered noise: ANLG / DUST / LFSR / META; COLR white→pink→brown; resonant SVF; drift; crush. Default flavour: **WIND** (MODE=0, COLR=64, FREQ=70, RES=100, TRK=127, DRFT=70). In LFSR/META modes, DENS selects register length and CRSH is clock offset (semitones). |
+| **ACID** | 14 | `engines/clipper/acid.rs` | TB-303-style: SAW/SQR → ladder → HPF/drive; filter ENV/DEC; accent (vel≥120) + SWP capacitor. Default: **ACID LINE**. PiDI keeps poly voices (Clipper is mono); no sequencer slide yet. |
 
 ## All 23 Clipper engines (effort hints)
 
@@ -55,7 +56,7 @@ Indices match Clipper `ENGINES[]` / editor protocol (`core.h`).
 | 11 | NOISE | **yes** | Done |
 | 12 | HYBRID | | Large — Clipper voice |
 | 13 | WAVE | | Medium — wavetable RAM |
-| 14 | ACID | | Medium |
+| 14 | ACID | **yes** | Done |
 | 15 | STRINGS | | Medium |
 | 16 | MACRO | | Large |
 | 17 | VPS | | Large |
@@ -74,6 +75,7 @@ On a dev host (not the Pi):
 ```bash
 cargo test -p jambox-core lofi_bench_headroom_pi4_block -- --nocapture
 cargo test -p jambox-core noise_bench_headroom_pi4_block -- --nocapture
+cargo test -p jambox-core acid_bench_headroom_pi4_block -- --nocapture
 # or, when ALSA deps are available:
 cargo run -p jambox-engine -- bench --clipper --block 256 --seconds 5 --voices 8
 ```

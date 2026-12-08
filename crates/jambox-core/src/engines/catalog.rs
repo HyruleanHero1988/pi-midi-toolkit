@@ -10,6 +10,9 @@ pub const CLIPPER_LOFI_PARAM_LABELS: [&'static str; 8] =
 pub const CLIPPER_NOISE_PARAM_LABELS: [&'static str; 8] =
     ["MODE", "COLR", "FREQ", "RES", "TRK", "DENS", "DRFT", "CRSH"];
 
+pub const CLIPPER_ACID_PARAM_LABELS: [&'static str; 8] =
+    ["WAVE", "CUT", "RES", "ENV", "DEC", "ACC", "DIST", "SWP"];
+
 #[derive(Debug, Clone, Copy)]
 pub struct ClipperEngineCatalogEntry {
     pub id: ClipperEngineId,
@@ -37,7 +40,7 @@ pub const CLIPPER_ENGINE_CATALOG: [ClipperEngineCatalogEntry; 23] = [
     entry(ClipperEngineId::Noise, 11, "NOISE", "Done"),
     entry(ClipperEngineId::Hybrid, 12, "HYBRID", "Large — 3 osc matrix"),
     entry(ClipperEngineId::Wave, 13, "WAVE", "Medium — WT RAM"),
-    entry(ClipperEngineId::Acid, 14, "ACID", "Medium — 303-style"),
+    entry(ClipperEngineId::Acid, 14, "ACID", "Done"),
     entry(ClipperEngineId::Strings, 15, "STRINGS", "Medium — ensemble"),
     entry(ClipperEngineId::Macro, 16, "MACRO", "Large — Plaits-style"),
     entry(ClipperEngineId::Vps, 17, "VPS", "Large — phaseshaping"),
@@ -60,7 +63,10 @@ const fn entry(
         id,
         clipper_index,
         name,
-        ported: matches!(id, ClipperEngineId::Lofi | ClipperEngineId::Noise),
+        ported: matches!(
+            id,
+            ClipperEngineId::Lofi | ClipperEngineId::Noise | ClipperEngineId::Acid
+        ),
         effort_note,
     }
 }
