@@ -29,197 +29,38 @@ pub use clipper::{
 pub use host::KeysEngineHost;
 pub use registry::{KeysBackend, KeysEngineRegistry};
 
-/// Offline CPU benchmark for Clipper LOFI (no audio device).
-pub fn bench_clipper_lofi(sample_rate: u32, block: usize, seconds: f64, voices: u8) -> BenchReport {
-    clipper::bench_lofi(sample_rate, block, seconds, voices)
+macro_rules! bench_clipper_pub {
+    ($(#[:meta])* $pub_name:ident, $inner:ident) => {
+        $(#[])*
+        pub fn $pub_name(sample_rate: u32, block: usize, seconds: f64, voices: u8) -> BenchReport {
+            clipper::bench_$inner(sample_rate, block, seconds, voices)
+        }
+    };
 }
 
-/// Offline CPU benchmark for Clipper NOISE (no audio device).
-pub fn bench_clipper_noise(sample_rate: u32, block: usize, seconds: f64, voices: u8) -> BenchReport {
-    clipper::bench_noise(sample_rate, block, seconds, voices)
-}
-
-/// Offline CPU benchmark for Clipper ACID (no audio device).
-pub fn bench_clipper_acid(sample_rate: u32, block: usize, seconds: f64, voices: u8) -> BenchReport {
-    clipper::bench_acid(sample_rate, block, seconds, voices)
-}
-
-/// Offline CPU benchmark for Clipper ANALOG (no audio device).
-pub fn bench_clipper_analog(
-    sample_rate: u32,
-    block: usize,
-    seconds: f64,
-    voices: u8,
-) -> BenchReport {
-    clipper::bench_analog(sample_rate, block, seconds, voices)
-}
-
-/// Offline CPU benchmark for Clipper STRINGS (no audio device).
-pub fn bench_clipper_strings(
-    sample_rate: u32,
-    block: usize,
-    seconds: f64,
-    voices: u8,
-) -> BenchReport {
-    clipper::bench_strings(sample_rate, block, seconds, voices)
-}
-
-/// Offline CPU benchmark for Clipper PHASE (no audio device).
-pub fn bench_clipper_phase(
-    sample_rate: u32,
-    block: usize,
-    seconds: f64,
-    voices: u8,
-) -> BenchReport {
-    clipper::bench_phase(sample_rate, block, seconds, voices)
-}
-
-/// Offline CPU benchmark for Clipper DIGITAL (no audio device).
-pub fn bench_clipper_digital(
-    sample_rate: u32,
-    block: usize,
-    seconds: f64,
-    voices: u8,
-) -> BenchReport {
-    clipper::bench_digital(sample_rate, block, seconds, voices)
-}
-
-/// Offline CPU benchmark for Clipper FORMANT (no audio device).
-pub fn bench_clipper_formant(
-    sample_rate: u32,
-    block: usize,
-    seconds: f64,
-    voices: u8,
-) -> BenchReport {
-    clipper::bench_formant(sample_rate, block, seconds, voices)
-}
-
-/// Offline CPU benchmark for Clipper DRAWBAR (no audio device).
-pub fn bench_clipper_drawbar(
-    sample_rate: u32,
-    block: usize,
-    seconds: f64,
-    voices: u8,
-) -> BenchReport {
-    clipper::bench_drawbar(sample_rate, block, seconds, voices)
-}
-
-/// Offline CPU benchmark for Clipper TRIO (no audio device).
-pub fn bench_clipper_trio(
-    sample_rate: u32,
-    block: usize,
-    seconds: f64,
-    voices: u8,
-) -> BenchReport {
-    clipper::bench_trio(sample_rate, block, seconds, voices)
-}
-
-/// Offline CPU benchmark for Clipper WAVE (no audio device).
-pub fn bench_clipper_wave(
-    sample_rate: u32,
-    block: usize,
-    seconds: f64,
-    voices: u8,
-) -> BenchReport {
-    clipper::bench_wave(sample_rate, block, seconds, voices)
-}
-
-/// Offline CPU benchmark for Clipper JUNO (no audio device).
-pub fn bench_clipper_juno(
-    sample_rate: u32,
-    block: usize,
-    seconds: f64,
-    voices: u8,
-) -> BenchReport {
-    clipper::bench_juno(sample_rate, block, seconds, voices)
-}
-
-/// Offline CPU benchmark for Clipper VPS (no audio device).
-pub fn bench_clipper_vps(
-    sample_rate: u32,
-    block: usize,
-    seconds: f64,
-    voices: u8,
-) -> BenchReport {
-    clipper::bench_vps(sample_rate, block, seconds, voices)
-}
-
-/// Offline CPU benchmark for Clipper TERRAIN (no audio device).
-pub fn bench_clipper_terrain(
-    sample_rate: u32,
-    block: usize,
-    seconds: f64,
-    voices: u8,
-) -> BenchReport {
-    clipper::bench_terrain(sample_rate, block, seconds, voices)
-}
-
-/// Offline CPU benchmark for Clipper MACRO (no audio device).
-pub fn bench_clipper_macro(
-    sample_rate: u32,
-    block: usize,
-    seconds: f64,
-    voices: u8,
-) -> BenchReport {
-    clipper::bench_macro(sample_rate, block, seconds, voices)
-}
-
-/// Offline CPU benchmark for Clipper VECTOR (no audio device).
-pub fn bench_clipper_vector(
-    sample_rate: u32,
-    block: usize,
-    seconds: f64,
-    voices: u8,
-) -> BenchReport {
-    clipper::bench_vector(sample_rate, block, seconds, voices)
-}
-
-pub fn bench_clipper_fmx(sample_rate: u32, block: usize, seconds: f64, voices: u8) -> BenchReport {
-    clipper::bench_fmx(sample_rate, block, seconds, voices)
-}
-
-pub fn bench_clipper_fm6(sample_rate: u32, block: usize, seconds: f64, voices: u8) -> BenchReport {
-    clipper::bench_fm6(sample_rate, block, seconds, voices)
-}
-
-pub fn bench_clipper_hybrid(sample_rate: u32, block: usize, seconds: f64, voices: u8) -> BenchReport {
-    clipper::bench_hybrid(sample_rate, block, seconds, voices)
-}
-
-/// Offline CPU benchmark for Clipper GRAIN (no audio device).
-pub fn bench_clipper_grain(sample_rate: u32, block: usize, seconds: f64, voices: u8) -> BenchReport {
-    clipper::bench_grain(sample_rate, block, seconds, voices)
-}
-
-/// Offline CPU benchmark for Clipper SAMPLE (no audio device).
-pub fn bench_clipper_sample(
-    sample_rate: u32,
-    block: usize,
-    seconds: f64,
-    voices: u8,
-) -> BenchReport {
-    clipper::bench_sample(sample_rate, block, seconds, voices)
-}
-
-/// Offline CPU benchmark for Clipper PHYS (no audio device).
-pub fn bench_clipper_phys(
-    sample_rate: u32,
-    block: usize,
-    seconds: f64,
-    voices: u8,
-) -> BenchReport {
-    clipper::bench_phys(sample_rate, block, seconds, voices)
-}
-
-/// Offline CPU benchmark for Clipper WSEQ (no audio device).
-pub fn bench_clipper_wseq(
-    sample_rate: u32,
-    block: usize,
-    seconds: f64,
-    voices: u8,
-) -> BenchReport {
-    clipper::bench_wseq(sample_rate, block, seconds, voices)
-}
+bench_clipper_pub!(bench_clipper_lofi, lofi);
+bench_clipper_pub!(bench_clipper_noise, noise);
+bench_clipper_pub!(bench_clipper_acid, acid);
+bench_clipper_pub!(bench_clipper_analog, analog);
+bench_clipper_pub!(bench_clipper_strings, strings);
+bench_clipper_pub!(bench_clipper_phase, phase);
+bench_clipper_pub!(bench_clipper_digital, digital);
+bench_clipper_pub!(bench_clipper_formant, formant);
+bench_clipper_pub!(bench_clipper_drawbar, drawbar);
+bench_clipper_pub!(bench_clipper_trio, trio);
+bench_clipper_pub!(bench_clipper_wave, wave);
+bench_clipper_pub!(bench_clipper_juno, juno);
+bench_clipper_pub!(bench_clipper_vps, vps);
+bench_clipper_pub!(bench_clipper_terrain, terrain);
+bench_clipper_pub!(bench_clipper_macro, r#macro);
+bench_clipper_pub!(bench_clipper_vector, vector);
+bench_clipper_pub!(bench_clipper_fmx, fmx);
+bench_clipper_pub!(bench_clipper_fm6, fm6);
+bench_clipper_pub!(bench_clipper_hybrid, hybrid);
+bench_clipper_pub!(bench_clipper_grain, grain);
+bench_clipper_pub!(bench_clipper_sample, sample);
+bench_clipper_pub!(bench_clipper_phys, phys);
+bench_clipper_pub!(bench_clipper_wseq, wseq);
 
 #[derive(Debug, Clone, Copy)]
 pub struct BenchReport {
