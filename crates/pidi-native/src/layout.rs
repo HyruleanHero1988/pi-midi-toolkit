@@ -283,6 +283,11 @@ pub enum Hit {
     /// PROG picker filter chip (NOTE / FX / MIDI / ALL).
     KaossProgFilter(crate::kaoss_ui::KaossProgramFilter),
     SeqRec,
+    /// Top chrome global software volume.
+    MasterVol,
+    MasterMute,
+    MasterVolDone,
+    MasterVolSlider,
     SeqPlay,
     SeqKeep,
     SeqDrop,
@@ -1781,6 +1786,28 @@ impl Layout {
         Hit::None
     }
 
+    /// Overlay hits for the global software volume panel.
+    pub fn hit_master_vol(&self, px: i32, py: i32) -> Hit {
+        if self.nav_master_vol().contains(px, py) {
+            return Hit::MasterVol;
+        }
+        if self.master_vol_done().contains(px, py) {
+            return Hit::MasterVolDone;
+        }
+        if self.master_vol_mute().contains(px, py) {
+            return Hit::MasterMute;
+        }
+        if self.master_vol_slider().contains(px, py) {
+            return Hit::MasterVolSlider;
+        }
+        if self.master_vol_panel().contains(px, py) {
+            // Absorb taps inside the panel chrome so the page underneath
+            // does not steal them.
+            return Hit::MasterVol;
+        }
+        Hit::None
+    }
+
     /// Instant PROG favorites between pad and footer — only while the program
     /// picker is open. When hidden, the pad expands down to the Scale/Key row
     /// with the same 12px clearance used by `layout_audit_kaoss_pad_clears_footer`.
@@ -1993,19 +2020,69 @@ impl Layout {
         }
     }
 
-    /// Global SEQ arm/stop — stays available while recording from other modes.
-    pub fn nav_chrome_rec(&self) -> Rect {
+    /// Global software master — between POWER and SEQ REC.
+    pub fn nav_master_vol(&self) -> Rect {
         Rect {
             x: 302,
             y: 6,
-            w: 92,
+            w: 48,
             h: self.nav.h - 12,
+        }
+    }
+
+    /// Global SEQ arm/stop — stays available while recording from other modes.
+    pub fn nav_chrome_rec(&self) -> Rect {
+        Rect {
+            x: 354,
+            y: 6,
+            w: 56,
+            h: self.nav.h - 12,
+        }
+    }
+
+    pub fn master_vol_panel(&self) -> Rect {
+        Rect {
+            x: self.nav_master_vol().x - 20,
+            y: HUD_H + 8,
+            w: 120,
+            h: 220,
+        }
+    }
+
+    pub fn master_vol_slider(&self) -> Rect {
+        let p = self.master_vol_panel();
+        Rect {
+            x: p.x + 36,
+            y: p.y + 36,
+            w: 48,
+            h: 140,
+        }
+    }
+
+    pub fn master_vol_mute(&self) -> Rect {
+        let p = self.master_vol_panel();
+        Rect {
+            x: p.x + 12,
+            y: p.y + p.h - 40,
+            w: p.w - 24,
+            h: 32,
+        }
+    }
+
+    pub fn master_vol_done(&self) -> Rect {
+        let p = self.master_vol_panel();
+        Rect {
+            x: p.x + 12,
+            y: p.y + 4,
+            w: p.w - 24,
+            h: 28,
         }
     }
 
     pub fn nav_jam(&self, index: usize) -> Rect {
         let n = JAM_MODES.len() as i32;
-        let w = if n > 5 { 62 } else { 70 };
+        // Keep clearance after SEQ REC (ends ~410) on 800-wide chrome.
+        let w = if n > 5 { 54 } else { 70 };
         let gap = 4;
         let total = n * w + (n - 1) * gap;
         let x0 = self.nav.w - total - 8;
@@ -3455,6 +3532,9 @@ impl Layout {
             }
             if self.nav_power().contains(px, py) {
                 return Hit::Power;
+            }
+            if self.nav_master_vol().contains(px, py) {
+                return Hit::MasterVol;
             }
             if self.nav_chrome_rec().contains(px, py) {
                 return Hit::SeqRec;
@@ -5552,6 +5632,7 @@ pub enum Surface {
     EnvSlider {
         index: usize,
     },
+    MasterVolSlider,
     ChordsButton {
         col: usize,
         row: usize,
@@ -5824,11 +5905,16 @@ mod tests {
     fn layout_audit_rec_clears_jam_tabs_on_800x480() {
         let layout = Layout::new();
         assert_eq!(layout.nav.w, SCREEN_W);
+        let vol = layout.nav_master_vol();
         let rec = layout.nav_chrome_rec();
         let power = layout.nav_power();
         assert!(
-            rec.x >= power.x + power.w,
-            "REC should sit to the right of POWER"
+            vol.x >= power.x + power.w,
+            "VOL should sit to the right of POWER"
+        );
+        assert!(
+            rec.x >= vol.x + vol.w,
+            "REC should sit to the right of VOL"
         );
         for (i, mode) in JAM_MODES.iter().enumerate() {
             let jam = layout.nav_jam(i);
@@ -5845,6 +5931,21 @@ mod tests {
         assert!(
             last.x + last.w <= SCREEN_W,
             "rightmost jam tab should fit on screen"
+        );
+    }
+
+    #[test]
+    fn master_vol_hits_mute_inside_panel() {
+        let layout = Layout::new();
+        let mute = layout.master_vol_mute();
+        assert_eq!(
+            layout.hit_master_vol(mute.x + 4, mute.y + 4),
+            Hit::MasterMute
+        );
+        let vol = layout.nav_master_vol();
+        assert_eq!(
+            layout.hit(UiMode::Home, vol.x + 4, vol.y + 4),
+            Hit::MasterVol
         );
     }
 

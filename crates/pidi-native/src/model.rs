@@ -664,6 +664,11 @@ pub struct NativeModel {
     chords_combo_grace: f32,
     pub font_style: FontStyle,
     pub power_menu_open: bool,
+    /// Global software master (0..1). Applied engine-side after all sources.
+    pub master_level: f32,
+    /// Startup-safe mute; chrome shows muted state.
+    pub master_muted: bool,
+    pub master_vol_open: bool,
     /// SET → UPDATE submenu (Tk-style: local build, CHECK, then INSTALL).
     pub update_panel_open: bool,
     pub update_status: String,
@@ -1109,6 +1114,9 @@ impl NativeModel {
             chords_combo_grace: 0.0,
             font_style: FontStyle::Retro,
             power_menu_open: false,
+            master_level: 0.35,
+            master_muted: true,
+            master_vol_open: false,
             update_panel_open: false,
             update_status: String::new(),
             update_busy: false,
@@ -1284,6 +1292,7 @@ impl NativeModel {
     }
 
     pub fn set_mode(&mut self, mode: UiMode) {
+        self.master_vol_open = false;
         self.power_menu_open = false;
         self.update_panel_open = false;
         self.update_job = None;
@@ -1571,6 +1580,9 @@ impl NativeModel {
     }
 
     fn overlay_nav_target(&self) -> Option<&'static str> {
+        if self.master_vol_open {
+            return Some("master_vol");
+        }
         if self.power_menu_open {
             return Some("power");
         }
@@ -2507,6 +2519,7 @@ impl NativeModel {
             return;
         }
         match self.overlay_nav_target() {
+            Some("master_vol") => self.close_master_vol(),
             Some("power") => self.close_power_menu(true),
             Some("update") => self.close_update_panel(),
             Some("midi") => self.close_midi_panel(),
@@ -3012,6 +3025,49 @@ impl NativeModel {
         if restore_mode {
             self.mode = self.mode_before_power;
         }
+        self.mark_dirty();
+    }
+
+    fn open_master_vol(&mut self) {
+        self.master_vol_open = true;
+        self.status_line = if self.master_muted {
+            "VOL muted — tap MUTE to unmute".into()
+        } else {
+            format!("VOL {:.0}%", self.master_level * 100.0)
+        };
+        self.mark_dirty();
+    }
+
+    fn close_master_vol(&mut self) {
+        if !self.master_vol_open {
+            return;
+        }
+        self.master_vol_open = false;
+        self.mark_dirty();
+    }
+
+    fn push_master_vol(&mut self, outbox: &mut Outbox) {
+        outbox.synth("master_level", self.master_level.clamp(0.0, 1.0));
+        outbox.synth(
+            "master_mute",
+            if self.master_muted { 1.0 } else { 0.0 },
+        );
+    }
+
+    fn apply_master_vol_slider(&mut self, py: i32, outbox: &mut Outbox) {
+        let track = self.layout.master_vol_slider();
+        let t = if track.h <= 0 {
+            0.0
+        } else {
+            1.0 - ((py - track.y) as f32 / track.h as f32).clamp(0.0, 1.0)
+        };
+        self.master_level = t;
+        if self.master_muted && t > 0.001 {
+            // Dragging the slider implies the user wants sound.
+            self.master_muted = false;
+        }
+        self.push_master_vol(outbox);
+        self.status_line = format!("VOL {:.0}%", t * 100.0);
         self.mark_dirty();
     }
 
@@ -3706,6 +3762,8 @@ impl NativeModel {
         self.synth_width = s.synth_width.clamp(0.0, 1.0);
         self.drum_level = s.drum_level.clamp(0.0, 1.0);
         self.input_level = s.input_level.clamp(0.0, 1.0);
+        self.master_level = s.master_level.clamp(0.0, 1.0);
+        self.master_muted = s.master_muted;
         self.seq_level = s.seq_level.clamp(0.0, 2.0);
         self.seq_drum_level = s.seq_drum_level.clamp(0.0, 2.0);
         self.seq_kaoss_level = s.seq_kaoss_level.clamp(0.0, 2.0);
@@ -3918,6 +3976,11 @@ impl NativeModel {
         outbox.synth("level", self.synth_params[2]);
         outbox.synth("drum_level", self.drum_level);
         outbox.synth("input_level", self.input_level);
+        outbox.synth("master_level", self.master_level);
+        outbox.synth(
+            "master_mute",
+            if self.master_muted { 1.0 } else { 0.0 },
+        );
         outbox.synth("sweep", self.sweep);
         outbox.synth("width", self.synth_width);
         outbox.punch_buffer_prio(self.punch_buffer_prio.as_u8());
@@ -3976,6 +4039,8 @@ impl NativeModel {
             level: self.synth_params[2],
             drum_level: self.drum_level,
             input_level: self.input_level,
+            master_level: self.master_level,
+            master_muted: self.master_muted,
             seq_level: self.seq_level,
             seq_drum_level: self.seq_drum_level,
             seq_kaoss_level: self.seq_kaoss_level,
@@ -5005,6 +5070,24 @@ impl NativeModel {
                     } else {
                         base
                     }
+                }
+            }
+        } else if self.master_vol_open {
+            // Panel owns content hits (including over home tiles). Chrome still
+            // wins so VOL/REC/POWER remain reachable.
+            let base = self.layout.hit(self.mode, px, py);
+            if matches!(
+                base,
+                Hit::Nav(_) | Hit::NavBack | Hit::Power | Hit::SeqRec | Hit::MasterVol
+            ) {
+                base
+            } else {
+                let panel = self.layout.hit_master_vol(px, py);
+                if panel == Hit::None {
+                    // Tap outside the panel dismisses without hitting the page.
+                    Hit::MasterVolDone
+                } else {
+                    panel
                 }
             }
         } else if self.power_menu_open {
@@ -6135,6 +6218,46 @@ impl NativeModel {
                 self.tap_ui(slot, id, gesture, px, py);
                 self.kaoss_picker = None;
                 self.sync_kaoss_prog_favs_layout();
+            }
+            Hit::MasterVol => {
+                self.tap_ui(slot, id, gesture, px, py);
+                if self.master_vol_open {
+                    self.close_master_vol();
+                } else {
+                    self.open_master_vol();
+                }
+            }
+            Hit::MasterMute => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.master_muted = !self.master_muted;
+                if !self.master_muted && self.master_level < 0.001 {
+                    self.master_level = 0.35;
+                }
+                self.push_master_vol(outbox);
+                self.status_line = if self.master_muted {
+                    "VOL muted".into()
+                } else {
+                    format!("VOL {:.0}%", self.master_level * 100.0)
+                };
+                self.mark_dirty();
+            }
+            Hit::MasterVolDone => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.close_master_vol();
+            }
+            Hit::MasterVolSlider => {
+                self.fingers[slot] = Finger {
+                    active: true,
+                    id,
+                    gesture,
+                    x: 0.0,
+                    y: 0.0,
+                    px,
+                    py,
+                    surface: Surface::MasterVolSlider,
+                    gate_on: false,
+                };
+                self.apply_master_vol_slider(py, outbox);
             }
             Hit::SeqRec => {
                 self.fingers[slot] = Finger {
@@ -7457,6 +7580,9 @@ impl NativeModel {
             Surface::EnvSlider { index } => {
                 self.apply_env_slider(index, py, outbox);
             }
+            Surface::MasterVolSlider => {
+                self.apply_master_vol_slider(py, outbox);
+            }
             Surface::PunchPad {
                 index,
                 start_py,
@@ -7680,6 +7806,7 @@ impl NativeModel {
             | Surface::EffectDetailSlider { .. }
             | Surface::MixBus { .. }
             | Surface::EnvSlider { .. }
+            | Surface::MasterVolSlider
             | Surface::HomeTileDrag { .. }
             | Surface::MixPad { .. }
             | Surface::WaveSlider { .. }
@@ -12593,6 +12720,11 @@ impl NativeModel {
         outbox.synth("level", self.synth_params[2]);
         outbox.synth("drum_level", self.drum_level);
         outbox.synth("input_level", self.input_level);
+        outbox.synth("master_level", self.master_level);
+        outbox.synth(
+            "master_mute",
+            if self.master_muted { 1.0 } else { 0.0 },
+        );
         outbox.synth("sweep", self.sweep);
         outbox.synth("width", self.synth_width);
         outbox.synth("attack", self.synth_params[3]);
@@ -15421,6 +15553,41 @@ mod tests {
         assert_eq!(model.mode, UiMode::Home);
         assert!(model.screensaver_active(), "screen off should blank");
         assert!(!model.power_menu_open);
+    }
+
+    #[test]
+    fn master_vol_chrome_opens_panel_and_unmutes() {
+        let mut model = NativeModel::new();
+        assert!(model.master_muted);
+        assert!((model.master_level - 0.35).abs() < 1e-5);
+        let mut out = Outbox::new();
+        let vol = model.layout.nav_master_vol();
+        model.finger_down(1, vol.x + 4, vol.y + 4, &mut out);
+        model.finger_up(1, &mut out);
+        assert!(model.master_vol_open);
+
+        let mute = model.layout.master_vol_mute();
+        model.finger_down(2, mute.x + 4, mute.y + 4, &mut out);
+        model.finger_up(2, &mut out);
+        assert!(!model.master_muted);
+        let batch = out.take();
+        assert!(
+            batch.iter().any(|r| matches!(
+                r,
+                Request::Synth { param, value, .. }
+                    if param == "master_mute" && *value < 0.5
+            )),
+            "unmute must push master_mute 0, got {batch:?}"
+        );
+
+        let snap = model.capture_session();
+        assert!(!snap.master_muted);
+        assert!((snap.master_level - 0.35).abs() < 1e-5);
+        let mut loaded = NativeModel::new();
+        let mut out2 = Outbox::new();
+        loaded.apply_session(&snap, &mut out2);
+        assert!(!loaded.master_muted);
+        assert!((loaded.master_level - 0.35).abs() < 1e-5);
     }
 
     #[test]

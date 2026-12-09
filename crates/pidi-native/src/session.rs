@@ -214,6 +214,12 @@ pub struct SessionState {
     /// USB mic / line trim (0..1). Missing in old sessions → muted.
     #[serde(default)]
     pub input_level: f32,
+    /// Global software master 0..1. Missing → 0.35.
+    #[serde(default = "default_master_level")]
+    pub master_level: f32,
+    /// Boot muted for blast safety. Missing → true.
+    #[serde(default = "default_master_muted")]
+    pub master_muted: bool,
     /// SEQ / songs key trim (0..2, unity 1.0). Missing in old sessions → 1.0.
     #[serde(default = "default_seq_level")]
     pub seq_level: f32,
@@ -590,6 +596,14 @@ fn default_kaoss_viz_style() -> String {
     "cells".into()
 }
 
+fn default_master_level() -> f32 {
+    0.35
+}
+
+fn default_master_muted() -> bool {
+    true
+}
+
 fn default_env_decay() -> f32 {
     0.35
 }
@@ -672,6 +686,8 @@ impl Default for SessionState {
             level: 0.8,
             drum_level: default_drum_level(),
             input_level: 0.0,
+            master_level: default_master_level(),
+            master_muted: default_master_muted(),
             seq_level: default_seq_level(),
             seq_drum_level: default_seq_level(),
             seq_kaoss_level: default_seq_level(),
