@@ -7,7 +7,7 @@ use crate::clip::MAX_CLIPS;
 use super::acid::{acid_note_on, acid_render_block};
 use super::analog::{analog_note_on, analog_render_block};
 use super::lofi::{lofi_note_on, lofi_render_block, lofi_spread, lofi_step_amp_scale};
-use super::noise::{noise_note_on, noise_render_block};
+use super::noise::{noise_note_on, noise_render_block, noise_spread};
 use super::strings::{
     strings_block, strings_note_on, strings_render_block, strings_spread, StringsLfoState,
 };
@@ -168,39 +168,41 @@ impl Default for LofiVoiceState {
 
 #[derive(Clone, Copy)]
 pub struct NoiseVoiceState {
-    pub ic1: f32,
-    pub ic2: f32,
+    /// Trapezoidal SVF states (Clipper `v->s[0..1]`).
+    pub ic1: i32,
+    pub ic2: i32,
+    /// xorshift seed (Clipper `v->s[2]`).
     pub rng: i32,
-    pub b0: f32,
-    pub b1: f32,
-    pub b2: f32,
-    pub br: f32,
+    /// Drift target<<16 | countdown (Clipper `v->s[3]`).
+    pub drift_pack: i32,
+    /// Pink poles (Clipper `v->s[4..6]`).
+    pub b0: i32,
+    pub b1: i32,
+    pub b2: i32,
+    /// Brown pole (Clipper `v->s[7]`).
+    pub br: i32,
+    /// Clock phase / CRSH hold count (Clipper `v->ph[0]`).
     pub ph: u32,
+    /// LFSR / held sample / META DC blocker (Clipper `v->ph[1]`).
     pub reg: u32,
-    pub drift: f32,
-    pub drift_tg: f32,
-    pub drift_cnt: i32,
-    pub crush_held: f32,
-    pub crush_cnt: i32,
+    /// Drift follower Q19 (Clipper `v->ph[2]` as i32).
+    pub drift: i32,
 }
 
 impl Default for NoiseVoiceState {
     fn default() -> Self {
         Self {
-            ic1: 0.0,
-            ic2: 0.0,
+            ic1: 0,
+            ic2: 0,
             rng: 1,
-            b0: 0.0,
-            b1: 0.0,
-            b2: 0.0,
-            br: 0.0,
+            drift_pack: 0,
+            b0: 0,
+            b1: 0,
+            b2: 0,
+            br: 0,
             ph: 0,
             reg: 0,
-            drift: 0.0,
-            drift_tg: 0.0,
-            drift_cnt: 0,
-            crush_held: 0.0,
-            crush_cnt: 0,
+            drift: 0,
         }
     }
 }
@@ -315,20 +317,17 @@ impl ClipperVoice {
                 step_frame: 0,
             },
             noise: NoiseVoiceState {
-                ic1: 0.0,
-                ic2: 0.0,
+                ic1: 0,
+                ic2: 0,
                 rng: 1,
-                b0: 0.0,
-                b1: 0.0,
-                b2: 0.0,
-                br: 0.0,
+                drift_pack: 0,
+                b0: 0,
+                b1: 0,
+                b2: 0,
+                br: 0,
                 ph: 0,
                 reg: 0,
-                drift: 0.0,
-                drift_tg: 0.0,
-                drift_cnt: 0,
-                crush_held: 0.0,
-                crush_cnt: 0,
+                drift: 0,
             },
             acid: AcidVoiceState {
                 ph: 0.0,
@@ -502,7 +501,7 @@ impl ClipperSynth {
         }
         let nv = if matches!(
             self.engine,
-            ClipperEngineId::Strings | ClipperEngineId::Lofi
+            ClipperEngineId::Strings | ClipperEngineId::Lofi | ClipperEngineId::Noise
         ) {
             self.unison_n.max(1)
         } else {
@@ -538,7 +537,17 @@ impl ClipperSynth {
                         lofi_spread(&mut v.lofi, seed);
                     }
                 }
-                ClipperEngineId::Noise => noise_note_on(&mut v.noise, note),
+                ClipperEngineId::Noise => {
+                    noise_note_on(&mut v.noise, note);
+                    if ui > 0 {
+                        self.unison_seed = self
+                            .unison_seed
+                            .wrapping_mul(1_664_525)
+                            .wrapping_add(1_013_904_223);
+                        let seed = self.unison_seed;
+                        noise_spread(&mut v.noise, seed);
+                    }
+                }
                 ClipperEngineId::Acid => {
                     let from_silence = v.amp < 1e-4;
                     acid_note_on(&mut v.acid, velocity, from_silence);
