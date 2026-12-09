@@ -43,7 +43,7 @@ mod wavetable;
 pub use engines::{
     bench_clipper_acid, bench_clipper_analog, bench_clipper_digital, bench_clipper_drawbar,
     bench_clipper_formant, bench_clipper_juno, bench_clipper_lofi, bench_clipper_macro,
-    bench_clipper_noise, bench_clipper_phase, bench_clipper_phys, bench_clipper_grain, bench_clipper_hybrid, bench_clipper_sample, bench_clipper_strings, bench_clipper_terrain,
+    bench_clipper_noise, bench_clipper_phase, bench_clipper_phys, bench_clipper_grain, bench_clipper_fm6, bench_clipper_hybrid, bench_clipper_sample, bench_clipper_strings, bench_clipper_terrain,
     bench_clipper_trio, bench_clipper_vector, bench_clipper_vps, bench_clipper_wave,
     bench_clipper_wseq, clipper_engine_meta, pack_clipper_param, unpack_clipper_param, BenchReport,
     ClipperEngineCatalogEntry, ClipperEngineId, ClipperSynth, KeysBackend, KeysEngineHost,
@@ -51,7 +51,7 @@ pub use engines::{
     CLIPPER_DIGITAL_PARAM_LABELS, CLIPPER_DRAWBAR_PARAM_LABELS, CLIPPER_ENGINE_COUNT,
     CLIPPER_FORMANT_PARAM_LABELS, CLIPPER_JUNO_PARAM_LABELS, CLIPPER_LOFI_PARAM_LABELS,
     CLIPPER_MACRO_PARAM_LABELS, CLIPPER_NOISE_PARAM_LABELS, CLIPPER_PARAM_COUNT,
-    CLIPPER_PHASE_PARAM_LABELS, CLIPPER_PHYS_PARAM_LABELS, CLIPPER_GRAIN_PARAM_LABELS, CLIPPER_HYBRID_PARAM_LABELS, CLIPPER_SAMPLE_PARAM_LABELS, CLIPPER_STRINGS_PARAM_LABELS, CLIPPER_TERRAIN_PARAM_LABELS,
+    CLIPPER_PHASE_PARAM_LABELS, CLIPPER_PHYS_PARAM_LABELS, CLIPPER_GRAIN_PARAM_LABELS, CLIPPER_HYBRID_PARAM_LABELS, CLIPPER_FM6_PARAM_LABELS, CLIPPER_SAMPLE_PARAM_LABELS, CLIPPER_STRINGS_PARAM_LABELS, CLIPPER_TERRAIN_PARAM_LABELS,
     CLIPPER_TRIO_PARAM_LABELS, CLIPPER_VECTOR_PARAM_LABELS, CLIPPER_VPS_PARAM_LABELS,
     CLIPPER_WAVE_PARAM_LABELS, CLIPPER_WSEQ_PARAM_LABELS, KEYS_BACKEND_COUNT, MAX_CLIPPER_VOICES,
 };
