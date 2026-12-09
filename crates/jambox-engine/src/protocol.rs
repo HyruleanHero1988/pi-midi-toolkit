@@ -8,438 +8,57 @@ use jambox_core::{
     pack_xy, ArpDivision, ArpOrder, Clip, ClipEvent, ClipEventKind, Command, FxParam, FxTarget,
     LaunchMode, Quantize, RepeatDivision, SynthParam,
 };
-use jambox_protocol::{HelloReply, RepeatDivision as WireRepeatDivision, RepeatPhase, TouchPhase};
-use serde::{Deserialize, Serialize};
+use jambox_protocol::{
+    FxTargetSpec, HelloReply, RepeatDivision as WireRepeatDivision, RepeatPhase, TouchPhase,
+    WireClipEvent,
+};
+use serde::Serialize;
 
-/// One request from the UI.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(tag = "cmd", rename_all = "snake_case")]
-pub enum Request {
-    Hello {
-        protocol: u16,
-        client: String,
-        #[serde(default)]
-        realtime_owner: bool,
-    },
-    NoteOn {
-        channel: u8,
-        note: u8,
-        velocity: u8,
-    },
-    NoteOff {
-        channel: u8,
-        note: u8,
-    },
-    AllNotesOff,
-    Panic,
-    Synth {
-        param: String,
-        value: f32,
-        /// When set, drum_* params apply to that kit model index (0..15).
-        #[serde(default)]
-        drum: Option<u8>,
-    },
-    Fx {
-        target: FxTargetSpec,
-        param: String,
-        value: f32,
-    },
-    PunchFx {
-        #[serde(default)]
-        source: u8,
-        slot: u8,
-        amount: f32,
-    },
-    PunchLock {
-        #[serde(default)]
-        source: u8,
-        locked: bool,
-    },
-    PunchGrab {
-        #[serde(default)]
-        source: u8,
-        active: bool,
-    },
-    PunchBufferPrio {
-        mode: u8,
-    },
-    PunchHistory {
-        enabled: bool,
-    },
-    PunchDry {
-        enabled: bool,
-    },
-    InputBypass {
-        enabled: bool,
-    },
-    PunchRptMode {
-        mode: u8,
-    },
-    PunchGrid {
-        mode: u8,
-    },
-    PunchPads {
-        armed: bool,
-    },
-    MorphPair {
-        a: u16,
-        b: u16,
-    },
-    Tempo {
-        bpm: f32,
-    },
-    BeatsPerBar {
-        beats: u8,
-    },
-    ClipLoad {
-        slot: u8,
-        #[serde(default)]
-        length_ticks: u32,
-        #[serde(default)]
-        mode: Option<String>,
-        #[serde(default)]
-        tone: Option<f32>,
-        #[serde(default)]
-        voice: Option<jambox_protocol::WireClipVoice>,
-        events: Vec<WireClipEvent>,
-    },
-    ClipClear {
-        slot: u8,
-    },
-    ClipMode {
-        slot: u8,
-        mode: String,
-    },
-    ClipLaunch {
-        slot: u8,
-        #[serde(default)]
-        quantize: Option<String>,
-    },
-    ClipStop {
-        slot: u8,
-        #[serde(default)]
-        quantize: Option<String>,
-    },
-    StopAllClips,
-    ClipGain {
-        slot: u8,
-        value: f32,
-    },
-    TrackPreview {
-        path: String,
-        #[serde(default = "default_preview_secs")]
-        max_secs: f32,
-    },
-    TrackPreviewStop,
-    DjLoad {
-        deck: u8,
-        path: String,
-        #[serde(default)]
-        title: String,
-    },
-    DjPad {
-        deck: u8,
-        button: String,
-        down: bool,
-    },
-    DjParam {
-        param: String,
-        #[serde(default)]
-        deck: u8,
-        value: f32,
-    },
-    DjLoopLen {
-        deck: u8,
-        exp: i8,
-    },
-    DjSeek {
-        deck: u8,
-        pos: f32,
-    },
-    DjTempoNudge {
-        deck: u8,
-        delta: f32,
-    },
-    DjInfo,
-    Status,
-    /// Inject MIDI as if it arrived on the hardware input (touch/KAOSS, tests).
-    Midi {
-        kind: String,
-        #[serde(default)]
-        channel: u8,
-        #[serde(default)]
-        note: Option<u8>,
-        #[serde(default)]
-        velocity: Option<u8>,
-        #[serde(default)]
-        control: Option<u8>,
-        #[serde(default)]
-        value: Option<u16>,
-    },
-    /// Tell ingest which bank hardware knobs currently address.
-    KnobMap {
-        mode: String,
-        #[serde(default)]
-        fx_kind: Option<String>,
-        #[serde(default)]
-        fx_index: u16,
-    },
-    Touch {
-        gesture: u32,
-        phase: TouchPhase,
-        x: f32,
-        y: f32,
-        #[serde(default)]
-        channel: u8,
-        #[serde(default = "default_velocity")]
-        velocity: u8,
-    },
-    Repeat {
-        gesture: u32,
-        phase: RepeatPhase,
-        note: u8,
-        #[serde(default = "default_drum_channel")]
-        channel: u8,
-        #[serde(default = "default_velocity")]
-        velocity: u8,
-        #[serde(default = "default_repeat_division")]
-        division: WireRepeatDivision,
-    },
-    KaossScale {
-        #[serde(default)]
-        scale_index: u8,
-        #[serde(default)]
-        key: u8,
-        #[serde(default = "default_kaoss_root")]
-        root_midi: u8,
-        #[serde(default = "default_kaoss_octaves")]
-        octaves: u8,
-    },
-    /// Direct MIDI to the engine's USB/DIN out path (not inject-in).
-    MidiEmit {
-        kind: String,
-        channel: u8,
-        #[serde(default)]
-        note: Option<u8>,
-        #[serde(default)]
-        velocity: Option<u8>,
-        #[serde(default)]
-        control: Option<u8>,
-        #[serde(default)]
-        value: Option<u16>,
-    },
-    /// Local / Usb / Both for clip playback and kaoss documentation.
-    EmitMode {
-        target: String,
-        mode: String,
-    },
-    /// Drop and reopen the ALSA/cpal output stream without resetting engine state.
-    AudioReopen,
-    /// List live audio outputs + current filter / connected card.
-    AudioDevices,
-    /// Change audio output and/or capture filter and reopen.
-    AudioSelect {
-        #[serde(default)]
-        output: Option<String>,
-        #[serde(default)]
-        input: Option<String>,
-    },
-    /// List live MIDI ports and the filters the engine is watching.
-    MidiPorts,
-    /// Change IN/OUT name filters. Empty input = every class-compliant USB MIDI device.
-    MidiSelect {
-        #[serde(default)]
-        input: Option<String>,
-        #[serde(default)]
-        output: Option<String>,
-    },
-    /// Live 1:N channel remap. `bits[in] == 0` is identity for that input.
-    ChannelMap {
-        bits: [u16; 16],
-    },
-    /// Force incoming keyboard note-ons to velocity 127 (MPK workaround).
-    FullVel {
-        on: bool,
-    },
-    /// Scale mode: snap keybed notes into `mask` above `root` (C major if missing).
-    ScaleLock {
-        on: bool,
-        #[serde(default)]
-        root: u8,
-        #[serde(default = "jambox_protocol::default_scale_mask")]
-        mask: u16,
-    },
-    KaossYRange {
-        #[serde(default = "jambox_protocol::default_y_bend")]
-        bend_semis: u8,
-        #[serde(default = "jambox_protocol::default_y_vel_min")]
-        vel_min: u8,
-        #[serde(default = "jambox_protocol::default_y_vel_max")]
-        vel_max: u8,
-    },
-    MidiAssign {
-        #[serde(default)]
-        stick_x: Option<String>,
-        #[serde(default)]
-        stick_y: Option<String>,
-        #[serde(default)]
-        aftertouch: Option<String>,
-        #[serde(default)]
-        stick_x_range: Option<String>,
-        #[serde(default)]
-        stick_y_range: Option<String>,
-    },
-    DrumRepeat {
-        slots: [u8; 16],
-        latch: bool,
-    },
-    SeqCueBeep {
-        enabled: bool,
-    },
-    SetArp {
-        enabled: bool,
-        latch: bool,
-        order: String,
-        division: String,
-        #[serde(default = "default_arp_octaves")]
-        octaves: u8,
-        #[serde(default = "default_arp_gate")]
-        gate: u8,
-        #[serde(default = "default_arp_capture")]
-        capture: bool,
-    },
-    SetArpStep {
-        index: u8,
-        interval: i8,
-    },
-    SetArpLen {
-        len: u8,
-    },
-    /// `wave` also returns left, right, and sub traces. `sub_hz` updates the
-    /// sub low-pass when it is above zero; zero leaves the current cutoff.
-    /// Left and right are the actual mix channels.
-    Scope {
-        #[serde(default)]
-        wave: bool,
-        #[serde(default)]
-        sub_hz: f32,
-    },
-    /// Fan-out UI automation (lab harness). Relayed to every connected client.
-    Ui {
-        action: String,
-    },
-}
+pub use jambox_protocol::Request;
 
-fn default_preview_secs() -> f32 {
-    30.0
-}
-
-const fn default_velocity() -> u8 {
-    110
-}
-
-const fn default_drum_channel() -> u8 {
-    9
-}
-
-const fn default_repeat_division() -> WireRepeatDivision {
-    WireRepeatDivision::Quarter
-}
-
-const fn default_kaoss_root() -> u8 {
-    48
-}
-
-const fn default_kaoss_octaves() -> u8 {
-    2
-}
-
-const fn default_arp_octaves() -> u8 {
-    1
-}
-
-const fn default_arp_gate() -> u8 {
-    90
-}
-
-const fn default_arp_capture() -> bool {
-    true
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum FxTargetSpec {
-    Voice { index: u16 },
-    Drum { index: u8 },
-    DrumGroup,
-    Bus,
-    Clip { slot: u8 },
-}
-
-impl From<FxTargetSpec> for FxTarget {
-    fn from(spec: FxTargetSpec) -> Self {
-        match spec {
-            FxTargetSpec::Voice { index } => FxTarget::Voice(index),
-            FxTargetSpec::Drum { index } => FxTarget::Drum(index),
-            FxTargetSpec::DrumGroup => FxTarget::DrumGroup,
-            FxTargetSpec::Bus => FxTarget::Bus,
-            FxTargetSpec::Clip { slot } => FxTarget::Clip(slot),
-        }
+fn fx_target_from_spec(spec: FxTargetSpec) -> FxTarget {
+    match spec {
+        FxTargetSpec::Voice { index } => FxTarget::Voice(index),
+        FxTargetSpec::Drum { index } => FxTarget::Drum(index),
+        FxTargetSpec::DrumGroup => FxTarget::DrumGroup,
+        FxTargetSpec::Bus => FxTarget::Bus,
+        FxTargetSpec::Clip { slot } => FxTarget::Clip(slot),
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
-pub struct WireClipEvent {
-    pub tick: u32,
-    /// true = note on, false = note off.
-    pub on: bool,
-    pub channel: u8,
-    pub note: u8,
-    #[serde(default)]
-    pub velocity: u8,
-    #[serde(default)]
-    pub touch: Option<String>,
-    #[serde(default)]
-    pub x: Option<f32>,
-    #[serde(default)]
-    pub y: Option<f32>,
-}
-
-impl From<WireClipEvent> for ClipEvent {
-    fn from(e: WireClipEvent) -> Self {
-        if let Some(phase) = e.touch.as_deref() {
-            let (px, py) = pack_xy(e.x.unwrap_or(0.0), e.y.unwrap_or(0.0));
-            let kind = match phase {
-                "down" => ClipEventKind::TouchDown {
-                    owner: e.channel,
-                    x: px,
-                    y: py,
-                    mode: e.note,
-                },
-                "move" => ClipEventKind::TouchMove {
-                    owner: e.channel,
-                    x: px,
-                    y: py,
-                },
-                _ => ClipEventKind::TouchUp { owner: e.channel },
-            };
-            return ClipEvent { tick: e.tick, kind };
-        }
-        ClipEvent {
-            tick: e.tick,
-            kind: if e.on {
-                ClipEventKind::NoteOn {
-                    channel: e.channel,
-                    note: e.note,
-                    velocity: e.velocity.max(1),
-                }
-            } else {
-                ClipEventKind::NoteOff {
-                    channel: e.channel,
-                    note: e.note,
-                }
+fn clip_event_from_wire(e: WireClipEvent) -> ClipEvent {
+    if let Some(phase) = e.touch.as_deref() {
+        let (px, py) = pack_xy(e.x.unwrap_or(0.0), e.y.unwrap_or(0.0));
+        let kind = match phase {
+            "down" => ClipEventKind::TouchDown {
+                owner: e.channel,
+                x: px,
+                y: py,
+                mode: e.note,
             },
-        }
+            "move" => ClipEventKind::TouchMove {
+                owner: e.channel,
+                x: px,
+                y: py,
+            },
+            _ => ClipEventKind::TouchUp { owner: e.channel },
+        };
+        return ClipEvent { tick: e.tick, kind };
+    }
+    ClipEvent {
+        tick: e.tick,
+        kind: if e.on {
+            ClipEventKind::NoteOn {
+                channel: e.channel,
+                note: e.note,
+                velocity: e.velocity.max(1),
+            }
+        } else {
+            ClipEventKind::NoteOff {
+                channel: e.channel,
+                note: e.note,
+            }
+        },
     }
 }
 
@@ -947,7 +566,7 @@ pub fn decode(request: Request) -> Result<Decoded, String> {
             let param =
                 parse_fx_param(&param).ok_or_else(|| format!("unknown fx param {param}"))?;
             Decoded::Command(Command::SetFx {
-                target: target.into(),
+                target: fx_target_from_spec(target),
                 param,
                 value,
             })
@@ -985,7 +604,7 @@ pub fn decode(request: Request) -> Result<Decoded, String> {
             voice,
             events,
         } => {
-            let events: Vec<ClipEvent> = events.into_iter().map(ClipEvent::from).collect();
+            let events: Vec<ClipEvent> = events.into_iter().map(clip_event_from_wire).collect();
             Decoded::ClipUpdate {
                 slot,
                 clip: Some(Box::new(Clip::new(events, length_ticks))),
