@@ -232,4 +232,4 @@ foreach ($a in ($arches -split ",")) {
     Show-Staged $a.Trim()
 }
 Write-Host ""
-Write-Host "Next: deploy with your usual script (default aarch64), or commit dist/aarch64 for SET->UPDATE." -ForegroundColor Green
+Write-Host "Next: deploy with your usual script (default aarch64), ELFs stay local or come from CI artifacts." -ForegroundColor Green

@@ -43,7 +43,7 @@ if ($Target -eq "armv7-unknown-linux-gnueabihf" -or $Target -eq "aarch64-unknown
     $Stage = Join-Path $Root "dist\$Arch"
     New-Item -ItemType Directory -Force -Path $Stage | Out-Null
     Copy-Item $Bin (Join-Path $Stage "midi-engine") -Force
-    Write-Host "staged dist/$Arch/midi-engine (commit dist/$Arch so SET->UPDATE can install it)"
+    Write-Host "staged dist/$Arch/midi-engine (deploy copies into Pi bin/)"
 }
 
 ssh $PiHost "mkdir -p '$RemoteDir/bin' '$RemoteDir/presets'"

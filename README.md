@@ -148,9 +148,10 @@ python deploy_master.py          # deploy master
 python deploy/deploy-branch.py   # deploy the current checkout
 ```
 
-These overlay the repo, install committed engines (default **`dist/aarch64`**),
-and restart `jambox-engine` + `pidi-native`. Rebuild bins first with
-`.\deploy\build-pi-bins.ps1` when crates changed. See
+These overlay the repo, install staged engines (default **`dist/aarch64`**),
+and restart `jambox-engine` + `pidi-native`. Rebuild bins locally with
+`.\deploy\build-pi-bins.ps1` when crates changed, or download CI artifacts /
+release tarballs (`bins-aarch64-<sha>`). See
 [docs/AARCH64.md](docs/AARCH64.md). Pass `--arch armv7` only for a legacy
 32-bit Pi.
 
@@ -158,13 +159,12 @@ Cross-compile defaults to **aarch64** (Pi 4B). **SET→UPDATE** installs the
 stage dir matching the device (`dist/aarch64` or legacy `dist/armv7`). A green
 push to `master` that touches crates runs
 [`.github/workflows/build-pi-bins.yml`](.github/workflows/build-pi-bins.yml),
-which rebuilds `dist/aarch64` and commits it back so cloud-agent merges are
-OTA-ready. Manual rebuild:
+which publishes **`aarch64-bins`** workflow artifacts and a tagged release
+tarball — ELFs are not stored in git. Manual rebuild:
 
 ```bash
 ./deploy/build-pi-bins.sh                 # aarch64 (default)
 ARCHES=armv7 ./deploy/build-pi-bins.sh    # legacy Pi 2
-git add dist/aarch64 && git commit        # optional when CI commit-back will run
 ```
 
 SSH deploy still works the same way. Easiest linker path is Debian/WSL
@@ -177,7 +177,7 @@ SSH deploy still works the same way. Easiest linker path is Debian/WSL
 TARGET=aarch64-unknown-linux-gnu ./deploy/deploy.sh pi@<pi-ip>
 TARGET=armv7-unknown-linux-gnueabihf PI_DIST_ARCH=armv7 ./deploy/deploy.sh pi@<pi-ip>
 
-# Or scp already-committed engines (no cargo):
+# Or scp staged engines from dist/<arch> (no cargo):
 USE_STAGED=1 WITH_JAMBOX=1 ./deploy/deploy.sh pi@<pi-ip>
 
 # PowerShell

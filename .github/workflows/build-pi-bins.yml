@@ -24,8 +24,6 @@ on:
       - "deploy/ubuntu-arm64-ports.sh"
       - ".github/workflows/build-pi-bins.yml"
 
-# Bin commits use [skip ci] and do not match the path filters above
-# (dist/aarch64 is omitted on purpose) so they cannot loop.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
@@ -34,8 +32,6 @@ jobs:
   build:
     # Ubuntu 22.04 ships glibc 2.35 — older than Pi Bookworm 2.36, so binaries run.
     runs-on: ubuntu-22.04
-    permissions:
-      contents: write
     strategy:
       fail-fast: false
       matrix:
@@ -51,8 +47,6 @@ jobs:
               libdrm-dev:arm64
     steps:
       - uses: actions/checkout@v4
-        with:
-          persist-credentials: true
 
       - name: Install ${{ matrix.multiarch }} cross toolchain + SDL/ALSA
         run: |
@@ -85,68 +79,37 @@ jobs:
           path: dist/${{ matrix.arch }}/
           if-no-files-found: error
 
-  publish:
+  release:
     needs: build
-    if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
+    if: github.ref == 'refs/heads/master' && github.event_name == 'push'
     runs-on: ubuntu-22.04
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: true
-
-      - name: Download aarch64 bins
-        uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v4
         with:
           name: aarch64-bins
           path: dist/aarch64/
 
-      - name: Commit staged binaries to master
-        env:
-          BUILT_SHA: ${{ github.sha }}
+      - name: Pack aarch64 engines for release
         run: |
           set -euo pipefail
-          git fetch origin master
-          remote="$(git rev-parse origin/master)"
-          if [ "$remote" != "$BUILT_SHA" ]; then
-            echo "master moved past $BUILT_SHA (now $remote); skip commit-back"
-            echo "the newer run will publish bins for the current tree"
-            exit 0
-          fi
+          test -f dist/aarch64/midi-engine
+          test -f dist/aarch64/jambox-engine
+          test -f dist/aarch64/pidi-native
+          tar -czf "pi-aarch64-bins-${GITHUB_SHA}.tar.gz" -C dist/aarch64 .
 
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+      - name: Publish GitHub Release (engine tarball)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: bins-aarch64-${{ github.sha }}
+          name: Pi aarch64 engines (${{ github.sha }})
+          body: |
+            Cross-built `midi-engine`, `jambox-engine`, and `pidi-native` for Pi 4B / Bookworm.
+            Built from commit `${{ github.sha }}` by [.github/workflows/build-pi-bins.yml](.github/workflows/build-pi-bins.yml).
 
-          git add \
-            dist/aarch64/midi-engine dist/aarch64/jambox-engine dist/aarch64/pidi-native
-          if git diff --staged --quiet; then
-            echo "aarch64 ELFs match master — nothing to publish"
-            exit 0
-          fi
-          git add dist/aarch64/VERSION
-
-          MSG=$(printf '%s\n' \
-            "Rebuild Pi aarch64 engines from CI." \
-            "" \
-            "Built from ${BUILT_SHA} so SET→UPDATE can copy" \
-            "dist/aarch64/{midi-engine,jambox-engine,pidi-native} onto bin/." \
-            "" \
-            "[skip ci]")
-          git commit -m "$MSG"
-
-          if git push origin HEAD:refs/heads/master; then
-            echo "published dist/aarch64 to master"
-            exit 0
-          fi
-
-          echo "push rejected — checking why"
-          git fetch origin master
-          if [ "$(git rev-parse origin/master)" != "$BUILT_SHA" ]; then
-            echo "master moved during the build; skip (newer run publishes)"
-            exit 0
-          fi
-          echo "push failed while master is still $BUILT_SHA" >&2
-          echo "if branch protection blocks github-actions[bot], allow it to push" >&2
-          echo "or grant contents:write / a PAT that can update master" >&2
-          exit 1
+            Extract into `~/pi-midi-toolkit/dist/aarch64/` (or let SET→UPDATE install after the
+            OTA release fetch lands). The tarball includes `VERSION` with `git_sha`.
+          files: pi-aarch64-bins-${{ github.sha }}.tar.gz
+          prerelease: true
+          make_latest: false

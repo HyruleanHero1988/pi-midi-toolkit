@@ -605,7 +605,7 @@
         <tr><th>PWR</th><td>Show the LOW PWR / THROTTLE badge when the Pi reports under-voltage. Off by default — the badge is sticky after any sag this boot.</td></tr>
         <tr><th>WIFI</th><td>Join the saved NetworkManager profile or <code>.wifi-credentials</code>.</td></tr>
         <tr><th>FONT</th><td>RETRO bitmap vs SMOOTH TTF.</td></tr>
-        <tr><th>UPDATE</th><td>CHECK GitHub <code>master</code>, then overlay the repo and copy committed <code>dist/armv7</code> onto <code>bin/</code> (midi-engine, jambox-engine, pidi-native). Does not cargo-build on the Pi.</td></tr>
+        <tr><th>UPDATE</th><td>CHECK GitHub <code>master</code>, overlay the repo, then copy <code>dist/aarch64</code> or <code>dist/armv7</code> onto <code>bin/</code> (midi-engine, jambox-engine, pidi-native). Engines come from CI artifacts/releases or a prior deploy — not from git. Does not cargo-build on the Pi.</td></tr>
       </table>
     </section>
 

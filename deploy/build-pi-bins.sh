@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Cross-compile midi-engine + jambox-engine + pidi-native for Raspberry Pi
-# and stage them under dist/<arch>/ so they can be committed.
+# and stage them under dist/<arch>/ not committed; CI publishes artifacts).
 #
 # Architectures:
 #   aarch64 → aarch64-unknown-linux-gnu     → dist/aarch64 (Pi 4B / lab default)
@@ -22,7 +22,7 @@
 #   TARGET=aarch64-unknown-linux-gnu ./deploy/build-pi-bins.sh
 #
 # On master, GitHub Actions (.github/workflows/build-pi-bins.yml) runs this
-# script and commits dist/aarch64 so cloud-agent merges get OTA bins.
+# script and CI publishes dist/aarch64 as workflow artifacts + release tarballs.
 #
 # Env:
 #   ARCHES            comma list: armv7, aarch64 (default: aarch64 if TARGET unset)
@@ -299,7 +299,7 @@ build_one_arch() {
     return 1
   fi
 
-  log "done dist/$stage — commit so SET→UPDATE can install matching engines"
+  log "done dist/$stage — deploy or extract CI artifact; ELFs are not committed to git"
   return 0
 }
 

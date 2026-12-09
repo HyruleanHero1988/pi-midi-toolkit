@@ -1,7 +1,7 @@
 # Example cross-compile config for Raspberry Pi (armv7 and/or aarch64).
 #
 # Preferred: run the repo script (installs the linker when sudo is available,
-# stages dist/<arch> for git commit so SET→UPDATE can install the engines):
+# stages dist/<arch> for deploy / SET→UPDATE; ELFs come from CI artifacts too):
 #
 #   ./deploy/build-pi-bins.sh                      # armv7 (default)
 #   ARCHES=aarch64 ./deploy/build-pi-bins.sh

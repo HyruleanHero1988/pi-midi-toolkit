@@ -45,7 +45,7 @@ stage_for_target() {
   mkdir -p "$STAGE"
   cp "$src" "$STAGE/$name"
   chmod +x "$STAGE/$name"
-  echo "staged $STAGE/$name (commit dist/$PI_DIST_ARCH so SET→UPDATE can install it)"
+  echo "staged $STAGE/$name (deploy copies dist/$PI_DIST_ARCH → Pi bin/)"
 }
 
 if [[ -n "$USE_STAGED" ]]; then
