@@ -23,7 +23,9 @@ use std::path::{Path, PathBuf};
 /// Resolve the single user-data root and ensure the standard subdirs exist.
 pub fn data_root() -> PathBuf {
     let root = data_root_raw();
-    ensure_layout(&root);
+    if let Err(err) = ensure_layout(&root) {
+        tracing::warn!(%err, "data_root layout");
+    }
     root
 }
 
@@ -46,7 +48,7 @@ pub fn data_root_raw() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(".local/share/pidi"))
 }
 
-pub fn ensure_layout(root: &Path) {
+pub fn ensure_layout(root: &Path) -> Result<(), String> {
     for sub in [
         "songs",
         "phrases",
@@ -56,8 +58,10 @@ pub fn ensure_layout(root: &Path) {
         "track-library",
         "controllers",
     ] {
-        let _ = fs::create_dir_all(root.join(sub));
+        let path = root.join(sub);
+        fs::create_dir_all(&path).map_err(|e| format!("mkdir {}: {e}", path.display()))?;
     }
+    Ok(())
 }
 
 pub fn track_library_dir() -> PathBuf {
@@ -159,5 +163,15 @@ mod tests {
         assert_eq!(songs_dir(), PathBuf::from("/custom/songs"));
         std::env::remove_var("PIDI_SONGS_DIR");
         std::env::remove_var("PIDI_DATA_ROOT");
+    }
+
+    #[test]
+    fn ensure_layout_creates_subdirs() {
+        let _g = ENV_LOCK.lock().unwrap();
+        let root = std::env::temp_dir().join(format!("pidi-layout-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        ensure_layout(&root).unwrap();
+        assert!(root.join("songs").is_dir());
+        let _ = fs::remove_dir_all(&root);
     }
 }

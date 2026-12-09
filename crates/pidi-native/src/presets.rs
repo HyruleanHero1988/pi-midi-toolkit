@@ -87,37 +87,55 @@ fn slot_path_padded(dir: &Path, slot: usize) -> PathBuf {
     dir.join(format!("slot-{:02}.json", slot + 1))
 }
 
-pub fn load_slot(dir: &Path, slot: usize) -> Option<PresetSnapshot> {
+/// `Ok(None)` when no preset file exists; `Err` on unreadable or corrupt JSON.
+pub fn load_slot(dir: &Path, slot: usize) -> Result<Option<PresetSnapshot>, String> {
+    let mut read_err = None;
     for path in [slot_path(dir, slot), slot_path_padded(dir, slot)] {
-        if let Ok(raw) = fs::read_to_string(&path) {
-            if let Ok(p) = serde_json::from_str(&raw) {
-                return Some(p);
+        if !path.is_file() {
+            continue;
+        }
+        let raw = match fs::read_to_string(&path) {
+            Ok(raw) => raw,
+            Err(e) => {
+                read_err = Some(format!("read {}: {e}", path.display()));
+                continue;
             }
-        }
+        };
+        return serde_json::from_str(&raw)
+            .map(Some)
+            .map_err(|e| format!("preset corrupt: {e}"));
     }
-    None
+    if let Some(e) = read_err {
+        return Err(e);
+    }
+    Ok(None)
 }
 
-pub fn save_slot(dir: &Path, slot: usize, preset: &PresetSnapshot) -> bool {
-    if let Err(err) = fs::create_dir_all(dir) {
-        tracing::warn!(%err, "presets: mkdir failed");
-        return false;
-    }
+pub fn save_slot(dir: &Path, slot: usize, preset: &PresetSnapshot) -> Result<(), String> {
+    fs::create_dir_all(dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
     let path = slot_path(dir, slot);
-    match serde_json::to_string_pretty(preset) {
-        Ok(body) => fs::write(path, body).is_ok(),
-        Err(_) => false,
-    }
+    let body =
+        serde_json::to_string_pretty(preset).map_err(|e| format!("encode preset: {e}"))?;
+    fs::write(&path, body).map_err(|e| format!("write {}: {e}", path.display()))
 }
 
-pub fn delete_slot(dir: &Path, slot: usize) -> bool {
-    let mut ok = true;
+/// `Ok(true)` when a file was removed; `Ok(false)` when the slot was already empty.
+pub fn delete_slot(dir: &Path, slot: usize) -> Result<bool, String> {
+    let mut removed = false;
+    let mut last_err = None;
     for path in [slot_path(dir, slot), slot_path_padded(dir, slot)] {
-        if path.is_file() {
-            ok &= fs::remove_file(path).is_ok();
+        if !path.is_file() {
+            continue;
+        }
+        match fs::remove_file(&path) {
+            Ok(()) => removed = true,
+            Err(e) => last_err = Some(format!("delete {}: {e}", path.display())),
         }
     }
-    ok
+    if let Some(e) = last_err {
+        return Err(e);
+    }
+    Ok(removed)
 }
 
 pub fn list_occupied(dir: &Path) -> [bool; 8] {
@@ -139,8 +157,8 @@ mod tests {
         let mut p = PresetSnapshot::default();
         p.name = "TEST".into();
         p.morph = 0.25;
-        assert!(save_slot(&dir, 0, &p));
-        let loaded = load_slot(&dir, 0).unwrap();
+        assert!(save_slot(&dir, 0, &p).is_ok());
+        let loaded = load_slot(&dir, 0).unwrap().unwrap();
         assert_eq!(loaded.name, "TEST");
         assert!((loaded.morph - 0.25).abs() < 1e-6);
         let _ = fs::remove_dir_all(&dir);
@@ -155,8 +173,8 @@ mod tests {
         p.env_decay = 0.22;
         p.env_sustain = 0.33;
         p.release = 0.44;
-        assert!(save_slot(&dir, 2, &p));
-        let loaded = load_slot(&dir, 2).unwrap();
+        assert!(save_slot(&dir, 2, &p).is_ok());
+        let loaded = load_slot(&dir, 2).unwrap().unwrap();
         assert!((loaded.attack - 0.11).abs() < 1e-6);
         assert!((loaded.env_decay - 0.22).abs() < 1e-6);
         assert!((loaded.env_sustain - 0.33).abs() < 1e-6);
@@ -174,7 +192,7 @@ mod tests {
             r#"{"version":1,"name":"OLD","morph":0.2,"tone":0.3,"level":0.8,"attack":0.1,"release":0.2}"#,
         )
         .unwrap();
-        let loaded = load_slot(&dir, 0).unwrap();
+        let loaded = load_slot(&dir, 0).unwrap().unwrap();
         assert_eq!(loaded.name, "OLD");
         assert!(loaded.phrases.is_none());
         assert!(loaded.bpm.is_none());
@@ -204,8 +222,8 @@ mod tests {
         p.name = "KIT".into();
         p.bpm = Some(126.0);
         p.phrases = Some(phrases::snapshot_bank(&pads, 126.0));
-        assert!(save_slot(&dir, 1, &p));
-        let loaded = load_slot(&dir, 1).unwrap();
+        assert!(save_slot(&dir, 1, &p).is_ok());
+        let loaded = load_slot(&dir, 1).unwrap().unwrap();
         assert_eq!(loaded.name, "KIT");
         assert!((loaded.bpm.unwrap() - 126.0).abs() < 1e-6);
         let bank = phrases::bank_from_snapshot(loaded.phrases.as_deref().unwrap(), 126.0);
@@ -213,6 +231,16 @@ mod tests {
         assert!(bank[0].loop_mode);
         assert_eq!(bank[0].events[0].note, 36);
         assert!(bank[1].empty);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn corrupt_slot_returns_err_not_empty() {
+        let dir = std::env::temp_dir().join(format!("pidi-preset-bad-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(slot_path(&dir, 0), "{not json").unwrap();
+        assert!(load_slot(&dir, 0).unwrap_err().contains("corrupt"));
         let _ = fs::remove_dir_all(&dir);
     }
 }
