@@ -31,10 +31,12 @@ pub enum UiMode {
     Log,
     Wave,
     Settings,
+    /// Finger-drumming practice (click, call/response, timing score).
+    Practice,
 }
 
 impl UiMode {
-    pub const ALL: [UiMode; 26] = [
+    pub const ALL: [UiMode; 27] = [
         UiMode::Home,
         UiMode::Synth,
         UiMode::Fm,
@@ -61,6 +63,7 @@ impl UiMode {
         UiMode::Log,
         UiMode::Wave,
         UiMode::Settings,
+        UiMode::Practice,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -91,6 +94,7 @@ impl UiMode {
             Self::Log => "LOG",
             Self::Wave => "WAV",
             Self::Settings => "SET",
+            Self::Practice => "PRC",
         }
     }
 
@@ -122,6 +126,7 @@ impl UiMode {
             Self::Log => "LOG",
             Self::Wave => "WAVE",
             Self::Settings => "SETTINGS",
+            Self::Practice => "PRACTICE",
         }
     }
 
@@ -140,7 +145,7 @@ mod tests {
 
     #[test]
     fn all_modes_round_trip() {
-        assert_eq!(UiMode::ALL.len(), 26);
+        assert_eq!(UiMode::ALL.len(), 27);
         for (i, mode) in UiMode::ALL.iter().enumerate() {
             assert_eq!(UiMode::from_index(i), Some(*mode));
             assert_eq!(mode.index(), i);

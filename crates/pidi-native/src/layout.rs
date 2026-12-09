@@ -27,7 +27,7 @@ pub const JAM_MODES: [UiMode; 6] = [
 
 /// Home grid entries (5-col). LOG / PORTS live under Settings.
 /// Shipping order is the default; users can reorder via Home EDIT.
-pub const HOME_TILES: [(UiMode, &'static str, u32); 22] = [
+pub const HOME_TILES: [(UiMode, &'static str, u32); 23] = [
     (UiMode::Synth, "SYNTH", 0x458588),
     (UiMode::Fm, "FM", 0x8ec07c),
     (UiMode::Br, "BR", 0x7c6f64),
@@ -39,6 +39,7 @@ pub const HOME_TILES: [(UiMode, &'static str, u32); 22] = [
     (UiMode::Kaoss, "KAOSS", 0xfe8019),
     (UiMode::Chords, "CHORDS", 0xcc241d),
     (UiMode::Arp, "ARP", 0xd65d0e),
+    (UiMode::Practice, "PRACTICE", 0x98971a),
     (UiMode::Songs, "SONGS", 0x689d6a),
     (UiMode::Library, "LIBRARY", 0x83a598),
     (UiMode::Presets, "PRESETS", 0x7399a1),
@@ -434,6 +435,17 @@ pub enum Hit {
     ArpDel,
     ArpKeyOctDown,
     ArpKeyOctUp,
+    PracticeStartStop,
+    PracticePresetPrev,
+    PracticePresetNext,
+    PracticeBpmDown,
+    PracticeBpmUp,
+    PracticeSubdiv,
+    PracticeClickDown,
+    PracticeClickUp,
+    PracticeCountIn,
+    /// On-screen practice pad: Kick / Snare / Hat (0..2).
+    PracticePad(usize),
     WaveVizSetup,
     WaveVizDone,
     WaveVizHistory,
@@ -3210,6 +3222,80 @@ impl Layout {
         }
     }
 
+    pub fn practice_banner(&self) -> Rect {
+        Rect {
+            x: self.content.x + 8,
+            y: self.content.y + 6,
+            w: self.content.w - 16,
+            h: 44,
+        }
+    }
+
+    pub fn practice_row(&self, row: usize, index: usize, count: usize) -> Rect {
+        let n = count.max(1) as i32;
+        let w = (self.content.w - 16) / n;
+        let y0 = self.practice_banner().y + self.practice_banner().h + 8;
+        Rect {
+            x: self.content.x + 8 + (index as i32).min(n - 1) * w,
+            y: y0 + (row as i32) * 48,
+            w: w - 4,
+            h: 42,
+        }
+    }
+
+    pub fn practice_pad(&self, index: usize) -> Rect {
+        let n = 3i32;
+        let w = (self.content.w - 16) / n;
+        let y = self.practice_row(3, 0, 1).y + 52;
+        let h = (self.content.y + self.content.h - 8 - y).max(72);
+        Rect {
+            x: self.content.x + 8 + (index as i32).min(n - 1) * w,
+            y,
+            w: w - 4,
+            h,
+        }
+    }
+
+    fn hit_practice(&self, px: i32, py: i32) -> Hit {
+        // Row 0: preset − / name / +
+        if self.practice_row(0, 0, 3).contains(px, py) {
+            return Hit::PracticePresetPrev;
+        }
+        if self.practice_row(0, 2, 3).contains(px, py) {
+            return Hit::PracticePresetNext;
+        }
+        // Row 1: BPM− / subdiv / BPM+
+        if self.practice_row(1, 0, 3).contains(px, py) {
+            return Hit::PracticeBpmDown;
+        }
+        if self.practice_row(1, 1, 3).contains(px, py) {
+            return Hit::PracticeSubdiv;
+        }
+        if self.practice_row(1, 2, 3).contains(px, py) {
+            return Hit::PracticeBpmUp;
+        }
+        // Row 2: click− / count-in / click+
+        if self.practice_row(2, 0, 3).contains(px, py) {
+            return Hit::PracticeClickDown;
+        }
+        if self.practice_row(2, 1, 3).contains(px, py) {
+            return Hit::PracticeCountIn;
+        }
+        if self.practice_row(2, 2, 3).contains(px, py) {
+            return Hit::PracticeClickUp;
+        }
+        // Row 3: start/stop (full width)
+        if self.practice_row(3, 0, 1).contains(px, py) {
+            return Hit::PracticeStartStop;
+        }
+        for i in 0..3 {
+            if self.practice_pad(i).contains(px, py) {
+                return Hit::PracticePad(i);
+            }
+        }
+        Hit::None
+    }
+
     pub fn arp_order(&self, index: usize) -> Rect {
         let n = 6i32;
         let w = (self.content.w - 16) / n;
@@ -3492,6 +3578,7 @@ impl Layout {
             UiMode::Ports => self.hit_map(px, py),
             UiMode::Chords => self.hit_chords(px, py),
             UiMode::Arp => self.hit_arp(px, py),
+            UiMode::Practice => self.hit_practice(px, py),
             UiMode::Wave => Hit::None,
         }
     }
@@ -6946,6 +7033,27 @@ mod tests {
             layout.seq_backbone_grid_step_row_at(right_px, cell.y + cell.h / 2),
             Some((crate::seq::BACKBONE_GRID_STEPS - 1, kick_row)),
             "right grid margin must hit last step"
+        );
+    }
+
+    #[test]
+    fn practice_page_hits_start_and_pads() {
+        let layout = Layout::new();
+        assert!(home_tile_meta(UiMode::Practice).is_some());
+        let go = layout.practice_row(3, 0, 1);
+        assert_eq!(
+            layout.hit(UiMode::Practice, go.x + 4, go.y + 4),
+            Hit::PracticeStartStop
+        );
+        let kick = layout.practice_pad(0);
+        assert_eq!(
+            layout.hit(UiMode::Practice, kick.x + 4, kick.y + 4),
+            Hit::PracticePad(0)
+        );
+        let bpm_up = layout.practice_row(1, 2, 3);
+        assert_eq!(
+            layout.hit(UiMode::Practice, bpm_up.x + 4, bpm_up.y + 4),
+            Hit::PracticeBpmUp
         );
     }
 }
