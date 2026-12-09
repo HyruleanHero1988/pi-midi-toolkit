@@ -5479,6 +5479,14 @@ impl NativeModel {
                 );
                 self.mark_dirty();
             }
+            Hit::ChromeBpm => {
+                self.tap_ui(slot, id, gesture, px, py);
+                if self.kaoss_bpm_open {
+                    // Already on the shared tempo sheet — ignore strip re-taps.
+                } else {
+                    self.open_kaoss_bpm();
+                }
+            }
             Hit::PadsOut => {
                 self.tap_ui(slot, id, gesture, px, py);
                 self.pads_out = self.pads_out.cycle();
@@ -6326,11 +6334,8 @@ impl NativeModel {
                     surface: Surface::UiTap,
                     gate_on: false,
                 };
-                self.seq.nudge_bpm(1.0);
-                outbox.tempo(self.seq.bpm);
-                self.bpm = self.seq.bpm;
-                self.status_line = self.seq.status.clone();
-                self.mark_dirty();
+                // Shared global tempo (same sheet as chrome BPM / Kaoss).
+                self.nudge_kaoss_bpm(1.0, outbox);
             }
             Hit::SeqBpmDown => {
                 self.fingers[slot] = Finger {
@@ -6344,11 +6349,7 @@ impl NativeModel {
                     surface: Surface::UiTap,
                     gate_on: false,
                 };
-                self.seq.nudge_bpm(-1.0);
-                outbox.tempo(self.seq.bpm);
-                self.bpm = self.seq.bpm;
-                self.status_line = self.seq.status.clone();
-                self.mark_dirty();
+                self.nudge_kaoss_bpm(-1.0, outbox);
             }
             Hit::SeqBackboneGridMode => {
                 self.tap_ui(slot, id, gesture, px, py);
@@ -9131,11 +9132,8 @@ impl NativeModel {
     }
 
     fn record_bpm(&self) -> f32 {
-        if self.seq.is_recording() {
-            self.seq.bpm
-        } else {
-            self.bpm
-        }
+        // One global tempo: model.bpm and seq.bpm stay mirrored via commit/nudge.
+        self.bpm
     }
 
     fn lock_repeat_owner(note: u8) -> u32 {
@@ -10606,6 +10604,7 @@ impl NativeModel {
     }
 
     fn commit_kaoss_bpm(&mut self, bpm: f32, outbox: &mut Outbox) {
+        // Single jam tempo shared by SEQ, drum note-repeat, Kaoss gate, and Arp.
         self.bpm = bpm.clamp(KAOSS_BPM_MIN, KAOSS_BPM_MAX);
         self.seq.bpm = self.bpm;
         outbox.tempo(self.bpm);
@@ -21980,6 +21979,18 @@ mod tests {
 
         let mut model = model_on_kaoss();
         let mut out = Outbox::new();
+        // Global chrome: status strip opens the same tempo sheet from Drums.
+        model.set_mode(UiMode::Drums);
+        let bar = model.layout.status_bar;
+        assert_eq!(
+            model.layout.hit(UiMode::Drums, bar.x + 40, bar.y + 4),
+            Hit::ChromeBpm
+        );
+        tap(&mut model, 90, bar, &mut out);
+        assert!(model.kaoss_bpm_open);
+        assert_eq!(model.mode, UiMode::Drums, "tempo sheet keeps current mode");
+        model.close_kaoss_bpm();
+        model.set_mode(UiMode::Kaoss);
         let bpm_btn = model.layout.kaoss_bpm;
         tap(&mut model, 1, bpm_btn, &mut out);
         assert!(model.kaoss_bpm_open);

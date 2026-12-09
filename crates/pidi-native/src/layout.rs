@@ -150,6 +150,8 @@ pub enum Hit {
     PadsSynth,
     PadsOut,
     ClipQuantize,
+    /// Tap the top status strip to open the shared global BPM sheet.
+    ChromeBpm,
     HomeTile(UiMode),
     /// Toggle home-tile layout editor (EDIT / DONE).
     HomeEdit,
@@ -3466,6 +3468,11 @@ impl Layout {
             }
             return Hit::None;
         }
+        // Always-visible transport: status strip opens the shared BPM sheet
+        // on modes that share SEQ / note-repeat / Kaoss / Arp tempo.
+        if self.status_bar.contains(px, py) && Self::chrome_bpm_modes(mode) {
+            return Hit::ChromeBpm;
+        }
         match mode {
             UiMode::Kaoss => self.hit_kaoss(px, py),
             UiMode::Pads => self.hit_pads(px, py),
@@ -3494,6 +3501,20 @@ impl Layout {
             UiMode::Arp => self.hit_arp(px, py),
             UiMode::Wave => Hit::None,
         }
+    }
+
+    /// Modes where the status strip is a global BPM control.
+    pub fn chrome_bpm_modes(mode: UiMode) -> bool {
+        matches!(
+            mode,
+            UiMode::Kaoss
+                | UiMode::Seq
+                | UiMode::SeqGrid
+                | UiMode::Arp
+                | UiMode::Drums
+                | UiMode::Pads
+                | UiMode::Chords
+        )
     }
 
     /// ±10 / ±5 / ±1 on the tempo sheet. `step` is 10, 5, or 1.

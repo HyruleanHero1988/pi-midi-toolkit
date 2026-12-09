@@ -554,6 +554,14 @@ pub fn build(model: &NativeModel) -> Scene {
         draw_wifi_keyboard(&mut scene, model);
     } else if model.wifi_panel_open {
         draw_wifi_panel(&mut scene, model);
+    } else if model.kaoss_bpm_open {
+        // Shared global BPM sheet — available from any tempo-sensitive mode
+        // via the status strip (not Kaoss-only).
+        if model.kaoss_bpm_numpad {
+            draw_kaoss_bpm_numpad(&mut scene, model);
+        } else {
+            draw_kaoss_bpm_sheet(&mut scene, model);
+        }
     } else {
         match model.mode {
             UiMode::Kaoss => draw_kaoss(&mut scene, model),
@@ -1038,14 +1046,14 @@ fn draw_lightning_bolt(scene: &mut Scene, x: f32, y: f32, color: u32) {
 
 fn chrome_status(model: &NativeModel) -> String {
     // Short live readout for the status strip — long hints use status_line in content.
+    if model.kaoss_bpm_open {
+        if !model.status_line.is_empty() {
+            return model.status_line.chars().take(18).collect();
+        }
+        return "TEMPO".into();
+    }
     match model.mode {
         UiMode::Kaoss => {
-            if model.kaoss_bpm_open {
-                if !model.status_line.is_empty() {
-                    return model.status_line.chars().take(18).collect();
-                }
-                return "TEMPO".into();
-            }
             if model.kaoss_settings_open {
                 return "SETTINGS".into();
             }
@@ -1092,7 +1100,11 @@ fn chrome_status(model: &NativeModel) -> String {
         ),
         UiMode::Synth if model.synth_vib_open => "VIB".into(),
         UiMode::Drums if model.kit_edit_open => "WAVE".into(),
-        UiMode::Drums if model.kit_repeat_open => "REPEAT".into(),
+        UiMode::Drums if model.kit_repeat_open => {
+            format!("{:.0} BPM REPEAT", model.bpm)
+        }
+        UiMode::Drums => format!("{:.0} BPM", model.bpm),
+        UiMode::Pads => format!("{:.0} BPM", model.bpm),
         UiMode::Fx => {
             if model.status_line.is_empty() {
                 "FX".into()
@@ -1168,14 +1180,7 @@ fn draw_kaoss(scene: &mut Scene, model: &NativeModel) {
         return;
     }
 
-    if model.kaoss_bpm_open {
-        if model.kaoss_bpm_numpad {
-            draw_kaoss_bpm_numpad(scene, model);
-        } else {
-            draw_kaoss_bpm_sheet(scene, model);
-        }
-        return;
-    }
+    // BPM sheet is drawn at the top-level scene path (global chrome).
 
     if model.kaoss_settings_open {
         draw_kaoss_settings(scene, model);
