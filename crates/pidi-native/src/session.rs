@@ -313,6 +313,12 @@ pub struct SessionState {
     pub input_bypass: bool,
     #[serde(default)]
     pub kaoss_show_all: bool,
+    /// Pad X usable-span preset index (`kaoss_ui::AXIS_SPAN_PRESETS`). Missing → FULL.
+    #[serde(default)]
+    pub kaoss_x_span: u8,
+    /// Pad Y usable-span preset index. Missing → FULL.
+    #[serde(default)]
+    pub kaoss_y_span: u8,
     /// PROG picker filter chip: "note" | "fx" | "midi" | "all". Missing → note.
     #[serde(default = "default_kaoss_prog_filter")]
     pub kaoss_prog_filter: String,
@@ -713,6 +719,8 @@ impl Default for SessionState {
             kaoss_punch_link: None,
             input_bypass: false,
             kaoss_show_all: false,
+            kaoss_x_span: 0,
+            kaoss_y_span: 0,
             kaoss_prog_filter: default_kaoss_prog_filter(),
             kaoss_channel: 0,
             vibrato_always: 0.0,

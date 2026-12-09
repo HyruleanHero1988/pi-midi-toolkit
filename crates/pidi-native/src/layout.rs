@@ -263,6 +263,10 @@ pub enum Hit {
     KaossChannel,
     KaossSettings,
     KaossWipeFx,
+    /// Pad X usable-span preset index (see `kaoss_ui::AXIS_SPAN_PRESETS`).
+    KaossXRange(u8),
+    /// Pad Y usable-span preset index.
+    KaossYRange(u8),
     /// KAOSS SET pad-FX destination: 0 = voice, 1 = drums, 2 = both.
     KaossFxDest(u8),
     KaossViz,
@@ -2075,12 +2079,14 @@ impl Layout {
     pub const KAOSS_SET_WIPE_Y: i32 = 52;
     pub const KAOSS_SET_FX_Y: i32 = 108;
     pub const KAOSS_SET_SHOW_ALL_Y: i32 = 164;
-    pub const KAOSS_SET_AXES_Y: i32 = 220;
-    pub const KAOSS_SET_VIZ_Y: i32 = 288;
-    pub const KAOSS_SET_COLOR_Y: i32 = 344;
-    pub const KAOSS_SET_GRID_Y: i32 = 412;
-    pub const KAOSS_SET_OUT_Y: i32 = 480;
-    pub const KAOSS_SET_CHANNEL_Y: i32 = 552;
+    pub const KAOSS_SET_X_RANGE_Y: i32 = 220;
+    pub const KAOSS_SET_Y_RANGE_Y: i32 = 288;
+    pub const KAOSS_SET_AXES_Y: i32 = 356;
+    pub const KAOSS_SET_VIZ_Y: i32 = 424;
+    pub const KAOSS_SET_COLOR_Y: i32 = 480;
+    pub const KAOSS_SET_GRID_Y: i32 = 548;
+    pub const KAOSS_SET_OUT_Y: i32 = 616;
+    pub const KAOSS_SET_CHANNEL_Y: i32 = 688;
 
     pub fn kaoss_settings_content_h(&self) -> i32 {
         // Channel grid sits under the MIDI-channel label.
@@ -2123,6 +2129,19 @@ impl Layout {
             x: full.x + i * (third + 8),
             y: full.y,
             w: third,
+            h: full.h,
+        }
+    }
+
+    pub fn kaoss_settings_quarter_row(&self, y_off: i32, scroll: i32, index: usize, h: i32) -> Rect {
+        let full = self.kaoss_settings_row(y_off, scroll, h);
+        let n = 4i32;
+        let i = (index as i32).rem_euclid(n);
+        let q = (full.w - 8 * (n - 1)) / n;
+        Rect {
+            x: full.x + i * (q + 8),
+            y: full.y,
+            w: q,
             h: full.h,
         }
     }
@@ -2248,6 +2267,20 @@ impl Layout {
             .contains(px, py)
         {
             return Hit::KaossShowAll;
+        }
+        for i in 0..crate::kaoss_ui::axis_span_count() {
+            if self
+                .kaoss_settings_quarter_row(Self::KAOSS_SET_X_RANGE_Y, scroll, i, 48)
+                .contains(px, py)
+            {
+                return Hit::KaossXRange(i as u8);
+            }
+            if self
+                .kaoss_settings_quarter_row(Self::KAOSS_SET_Y_RANGE_Y, scroll, i, 48)
+                .contains(px, py)
+            {
+                return Hit::KaossYRange(i as u8);
+            }
         }
         if self
             .kaoss_settings_half_row(Self::KAOSS_SET_AXES_Y, scroll, true, 48)

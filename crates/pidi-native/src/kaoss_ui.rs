@@ -652,6 +652,41 @@ pub const BEND_CENTER_DEADZONE: f32 = jambox_core::BEND_CENTER_DEADZONE;
 /// Bottom rest band for VIB (and similar 0-at-rest Y maps), in pad-Y units.
 pub const ZERO_REST_DEADZONE: f32 = 0.08;
 
+/// Pad-axis usable span presets (lo, hi) in pad units 0..1.
+/// Touch inside `[lo, hi]` maps to the full musical 0..1 for that axis.
+pub const AXIS_SPAN_PRESETS: &[(&str, f32, f32)] = &[
+    ("FULL", 0.0, 1.0),
+    ("INNER", 0.15, 0.85),
+    ("HALF A", 0.0, 0.5),
+    ("HALF B", 0.5, 1.0),
+];
+
+pub fn axis_span_count() -> usize {
+    AXIS_SPAN_PRESETS.len()
+}
+
+pub fn axis_span_label(index: usize) -> &'static str {
+    AXIS_SPAN_PRESETS[index % AXIS_SPAN_PRESETS.len()].0
+}
+
+pub fn axis_span_bounds(index: usize) -> (f32, f32) {
+    let (_, lo, hi) = AXIS_SPAN_PRESETS[index % AXIS_SPAN_PRESETS.len()];
+    (lo, hi)
+}
+
+/// Map a raw pad axis through a usable span into 0..1.
+pub fn remap_axis_span(v: f32, lo: f32, hi: f32) -> f32 {
+    let lo = lo.clamp(0.0, 1.0);
+    let hi = hi.clamp(0.0, 1.0).max(lo + 0.05);
+    ((v.clamp(0.0, 1.0) - lo) / (hi - lo)).clamp(0.0, 1.0)
+}
+
+pub fn remap_pad_xy(x: f32, y: f32, x_span: usize, y_span: usize) -> (f32, f32) {
+    let (xlo, xhi) = axis_span_bounds(x_span);
+    let (ylo, yhi) = axis_span_bounds(y_span);
+    (remap_axis_span(x, xlo, xhi), remap_axis_span(y, ylo, yhi))
+}
+
 /// Half-width of the FX PAN rest band around the pad midline (center = both).
 pub const SWEEP_CENTER_DEADZONE: f32 = 0.08;
 
@@ -1032,6 +1067,17 @@ mod tests {
                 note_prog.id, effect
             );
         }
+    }
+
+    #[test]
+    fn axis_span_half_a_maps_left_edge_to_full_range() {
+        let (x, y) = remap_pad_xy(0.0, 0.25, 2, 2); // HALF A on both
+        assert!((x - 0.0).abs() < 1e-4);
+        assert!((y - 0.5).abs() < 1e-4);
+        let (x2, _) = remap_pad_xy(0.5, 0.0, 2, 0);
+        assert!((x2 - 1.0).abs() < 1e-4, "left-half right edge → 1.0, got {x2}");
+        let (xf, yf) = remap_pad_xy(0.3, 0.7, 0, 0);
+        assert!((xf - 0.3).abs() < 1e-4 && (yf - 0.7).abs() < 1e-4);
     }
 
     #[test]

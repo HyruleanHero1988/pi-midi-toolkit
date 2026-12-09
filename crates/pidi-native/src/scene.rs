@@ -1613,6 +1613,32 @@ fn draw_kaoss_settings(scene: &mut Scene, model: &NativeModel) {
         2,
     );
 
+    scene.text(
+        c.x + 8,
+        c.y + Layout::KAOSS_SET_X_RANGE_Y - 16 - scroll,
+        "X RANGE",
+        0xa89984,
+    );
+    for i in 0..kaoss_ui::axis_span_count() {
+        let cell = layout.kaoss_settings_quarter_row(Layout::KAOSS_SET_X_RANGE_Y, scroll, i, 48);
+        let on = model.kaoss_x_span as usize == i;
+        scene.button(cell, if on { 0x458588 } else { 0x3c3836 });
+        scene.text_centered(cell, kaoss_ui::axis_span_label(i), 0xffffff, 2);
+    }
+
+    scene.text(
+        c.x + 8,
+        c.y + Layout::KAOSS_SET_Y_RANGE_Y - 16 - scroll,
+        "Y RANGE",
+        0xa89984,
+    );
+    for i in 0..kaoss_ui::axis_span_count() {
+        let cell = layout.kaoss_settings_quarter_row(Layout::KAOSS_SET_Y_RANGE_Y, scroll, i, 48);
+        let on = model.kaoss_y_span as usize == i;
+        scene.button(cell, if on { 0x458588 } else { 0x3c3836 });
+        scene.text_centered(cell, kaoss_ui::axis_span_label(i), 0xffffff, 2);
+    }
+
     let axes = layout.kaoss_settings_half_row(Layout::KAOSS_SET_AXES_Y, scroll, true, 48);
     scene.button(
         axes,
