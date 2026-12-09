@@ -32,6 +32,7 @@ mod kaoss;
 mod tempo_fx;
 mod mix;
 mod osc;
+mod practice;
 mod punch;
 mod repeat;
 mod seq_cue;
@@ -140,6 +141,14 @@ pub use kaoss::{
 pub use repeat::{
     hw_repeat_owner, note_from_hw_repeat_owner, RepeatDivision, RepeatEvent, RepeatRack,
     HW_REPEAT_OWNER_BASE, MAX_REPEAT_EVENTS_PER_BLOCK, MAX_REPEAT_LANES,
+};
+pub use practice::{
+    grade_error_ms, practice_preset, PracticeEngine, PracticeEvent, PracticePhase,
+    PracticePreset, PracticeStatus, PracticeSubdivision, TimingGrade, CALL_BARS,
+    DEFAULT_BPM as PRACTICE_DEFAULT_BPM, DEFAULT_CLICK_VOLUME as PRACTICE_DEFAULT_CLICK_VOLUME,
+    DEFAULT_COUNT_IN_BARS as PRACTICE_DEFAULT_COUNT_IN, GREEN_WINDOW_MS, LADDER_CLEAN_NEEDED,
+    LADDER_DOWN_BPM, LADDER_UP_BPM, NOTE_HAT, NOTE_KICK, NOTE_SNARE, PRACTICE_PRESETS,
+    PRESET_COUNT as PRACTICE_PRESET_COUNT, RESPONSE_BARS, YELLOW_WINDOW_MS,
 };
 pub use seq_cue::SeqCueClick;
 pub use track_preview::TrackPreview;
