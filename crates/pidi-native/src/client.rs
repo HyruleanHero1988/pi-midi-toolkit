@@ -489,11 +489,31 @@ impl Outbox {
         });
     }
 
+    /// Decode a short clip into a Bank B sampler slot. Empty `path` clears.
+    pub fn dj_sample_load(&mut self, slot: u8, path: &Path, title: &str) {
+        self.reliable.push_back(Request::DjSampleLoad {
+            slot,
+            path: path.to_string_lossy().into_owned(),
+            title: title.to_string(),
+        });
+    }
+
     pub fn dj_pad(&mut self, deck: u8, button: jambox_core::DjButton, down: bool) {
         self.reliable.push_back(Request::DjPad {
             deck,
             button: button.wire().to_string(),
             down,
+        });
+    }
+
+    pub fn dj_sample_pad(&mut self, slot: u8, down: bool) {
+        self.reliable.push_back(Request::DjSamplePad { slot, down });
+    }
+
+    pub fn dj_sample_mode(&mut self, slot: u8, mode: jambox_core::DjSampleMode) {
+        self.reliable.push_back(Request::DjSampleMode {
+            slot,
+            mode: mode.wire().to_string(),
         });
     }
 

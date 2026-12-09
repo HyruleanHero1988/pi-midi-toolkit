@@ -84,6 +84,8 @@ impl DjButton {
 pub enum DjParam {
     Crossfader,
     Master,
+    /// Shared Bank B sampler level (touch / `dj_param`; not on K1–K8).
+    Sampler,
     Level(u8),
     Filter(u8),
     Tempo(u8),
@@ -95,6 +97,7 @@ impl DjParam {
         match name {
             "xfade" | "crossfader" => Some(Self::Crossfader),
             "master" => Some(Self::Master),
+            "sampler" => Some(Self::Sampler),
             "level" => Some(Self::Level(deck)),
             "filter" => Some(Self::Filter(deck)),
             "tempo" => Some(Self::Tempo(deck)),
@@ -106,6 +109,7 @@ impl DjParam {
         match self {
             Self::Level(_) => DJ_DEFAULT_LEVEL,
             Self::Master => DJ_DEFAULT_MASTER,
+            Self::Sampler => crate::dj_sampler::DJ_DEFAULT_SAMPLER,
             Self::Crossfader | Self::Filter(_) | Self::Tempo(_) => 0.5,
         }
     }
@@ -115,6 +119,7 @@ impl DjParam {
         match self {
             Self::Crossfader => ("xfade", 0),
             Self::Master => ("master", 0),
+            Self::Sampler => ("sampler", 0),
             Self::Level(d) => ("level", d),
             Self::Filter(d) => ("filter", d),
             Self::Tempo(d) => ("tempo", d),
@@ -161,6 +166,16 @@ pub enum DjCommand {
         deck: u8,
         button: DjButton,
         down: bool,
+    },
+    /// Bank B sampler pad (slot 0..7).
+    SamplePad {
+        slot: u8,
+        down: bool,
+    },
+    /// Per-slot launch mode (`oneshot` / `gate` / `loop`).
+    SampleMode {
+        slot: u8,
+        mode: crate::dj_sampler::DjSampleMode,
     },
     Param {
         param: DjParam,
@@ -346,13 +361,13 @@ fn hermite(t: f32, y0: f32, y1: f32, y2: f32, y3: f32) -> f32 {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct Smoothed {
-    value: f32,
-    target: f32,
+pub(crate) struct Smoothed {
+    pub(crate) value: f32,
+    pub(crate) target: f32,
 }
 
 impl Smoothed {
-    fn new(v: f32) -> Self {
+    pub(crate) fn new(v: f32) -> Self {
         Self {
             value: v,
             target: v,
@@ -360,12 +375,12 @@ impl Smoothed {
     }
 
     #[inline]
-    fn step(&mut self, a: f32) -> f32 {
+    pub(crate) fn step(&mut self, a: f32) -> f32 {
         self.value += a * (self.target - self.value);
         self.value
     }
 
-    fn snap(&mut self) {
+    pub(crate) fn snap(&mut self) {
         self.value = self.target;
     }
 }
@@ -524,6 +539,7 @@ pub struct DjStatus {
     pub decks: [DjDeckStatus; DJ_DECKS],
     pub crossfader: f32,
     pub master: f32,
+    pub sampler: crate::dj_sampler::DjSamplerStatus,
 }
 
 #[derive(Debug, Clone)]
@@ -773,13 +789,14 @@ impl DjDeck {
     }
 }
 
-/// Both decks plus crossfader and master. Lives inside the engine.
+/// Both decks plus crossfader, master, and the Bank B sampler.
 #[derive(Debug, Clone)]
 pub struct DjMixer {
     sr: f32,
     decks: [DjDeck; DJ_DECKS],
     crossfader: Smoothed,
     master: Smoothed,
+    sampler: crate::dj_sampler::DjSampler,
     clock: u64,
     status: DjStatus,
 }
@@ -791,6 +808,7 @@ impl DjMixer {
             decks: [DjDeck::new(sample_rate), DjDeck::new(sample_rate)],
             crossfader: Smoothed::new(0.5),
             master: Smoothed::new(DJ_DEFAULT_MASTER),
+            sampler: crate::dj_sampler::DjSampler::new(),
             clock: 0,
             status: DjStatus::default(),
         }
@@ -815,7 +833,11 @@ impl DjMixer {
     }
 
     pub fn is_idle(&self) -> bool {
-        self.decks.iter().all(|d| !d.audible())
+        self.decks.iter().all(|d| !d.audible()) && self.sampler.is_idle()
+    }
+
+    pub fn sampler(&self) -> &crate::dj_sampler::DjSampler {
+        &self.sampler
     }
 
     /// Swap a deck's track. Returns the previous one so the caller can free it
@@ -842,6 +864,15 @@ impl DjMixer {
         old
     }
 
+    /// Swap a sampler slot's PCM. Returns the previous buffer for off-audio free.
+    pub fn set_sample(
+        &mut self,
+        slot: usize,
+        pcm: Option<Arc<Vec<f32>>>,
+    ) -> Option<Arc<Vec<f32>>> {
+        self.sampler.set_pcm(slot, pcm)
+    }
+
     pub fn apply(&mut self, command: DjCommand) {
         self.apply_inner(command);
         self.publish_status();
@@ -856,6 +887,14 @@ impl DjMixer {
             }
             DjCommand::Seek { deck, pos } => self.seek(deck as usize, pos),
             DjCommand::TempoNudge { deck, delta } => self.nudge_tempo(deck as usize, delta),
+            DjCommand::SamplePad { slot, down } => {
+                self.sampler
+                    .trigger((slot as usize).min(crate::dj_sampler::DJ_SAMPLER_SLOTS - 1), down);
+            }
+            DjCommand::SampleMode { slot, mode } => {
+                self.sampler
+                    .set_mode((slot as usize).min(crate::dj_sampler::DJ_SAMPLER_SLOTS - 1), mode);
+            }
             DjCommand::Pad { deck, button, down } => {
                 let deck = (deck as usize).min(DJ_DECKS - 1);
                 match button {
@@ -881,6 +920,7 @@ impl DjMixer {
         match param {
             DjParam::Crossfader => self.crossfader.target = value,
             DjParam::Master => self.master.target = value,
+            DjParam::Sampler => self.sampler.set_level(value),
             DjParam::Level(d) => self.decks[(d as usize).min(DJ_DECKS - 1)].level.target = value,
             DjParam::Filter(d) => self.decks[(d as usize).min(DJ_DECKS - 1)].filter.set(value),
             DjParam::Tempo(d) => {
@@ -1267,6 +1307,10 @@ impl DjMixer {
         self.crossfader = xf_a;
         self.master = master;
 
+        // Bank B one-shots sit over the decks, before the soft clip.
+        self.sampler
+            .mix(out_l, out_r, param_a, sr, master_gain(self.master.target));
+
         if !self.is_idle() {
             for i in 0..n {
                 out_l[i] = soft_limit(out_l[i]);
@@ -1282,6 +1326,7 @@ impl DjMixer {
         let mut status = DjStatus {
             crossfader: self.crossfader.target,
             master: self.master.target,
+            sampler: self.sampler.status(),
             ..DjStatus::default()
         };
         for (i, d) in self.decks.iter().enumerate() {
@@ -2416,7 +2461,7 @@ mod tests {
         assert_eq!(dj_pad_for_note(36), Some((1, DjButton::Play)));
         assert_eq!(dj_pad_for_note(39), Some((1, DjButton::Loop)));
         assert_eq!(dj_pad_for_note(35), None);
-        assert_eq!(dj_pad_for_note(44), None);
+        assert_eq!(dj_pad_for_note(44), None); // Bank B → sampler, not decks
         // Screen top row = pads 5–8 (deck A), bottom row = pads 1–4 (deck B).
         assert_eq!(dj_grid_cell(0), Some((0, DjButton::Play)));
         assert_eq!(dj_grid_cell(4), Some((1, DjButton::Play)));

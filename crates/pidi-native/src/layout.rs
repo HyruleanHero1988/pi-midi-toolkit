@@ -331,6 +331,14 @@ pub enum Hit {
     DjSlider(usize),
     /// DJ 2×4 grid, same cell order as the MPK Bank A pads.
     DjPad(usize),
+    /// DJ Bank B sampler 2×4 grid (slots 0–7).
+    DjSample(usize),
+    /// Top strip of a sampler cell: cycle oneshot / gate / loop.
+    DjSampleMode(usize),
+    /// Shared SAMPLER level fader.
+    DjSampleLevel,
+    /// Open the library picker for a sampler slot.
+    DjSampleLoad(usize),
     SettingsPanic,
     SettingsAllOff,
     SettingsAudio,
@@ -4439,18 +4447,26 @@ impl Layout {
     }
 
     pub const DJ_SLIDER_COUNT: usize = 8;
-    pub const DJ_GRID_H: i32 = 112;
+    /// Bank A transport pads.
+    pub const DJ_GRID_H: i32 = 72;
+    /// Bank B sampler 2×4 strip above the transport pads.
+    pub const DJ_SAMPLER_H: i32 = 48;
     const DJ_TOP: i32 = HUD_H + 4;
     const DJ_DECK_H: i32 = 84;
     const DJ_LOAD_W: i32 = 84;
-    const DJ_SLIDER_H: i32 = 44;
+    const DJ_SLIDER_H: i32 = 36;
+    const DJ_SAMPLER_LEVEL_H: i32 = 16;
 
     fn dj_grid_top() -> i32 {
         SCREEN_H - 8 - Self::DJ_GRID_H
     }
 
+    fn dj_sampler_top() -> i32 {
+        Self::dj_grid_top() - 4 - Self::DJ_SAMPLER_H
+    }
+
     fn dj_slider_top() -> i32 {
-        Self::dj_grid_top() - 8 - 2 * Self::DJ_SLIDER_H - 4
+        Self::dj_sampler_top() - 8 - 2 * Self::DJ_SLIDER_H - 4
     }
 
     /// Deck strip: 0 = A on top, 1 = B below it.
@@ -4620,14 +4636,39 @@ impl Layout {
         }
     }
 
-    /// Track picker: covers both decks and the sliders; the pad grid stays live.
+    /// Bank B sampler cells: same screen order as Bank A (top = pads 13–16).
+    pub fn dj_sample_cell(&self, index: usize) -> Rect {
+        let col = (index % 4) as i32;
+        let row = (index / 4).min(1) as i32;
+        let cw = (SCREEN_W - 32) / 4;
+        let body = Self::DJ_SAMPLER_H - Self::DJ_SAMPLER_LEVEL_H;
+        let rh = body / 2;
+        Rect {
+            x: 16 + col * cw + 4,
+            y: Self::dj_sampler_top() + Self::DJ_SAMPLER_LEVEL_H + row * rh + 2,
+            w: cw - 8,
+            h: rh - 4,
+        }
+    }
+
+    /// Shared SAMPLER level across the top of the Bank B strip.
+    pub fn dj_sampler_level(&self) -> Rect {
+        Rect {
+            x: 16,
+            y: Self::dj_sampler_top(),
+            w: SCREEN_W - 32,
+            h: Self::DJ_SAMPLER_LEVEL_H - 2,
+        }
+    }
+
+    /// Track picker: covers both decks and the sliders; pad grids stay live.
     pub fn dj_picker_rect(&self) -> Rect {
         let top = Self::DJ_TOP;
         Rect {
             x: 16,
             y: top,
             w: SCREEN_W - 32,
-            h: Self::dj_grid_top() - 4 - top,
+            h: Self::dj_sampler_top() - 4 - top,
         }
     }
 
@@ -4637,6 +4678,14 @@ impl Layout {
             if self.dj_pad_cell(index).contains(px, py) {
                 return Hit::DjPad(index);
             }
+        }
+        for index in 0..8 {
+            if self.dj_sample_cell(index).contains(px, py) {
+                return Hit::DjSample(index);
+            }
+        }
+        if self.dj_sampler_level().contains(px, py) {
+            return Hit::DjSampleLevel;
         }
         for index in 0..Self::DJ_SLIDER_COUNT {
             if self.dj_slider(index).contains(px, py) {
@@ -5574,6 +5623,10 @@ pub enum Surface {
     DjPad {
         index: usize,
     },
+    DjSample {
+        index: usize,
+    },
+    DjSampleLevel,
     DjSlider {
         index: usize,
     },
@@ -5668,6 +5721,10 @@ mod tests {
         for index in 0..Layout::DJ_SLIDER_COUNT {
             out.push((format!("slider {index}"), layout.dj_slider(index)));
         }
+        out.push(("sampler level".into(), layout.dj_sampler_level()));
+        for index in 0..8 {
+            out.push((format!("sample {index}"), layout.dj_sample_cell(index)));
+        }
         for index in 0..8 {
             out.push((format!("pad {index}"), layout.dj_pad_cell(index)));
         }
@@ -5692,11 +5749,14 @@ mod tests {
             let strip = layout.dj_deck_strip(deck);
             assert!(strip.y + strip.h <= layout.dj_slider(0).y, "deck {deck} runs into sliders");
         }
-        assert!(layout.dj_slider(7).y + layout.dj_slider(7).h <= layout.dj_pad_cell(0).y);
+        assert!(layout.dj_slider(7).y + layout.dj_slider(7).h <= layout.dj_sampler_level().y);
+        assert!(
+            layout.dj_sample_cell(7).y + layout.dj_sample_cell(7).h <= layout.dj_pad_cell(0).y
+        );
         // Slider / pad geometry: knob order left-to-right, top row first.
         assert!(layout.dj_slider(0).x < layout.dj_slider(3).x);
         assert!(layout.dj_slider(0).y < layout.dj_slider(4).y);
-        assert!(layout.dj_slider(0).h >= 40, "thick sliders");
+        assert!(layout.dj_slider(0).h >= 32, "thick sliders");
     }
 
     #[test]
@@ -5709,6 +5769,15 @@ mod tests {
             // The grid stays live under an open picker.
             assert_eq!(layout.hit_dj_picker(x, y), Hit::DjPad(index));
         }
+        for index in 0..8 {
+            let (x, y) = centre(layout.dj_sample_cell(index));
+            assert_eq!(layout.hit(UiMode::Dj, x, y), Hit::DjSample(index));
+        }
+        let level = layout.dj_sampler_level();
+        assert_eq!(
+            layout.hit(UiMode::Dj, level.x + level.w / 2, level.y + level.h / 2),
+            Hit::DjSampleLevel
+        );
         for index in 0..Layout::DJ_SLIDER_COUNT {
             let r = layout.dj_slider(index);
             assert_eq!(layout.hit(UiMode::Dj, r.x + 2, r.y + 2), Hit::DjSlider(index));

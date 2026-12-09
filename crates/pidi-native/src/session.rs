@@ -470,6 +470,15 @@ pub struct SessionState {
     /// Unknown names are dropped; new shipping tiles are appended on load.
     #[serde(default)]
     pub home_tiles: Vec<String>,
+    /// DJ Bank B sampler slot file paths (empty = silent). Missing → none.
+    #[serde(default)]
+    pub dj_sample_paths: Vec<String>,
+    /// Per-slot mode: `oneshot` / `gate` / `loop`. Missing → oneshot.
+    #[serde(default)]
+    pub dj_sample_modes: Vec<String>,
+    /// Shared sampler level 0..1. Missing → 0.8.
+    #[serde(default = "default_dj_sampler_level")]
+    pub dj_sampler_level: f32,
 }
 
 /// A named draw-mode patch. The operator data is the same shape as `FmUserPatch`.
@@ -662,6 +671,10 @@ fn default_punch_history() -> bool {
     true
 }
 
+fn default_dj_sampler_level() -> f32 {
+    0.8
+}
+
 impl Default for SessionState {
     fn default() -> Self {
         Self {
@@ -770,6 +783,9 @@ impl Default for SessionState {
             wave_signals: crate::wave_viz::default_signals(),
             wave_sub_hz: crate::wave_viz::default_sub_hz(),
             home_tiles: Vec::new(),
+            dj_sample_paths: Vec::new(),
+            dj_sample_modes: Vec::new(),
+            dj_sampler_level: default_dj_sampler_level(),
         }
     }
 }

@@ -1005,6 +1005,11 @@ fn drain(state: &mut RenderState) {
             let _ = state.audio.dj_garbage.push(previous);
         }
     }
+    while let Ok(swap) = state.audio.dj_samples.pop() {
+        if let Some(previous) = state.engine.set_dj_sample(swap.slot as usize, swap.pcm) {
+            let _ = state.audio.dj_sample_garbage.push(previous);
+        }
+    }
     while let Ok(preview) = state.audio.previews.pop() {
         match preview {
             crate::bus::PreviewUpdate::Play(pcm) => state.engine.track_preview.load_and_play(pcm),
