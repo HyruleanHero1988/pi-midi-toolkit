@@ -546,7 +546,7 @@ fn quantize_step(t: f64, step_dt: f64, cycle_len: f64) -> usize {
     if step_dt <= 0.0 {
         return 0;
     }
-    if cycle_len > 0.0 && t >= cycle_len - 1e-6 {
+    if cycle_len > 0.0 && t >= cycle_len {
         return 0;
     }
     let step = (t / step_dt).floor() as isize;
@@ -1842,6 +1842,12 @@ mod tests {
         let mut seq = seeded_backbone();
         seq.state = SeqState::Stopped;
         let profile = midi_core::ControllerProfile::generic();
+        if seq.backbone_grid_cell_on(0, kick_row, &profile) {
+            assert!(matches!(
+                seq.toggle_backbone_grid_cell(0, kick_row, &profile),
+                SeqAction::Upload { .. }
+            ));
+        }
         for step in 0..BACKBONE_GRID_STEPS {
             assert!(!seq.backbone_grid_cell_on(step, kick_row, &profile));
             assert!(matches!(
