@@ -231,6 +231,12 @@ pub struct SessionState {
     pub release: f32,
     /// SYNTH DRIFT. 0.5 = no pitch glide on release. Missing → center.
     #[serde(default = "default_release_drift")]
+    pub attack_drift: f32,
+    #[serde(default = "default_release_drift")]
+    pub decay_drift: f32,
+    #[serde(default = "default_release_drift")]
+    pub sustain_drift: f32,
+    #[serde(default = "default_release_drift")]
     pub release_drift: f32,
     /// Wavetable stereo width. Missing in old sessions → 0.6 (audible A/B image).
     #[serde(default = "default_synth_width")]
@@ -679,6 +685,9 @@ impl Default for SessionState {
             env_decay: default_env_decay(),
             env_sustain: default_env_sustain(),
             release: 0.3,
+            attack_drift: default_release_drift(),
+            decay_drift: default_release_drift(),
+            sustain_drift: default_release_drift(),
             release_drift: default_release_drift(),
             synth_width: default_synth_width(),
             morph_a: 0,

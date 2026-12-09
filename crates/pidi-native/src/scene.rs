@@ -2823,8 +2823,7 @@ fn draw_synth(scene: &mut Scene, model: &NativeModel) {
         return;
     }
 
-    const LABELS: [&str; Layout::SYNTH_SLIDER_COUNT] =
-        ["MORPH", "TONE", "LEVEL", "DRIFT", "WIDTH"];
+    const LABELS: [&str; Layout::SYNTH_SLIDER_COUNT] = ["MORPH", "TONE", "LEVEL", "WIDTH"];
 
     let a = waves::short_label(model.wave_label(model.morph_a));
     let b = waves::short_label(model.wave_label(model.morph_b));
@@ -6126,8 +6125,12 @@ fn draw_env(scene: &mut Scene, model: &NativeModel) {
         0xfbf1c7,
         2,
     );
-    const LABELS: [&str; Layout::ENV_SLIDER_COUNT] = ["ATTACK", "DECAY", "SUSTAIN", "RELEASE"];
-    const COLORS: [u32; Layout::ENV_SLIDER_COUNT] = [0x458588, 0xd79921, 0x689d6a, 0xb16286];
+    const LABELS: [&str; Layout::ENV_SLIDER_COUNT] = [
+        "ATTACK", "A DRFT", "DECAY", "D DRFT", "SUSTAIN", "S DRFT", "RELEASE", "R DRFT",
+    ];
+    const COLORS: [u32; Layout::ENV_SLIDER_COUNT] = [
+        0x458588, 0x83a598, 0xd79921, 0xfabd2f, 0x689d6a, 0x8ec07c, 0xb16286, 0xd3869b,
+    ];
     let values = [
         model.synth_params[3],
         model.env_decay,

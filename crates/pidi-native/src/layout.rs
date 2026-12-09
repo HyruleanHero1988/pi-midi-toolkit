@@ -2373,7 +2373,7 @@ impl Layout {
     }
 
     /// On-screen rows only (attack/release live on ENV; flanger rate on FX).
-    pub const SYNTH_SLIDER_COUNT: usize = 5;
+    pub const SYNTH_SLIDER_COUNT: usize = 4;
     pub const SPACE_SLIDER_COUNT: usize = jambox_core::SPACE_SLIDER_COUNT;
 
     fn synth_play_bottom(&self) -> i32 {
@@ -5317,7 +5317,8 @@ impl Layout {
         Hit::None
     }
 
-    pub const ENV_SLIDER_COUNT: usize = 4;
+    /// A/D/S/R plus paired bipolar pitch drifts (8 total, max-8 rule).
+    pub const ENV_SLIDER_COUNT: usize = 8;
 
     /// Live ADSR shape across the top of the ENV page.
     pub fn env_plot(&self) -> Rect {
@@ -5325,19 +5326,19 @@ impl Layout {
             x: self.content.x + 16,
             y: self.content.y + 40,
             w: self.content.w - 32,
-            h: 168,
+            h: 140,
         }
     }
 
-    /// Four ADSR faders under the curve plot (full column, label inside).
+    /// Eight ENV faders under the curve: A Ad D Dd S Sd R Rd.
     pub fn env_slider(&self, index: usize) -> Rect {
         let i = (index % Self::ENV_SLIDER_COUNT) as i32;
-        let w = 72;
-        let gap = 18;
+        let w = 56;
+        let gap = 8;
         let total = Self::ENV_SLIDER_COUNT as i32 * w + (Self::ENV_SLIDER_COUNT as i32 - 1) * gap;
         let left = self.content.x + (self.content.w - total) / 2;
         let plot = self.env_plot();
-        let top = plot.y + plot.h + 20;
+        let top = plot.y + plot.h + 16;
         Rect {
             x: left + i * (w + gap),
             y: top,
@@ -6072,8 +6073,7 @@ mod tests {
             layout.hit(UiMode::Synth, scope.x + scope.w / 2, scope.y + scope.h / 2),
             Hit::ScopeMode
         );
-        const LABELS: [&str; Layout::SYNTH_SLIDER_COUNT] =
-            ["MORPH", "TONE", "LEVEL", "DRIFT", "WIDTH"];
+        const LABELS: [&str; Layout::SYNTH_SLIDER_COUNT] = ["MORPH", "TONE", "LEVEL", "WIDTH"];
         for (index, label) in LABELS.iter().enumerate() {
             let track = layout.synth_slider(index);
             let label_w = label.len() as i32 * 12;
@@ -6683,10 +6683,10 @@ mod tests {
     /// Touch slider rows per page for the >8 audit in the thick-slider PR.
     #[test]
     fn touch_slider_counts_per_page() {
-        assert_eq!(Layout::SYNTH_SLIDER_COUNT, 5);
+        assert_eq!(Layout::SYNTH_SLIDER_COUNT, 4);
         assert_eq!(Layout::FX_SLIDER_COUNT, 6);
         assert_eq!(Layout::FM_SLIDER_COUNT, 6);
-        assert_eq!(Layout::ENV_SLIDER_COUNT, 4);
+        assert_eq!(Layout::ENV_SLIDER_COUNT, 8);
         assert_eq!(Layout::BR_SLIDER_COUNT, 8);
         assert_eq!(Layout::DJ_SLIDER_COUNT, 8);
         assert!(Layout::DJ_SLIDER_COUNT <= 8);
