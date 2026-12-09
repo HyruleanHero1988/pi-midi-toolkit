@@ -3439,6 +3439,36 @@ fn draw_fm(scene: &mut Scene, model: &NativeModel) {
     draw_fm_graph(scene, model);
     draw_fm_scope(scene, model);
 
+    let at_on = model.fm_aftertouch_depth > 0.0001;
+    let at_target = layout.fm_aftertouch_target();
+    scene.fill_rect(at_target, if at_on { 0xfe8019 } else { 0x504945 });
+    scene.text_centered(
+        at_target,
+        &format!("AT {}", model.fm_aftertouch_target.label()),
+        if at_on { 0x1d2021 } else { 0xfbf1c7 },
+        2,
+    );
+    let at_depth = layout.fm_aftertouch_depth();
+    scene.fill_rect(at_depth, 0x1d2021);
+    let fill_w = ((at_depth.w as f32) * model.fm_aftertouch_depth.clamp(0.0, 1.0)) as i32;
+    if fill_w > 0 {
+        scene.fill_rect(
+            Rect {
+                x: at_depth.x,
+                y: at_depth.y,
+                w: fill_w.min(at_depth.w),
+                h: at_depth.h,
+            },
+            0x458588,
+        );
+    }
+    scene.text_centered(
+        at_depth,
+        &format!("DEPTH {:.0}%", model.fm_aftertouch_depth * 100.0),
+        0xfbf1c7,
+        2,
+    );
+
     const LABELS: [&str; Layout::FM_SLIDER_COUNT] = ["RATIO", "OUT", "FOLD", "ENV", "WIDE", "GLIDE"];
     for index in 0..Layout::FM_SLIDER_COUNT {
         let col = layout.fm_slider(index);

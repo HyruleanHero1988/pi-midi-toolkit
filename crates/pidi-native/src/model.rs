@@ -430,6 +430,14 @@ pub struct NativeModel {
     /// FM mono toggle (last-note-wins legato) and GLIDE slider (0..1).
     pub fm_mono: bool,
     pub fm_glide: f32,
+    /// Channel/poly aftertouch destination while FM is the live melody engine.
+    pub fm_aftertouch_target: session::FmAftertouchTarget,
+    /// 0..1 aftertouch depth. 0 = no change (default); pressure×depth overlays.
+    pub fm_aftertouch_depth: f32,
+    /// Last drawn / focused matrix link for the Link aftertouch target.
+    fm_aftertouch_link: Option<(usize, usize)>,
+    /// Base value captured when pressure rises off zero (overlay, not rewrite).
+    fm_aftertouch_base: Option<f32>,
     /// True while the heard graph is the saved user patch, not a recipe.
     pub fm_user_live: bool,
     /// Live melody on keys / Kaoss: FM when true, morph synth when false.
@@ -927,6 +935,10 @@ impl NativeModel {
             fm_width: 0.0,
             fm_mono: false,
             fm_glide: 0.0,
+            fm_aftertouch_target: session::FmAftertouchTarget::Fold,
+            fm_aftertouch_depth: 0.0,
+            fm_aftertouch_link: None,
+            fm_aftertouch_base: None,
             fm_params: [
                 fm_patch.ops[3].ratio,
                 fm_patch.ops[3].audio,
@@ -3863,6 +3875,9 @@ impl NativeModel {
         self.fm_width = s.fm_width.clamp(0.0, 1.0);
         self.fm_mono = s.fm_mono;
         self.fm_glide = s.fm_glide.clamp(0.0, 1.0);
+        self.fm_aftertouch_target = s.fm_aftertouch_target;
+        self.fm_aftertouch_depth = s.fm_aftertouch_depth.clamp(0.0, 1.0);
+        self.fm_aftertouch_base = None;
         if self.fm_patches.is_empty() {
             if let Some(old) = s.fm_user {
                 self.fm_patches.push(session::FmNamedPatch {
@@ -4078,6 +4093,8 @@ impl NativeModel {
             fm_width: self.fm_width,
             fm_mono: self.fm_mono,
             fm_glide: self.fm_glide,
+            fm_aftertouch_target: self.fm_aftertouch_target,
+            fm_aftertouch_depth: self.fm_aftertouch_depth,
             wave_signals: self.wave_signals,
             wave_sub_hz: self.wave_sub_hz,
             home_tiles: self
@@ -5722,6 +5739,24 @@ impl NativeModel {
             Hit::FmMono => {
                 self.tap_ui(slot, id, gesture, px, py);
                 self.toggle_fm_mono(outbox);
+            }
+            Hit::FmAftertouchTarget => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.cycle_fm_aftertouch_target();
+            }
+            Hit::FmAftertouchDepth => {
+                self.fingers[slot] = Finger {
+                    active: true,
+                    id,
+                    gesture,
+                    x: 0.0,
+                    y: 0.0,
+                    px,
+                    py,
+                    surface: Surface::FmAftertouchDepth,
+                    gate_on: false,
+                };
+                self.apply_fm_aftertouch_depth(px, outbox);
             }
             Hit::FmUser => {
                 self.tap_ui(slot, id, gesture, px, py);
@@ -7408,6 +7443,9 @@ impl NativeModel {
             Surface::FmSlider { index } => {
                 self.apply_fm_slider(index, py, outbox);
             }
+            Surface::FmAftertouchDepth => {
+                self.apply_fm_aftertouch_depth(px, outbox);
+            }
             Surface::BrSlider { index } => {
                 let px = self.fingers[slot].px;
                 self.apply_br_slider(index, px, py, outbox);
@@ -7662,6 +7700,7 @@ impl NativeModel {
             Surface::Phrase { .. }
             | Surface::SynthSlider { .. }
             | Surface::FmSlider { .. }
+            | Surface::FmAftertouchDepth
             | Surface::BrSlider { .. }
             | Surface::EngSlider { .. }
             | Surface::SpaceSlider { .. }
@@ -8664,6 +8703,7 @@ impl NativeModel {
         self.remember_fm();
         let amount = amount.clamp(0.25, 0.95);
         self.fm_matrix[from][to] = amount;
+        self.fm_aftertouch_link = Some((from, to));
         self.fm_user_live = false;
         self.fm_user_index = None;
         outbox.synth("fm_connect", jambox_core::pack_fm_link(from, to, amount));
@@ -9721,11 +9761,16 @@ impl NativeModel {
     }
 
     /// MPK K1–K6 (and profile equivalents) drive the FM slider row on the FM page.
+    /// Channel / poly aftertouch map to morph / fold / link when FM is enabled
+    /// and depth > 0 (default depth 0 leaves patches unchanged).
     fn apply_fm_midi(&mut self, notice: &MidiNotice, outbox: &mut Outbox) -> bool {
+        let kind = notice.kind.to_ascii_lowercase();
+        if self.apply_fm_aftertouch_midi(notice, &kind, outbox) {
+            return true;
+        }
         if self.mode != UiMode::Fm || self.fm_patches_open || self.fm_name_open {
             return false;
         }
-        let kind = notice.kind.to_ascii_lowercase();
         if kind != "control_change" && kind != "cc" {
             return false;
         }
@@ -9753,6 +9798,168 @@ impl NativeModel {
         self.set_fm_slider_unit(index, unit, outbox);
         true
     }
+
+    fn apply_fm_aftertouch_midi(
+        &mut self,
+        notice: &MidiNotice,
+        kind: &str,
+        outbox: &mut Outbox,
+    ) -> bool {
+        let is_at = matches!(
+            kind,
+            "channel_pressure"
+                | "aftertouch"
+                | "poly_pressure"
+                | "polypressure"
+                | "polyaftertouch"
+        );
+        if !is_at {
+            return false;
+        }
+        // FM melody engine owns pressure → morph/fold/link. Depth 0 = no-op and
+        // does not swallow the notice (SET → MIDI aftertouch still works).
+        if !self.melody_fm || self.fm_aftertouch_depth <= 0.0001 {
+            return false;
+        }
+        if self.fm_patches_open || self.fm_name_open {
+            return false;
+        }
+        let pressure = (notice.value.unwrap_or(0) as f32 / 127.0).clamp(0.0, 1.0);
+        self.apply_fm_aftertouch_pressure(pressure, outbox);
+        true
+    }
+
+    fn cycle_fm_aftertouch_target(&mut self) {
+        self.fm_aftertouch_target = self.fm_aftertouch_target.cycle();
+        self.fm_aftertouch_base = None;
+        self.status_line = format!(
+            "AT → {} · depth {:.0}%",
+            self.fm_aftertouch_target.title(),
+            self.fm_aftertouch_depth * 100.0
+        );
+        self.mark_dirty();
+    }
+
+    fn apply_fm_aftertouch_depth(&mut self, px: i32, _outbox: &mut Outbox) {
+        let track = self.layout.fm_aftertouch_depth();
+        let unit = ((px - track.x) as f32 / track.w.max(1) as f32).clamp(0.0, 1.0);
+        self.fm_aftertouch_depth = unit;
+        if self.fm_aftertouch_depth <= 0.0001 {
+            self.fm_aftertouch_base = None;
+        }
+        self.status_line = format!(
+            "AT depth {:.0}% → {}",
+            self.fm_aftertouch_depth * 100.0,
+            self.fm_aftertouch_target.title()
+        );
+        self.mark_dirty();
+    }
+
+    fn fm_aftertouch_link_pair(&self) -> Option<(usize, usize)> {
+        if let Some((from, to)) = self.fm_aftertouch_link {
+            if self.fm_matrix[from % jambox_core::FM_OP_COUNT][to % jambox_core::FM_OP_COUNT] > 0.02
+            {
+                return Some((
+                    from % jambox_core::FM_OP_COUNT,
+                    to % jambox_core::FM_OP_COUNT,
+                ));
+            }
+        }
+        let sel = self.fm_selected % jambox_core::FM_OP_COUNT;
+        let mut best: Option<(usize, usize, f32)> = None;
+        for src in 0..jambox_core::FM_OP_COUNT {
+            for dst in 0..jambox_core::FM_OP_COUNT {
+                let amount = self.fm_matrix[src][dst];
+                if amount <= 0.02 {
+                    continue;
+                }
+                if src != sel && dst != sel {
+                    continue;
+                }
+                if best.map_or(true, |(_, _, a)| amount > a) {
+                    best = Some((src, dst, amount));
+                }
+            }
+        }
+        if let Some((s, d, _)) = best {
+            return Some((s, d));
+        }
+        for src in 0..jambox_core::FM_OP_COUNT {
+            for dst in 0..jambox_core::FM_OP_COUNT {
+                if self.fm_matrix[src][dst] > 0.02 {
+                    return Some((src, dst));
+                }
+            }
+        }
+        None
+    }
+
+    fn apply_fm_aftertouch_pressure(&mut self, pressure: f32, outbox: &mut Outbox) {
+        let depth = self.fm_aftertouch_depth.clamp(0.0, 1.0);
+        if depth <= 0.0001 {
+            return;
+        }
+        let pressure = pressure.clamp(0.0, 1.0);
+        if pressure <= 0.0001 {
+            if let Some(base) = self.fm_aftertouch_base.take() {
+                self.write_fm_aftertouch_value(base, outbox);
+            }
+            return;
+        }
+        let base = match self.fm_aftertouch_base {
+            Some(b) => b,
+            None => {
+                let b = self.read_fm_aftertouch_base();
+                self.fm_aftertouch_base = Some(b);
+                b
+            }
+        };
+        // Overlay: rest keeps the stored base; full pressure adds depth toward 1.0.
+        let live = (base + (1.0 - base) * pressure * depth).clamp(0.0, 1.0);
+        self.write_fm_aftertouch_value(live, outbox);
+    }
+
+    fn read_fm_aftertouch_base(&self) -> f32 {
+        match self.fm_aftertouch_target {
+            session::FmAftertouchTarget::Morph => self.fm_ops[self.fm_selected].env,
+            session::FmAftertouchTarget::Fold => self.fm_ops[self.fm_selected].fold,
+            session::FmAftertouchTarget::Link => self
+                .fm_aftertouch_link_pair()
+                .map(|(f, t)| self.fm_matrix[f][t])
+                .unwrap_or(0.0),
+        }
+    }
+
+    fn write_fm_aftertouch_value(&mut self, value: f32, outbox: &mut Outbox) {
+        let value = value.clamp(0.0, 1.0);
+        match self.fm_aftertouch_target {
+            session::FmAftertouchTarget::Morph => {
+                // Envelope morph (ENV / fm_hit) — ticket "morph position".
+                self.set_fm_slider_unit(3, value, outbox);
+            }
+            session::FmAftertouchTarget::Fold => {
+                self.set_fm_slider_unit(2, value, outbox);
+            }
+            session::FmAftertouchTarget::Link => {
+                let Some((from, to)) = self.fm_aftertouch_link_pair() else {
+                    self.status_line = "AT link · draw a wire first".into();
+                    self.mark_dirty();
+                    return;
+                };
+                self.fm_aftertouch_link = Some((from, to));
+                self.fm_matrix[from][to] = value;
+                outbox.synth("fm_connect", jambox_core::pack_fm_link(from, to, value));
+                self.status_line = format!(
+                    "AT {}→{} {:.0}%",
+                    jambox_core::OP_NAMES[from],
+                    jambox_core::OP_NAMES[to],
+                    value * 100.0
+                );
+                self.mark_dirty();
+            }
+        }
+    }
+
 
     fn apply_punch_midi(&mut self, notice: &MidiNotice, outbox: &mut Outbox) -> bool {
         if self.mode != UiMode::Fx {
@@ -20006,6 +20213,122 @@ mod tests {
             &mut out,
         );
         assert!((model.fm_params[1] - before).abs() < 0.001);
+    }
+
+    fn fm_at_notice(kind: &str, note: Option<u8>, value: u16) -> MidiNotice {
+        MidiNotice {
+            kind: kind.into(),
+            channel: 0,
+            note,
+            velocity: None,
+            control: None,
+            value: Some(value),
+            controller: None,
+        }
+    }
+
+    #[test]
+    fn fm_aftertouch_defaults_are_fold_with_zero_depth() {
+        let model = NativeModel::new();
+        assert_eq!(model.fm_aftertouch_target, session::FmAftertouchTarget::Fold);
+        assert_eq!(model.fm_aftertouch_depth, 0.0);
+        let session = model.capture_session();
+        assert_eq!(session.fm_aftertouch_target, session::FmAftertouchTarget::Fold);
+        assert_eq!(session.fm_aftertouch_depth, 0.0);
+    }
+
+    #[test]
+    fn fm_aftertouch_ignored_while_depth_is_zero() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        model.switch_mode(UiMode::Fm, &mut out);
+        out.take();
+        assert!(model.melody_fm);
+        let before = model.fm_ops[model.fm_selected].fold;
+        model.on_midi_notice(&fm_at_notice("channel_pressure", None, 127), &mut out);
+        model.on_midi_notice(&fm_at_notice("poly_pressure", Some(60), 127), &mut out);
+        assert!(
+            (model.fm_ops[model.fm_selected].fold - before).abs() < 1e-5,
+            "depth 0 must leave fold alone"
+        );
+        assert!(
+            out.take()
+                .iter()
+                .all(|r| !matches!(r, Request::Synth { param, .. } if param == "fm_bright")),
+            "depth 0 must not emit fold synth writes"
+        );
+    }
+
+    #[test]
+    fn fm_channel_aftertouch_opens_fold_with_depth() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        model.switch_mode(UiMode::Fm, &mut out);
+        out.take();
+        model.fm_aftertouch_target = session::FmAftertouchTarget::Fold;
+        model.fm_aftertouch_depth = 1.0;
+        model.set_fm_slider_unit(2, 0.2, &mut out);
+        out.take();
+        model.on_midi_notice(&fm_at_notice("channel_pressure", None, 127), &mut out);
+        assert!(
+            (model.fm_ops[model.fm_selected].fold - 1.0).abs() < 1e-4,
+            "full pressure + depth 1 opens fold to 1 from base 0.2"
+        );
+        let batch = out.take();
+        assert!(batch.iter().any(|r| matches!(
+            r,
+            Request::Synth { param, value, .. } if param == "fm_bright" && (*value - 1.0).abs() < 0.02
+        )));
+        model.on_midi_notice(&fm_at_notice("channel_pressure", None, 0), &mut out);
+        assert!(
+            (model.fm_ops[model.fm_selected].fold - 0.2).abs() < 1e-4,
+            "pressure release restores the captured fold base"
+        );
+    }
+
+    #[test]
+    fn fm_poly_aftertouch_drives_link_amount() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        model.switch_mode(UiMode::Fm, &mut out);
+        out.take();
+        model.fm_matrix = [[0.0; jambox_core::FM_OP_COUNT]; jambox_core::FM_OP_COUNT];
+        model.fm_matrix[0][3] = 0.4;
+        model.fm_aftertouch_link = Some((0, 3));
+        model.fm_aftertouch_target = session::FmAftertouchTarget::Link;
+        model.fm_aftertouch_depth = 1.0;
+        model.on_midi_notice(&fm_at_notice("poly_pressure", Some(64), 127), &mut out);
+        assert!(
+            (model.fm_matrix[0][3] - 1.0).abs() < 1e-4,
+            "poly pressure should raise the focused link amount"
+        );
+        let packed = jambox_core::pack_fm_link(0, 3, 1.0);
+        assert!(out.take().iter().any(|r| matches!(
+            r,
+            Request::Synth { param, value, .. }
+                if param == "fm_connect" && (*value - packed).abs() < 0.05
+        )));
+        model.on_midi_notice(&fm_at_notice("poly_pressure", Some(64), 0), &mut out);
+        assert!((model.fm_matrix[0][3] - 0.4).abs() < 1e-4);
+    }
+
+    #[test]
+    fn fm_aftertouch_target_cycles_and_persists() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        model.switch_mode(UiMode::Fm, &mut out);
+        out.take();
+        let target = model.layout.fm_aftertouch_target();
+        model.finger_down(1, target.x + 4, target.y + 4, &mut out);
+        model.finger_up(1, &mut out);
+        assert_eq!(model.fm_aftertouch_target, session::FmAftertouchTarget::Link);
+        let depth = model.layout.fm_aftertouch_depth();
+        model.finger_down(2, depth.x + depth.w - 4, depth.y + 4, &mut out);
+        model.finger_up(2, &mut out);
+        assert!(model.fm_aftertouch_depth > 0.9);
+        let session = model.capture_session();
+        assert_eq!(session.fm_aftertouch_target, session::FmAftertouchTarget::Link);
+        assert!(session.fm_aftertouch_depth > 0.9);
     }
 
     #[test]

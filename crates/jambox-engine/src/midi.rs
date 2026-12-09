@@ -681,6 +681,11 @@ impl MidiMap {
         pad: Option<(u8, u8)>,
         pressure: u8,
     ) -> Option<Command> {
+        // FM page owns channel/poly aftertouch (morph / fold / link + depth) in
+        // the kiosk, same way punch keeps pad pressure for FX amounts.
+        if self.mode.load(Ordering::Relaxed) == MODE_FM {
+            return None;
+        }
         if let Some((channel, note)) = pad {
             if profile.is_transport_note(note) {
                 return None;
@@ -2258,6 +2263,27 @@ mod tests {
                 amount: 80.0 / 127.0,
             })
         );
+    }
+
+    #[test]
+    fn fm_page_keeps_aftertouch_for_kiosk_mod() {
+        let map = MidiMap::default();
+        map.set_fm();
+        assert!(
+            map.interpret(MidiEvent::ChannelPressure {
+                channel: 0,
+                pressure: 100,
+            })
+            .is_none(),
+            "FM page aftertouch is owned by the kiosk (morph/fold/link)"
+        );
+        assert!(map
+            .interpret(MidiEvent::PolyPressure {
+                channel: 0,
+                note: 60,
+                pressure: 90,
+            })
+            .is_none());
     }
 
     #[test]

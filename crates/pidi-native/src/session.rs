@@ -117,6 +117,68 @@ impl ClipQuantize {
     }
 }
 
+
+/// FM page aftertouch destination (channel + poly pressure while FM is live).
+///
+/// Defaults: target = [`FmAftertouchTarget::Fold`], depth = 0 so existing
+/// patches are unchanged until the player raises depth.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum FmAftertouchTarget {
+    /// Selected-op envelope morph (ENV / `fm_hit`) — ticket "morph position".
+    Morph,
+    /// Selected-op fold (sine → square / `fm_bright`).
+    #[default]
+    Fold,
+    /// Focused matrix link amount (last drawn or strongest into the selected op).
+    Link,
+}
+
+impl FmAftertouchTarget {
+    pub const ALL: [Self; 3] = [Self::Morph, Self::Fold, Self::Link];
+
+    pub fn cycle(self) -> Self {
+        match self {
+            Self::Morph => Self::Fold,
+            Self::Fold => Self::Link,
+            Self::Link => Self::Morph,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Morph => "MORPH",
+            Self::Fold => "FOLD",
+            Self::Link => "LINK",
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Morph => "envelope morph",
+            Self::Fold => "fold",
+            Self::Link => "link amount",
+        }
+    }
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Morph => "morph",
+            Self::Fold => "fold",
+            Self::Link => "link",
+        }
+    }
+
+    pub fn from_id(name: &str) -> Option<Self> {
+        Some(match name {
+            "morph" | "env" | "envelope" => Self::Morph,
+            "fold" | "bright" => Self::Fold,
+            "link" | "connect" | "matrix" => Self::Link,
+            _ => return None,
+        })
+    }
+}
+
 /// Where KAOSS pad FX (echo / reverb / drive / flange) lands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -457,6 +519,12 @@ pub struct SessionState {
     /// FM mono glide 0..1. Missing → 0 (instant).
     #[serde(default)]
     pub fm_glide: f32,
+    /// Where FM aftertouch writes. Missing → fold (selected-op wavefold).
+    #[serde(default)]
+    pub fm_aftertouch_target: FmAftertouchTarget,
+    /// 0..1 FM aftertouch depth. Missing → 0 (patches unchanged until raised).
+    #[serde(default)]
+    pub fm_aftertouch_depth: f32,
     /// Left, right, and sub wave layout. Missing → the first test layout.
     #[serde(default = "crate::wave_viz::default_signals")]
     pub wave_signals: [crate::wave_viz::WaveSignal; 3],
@@ -759,6 +827,8 @@ impl Default for SessionState {
             fm_width: 0.0,
             fm_mono: false,
             fm_glide: 0.0,
+            fm_aftertouch_target: FmAftertouchTarget::default(),
+            fm_aftertouch_depth: 0.0,
             wave_signals: crate::wave_viz::default_signals(),
             wave_sub_hz: crate::wave_viz::default_sub_hz(),
             home_tiles: Vec::new(),
@@ -1030,6 +1100,25 @@ mod tests {
         )
         .unwrap();
         assert!(!old.punch_aftertouch);
+    }
+
+    #[test]
+    fn session_roundtrip_includes_fm_aftertouch_mod() {
+        let mut s = SessionState::default();
+        assert_eq!(s.fm_aftertouch_target, FmAftertouchTarget::Fold);
+        assert_eq!(s.fm_aftertouch_depth, 0.0);
+        s.fm_aftertouch_target = FmAftertouchTarget::Link;
+        s.fm_aftertouch_depth = 0.65;
+        let json = serde_json::to_string(&s).unwrap();
+        let back: SessionState = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.fm_aftertouch_target, FmAftertouchTarget::Link);
+        assert!((back.fm_aftertouch_depth - 0.65).abs() < 1e-6);
+        let old: SessionState = serde_json::from_str(
+            r#"{"version":1,"bpm":120.0,"morph":0.5,"tone":0.5,"level":0.8,"attack":0.05,"release":0.3,"morph_a":0,"morph_b":1,"kaoss_scale_index":1,"kaoss_key":0,"kaoss_octaves":2,"kaoss_program":0,"kaoss_gate":0,"kaoss_hold":false,"fx_bus":[0.0,0.0,0.0]}"#,
+        )
+        .unwrap();
+        assert_eq!(old.fm_aftertouch_target, FmAftertouchTarget::Fold);
+        assert_eq!(old.fm_aftertouch_depth, 0.0);
     }
 
     #[test]
