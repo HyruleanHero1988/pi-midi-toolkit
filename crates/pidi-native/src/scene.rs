@@ -3682,15 +3682,18 @@ fn draw_drums(scene: &mut Scene, model: &NativeModel) {
         let cell = layout.kit_pad_cell(screen_index);
         let phrase_cell = phrases::PHRASE_GRID_CELLS[screen_index];
         let note = model.controller_profile.note_for_phrase_cell(phrase_cell);
-        let voice = drum_model_for_note(note).name().replace('_', " ");
+        let drum = drum_model_for_note(note);
+        let voice = drum.name().replace('_', " ");
         let repeat = model.drum_repeat_for_note(note);
         let selected = !model.kit_all_drums && screen_index == model.kit_selected;
         let bg = if selected {
-            0xd79921
+            jambox_core::drum_pad_rgb_selected(drum)
         } else if repeat.is_on() {
-            0x365a5c
+            // Dim the voice colour so repeat stays obvious without losing the family tint.
+            let base = jambox_core::drum_pad_rgb(drum);
+            (base & 0xfefefe) >> 1
         } else {
-            0x3c3836
+            jambox_core::drum_pad_rgb(drum)
         };
         scene.fill_rect(cell, bg);
         scene.text_centered(

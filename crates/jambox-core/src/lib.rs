@@ -108,8 +108,9 @@ pub use dj::{
 };
 pub use dj_analysis::{detect_beat_grid, overview, BeatGrid, DJ_BPM_MAX, DJ_BPM_MIN, DJ_OVERVIEW_BINS};
 pub use drums::{
-    drum_model_for_note, live_tone, preview_drum, DrumKit, DrumMacros, DrumModel, DRUM_MODEL_COUNT,
-    DRUM_PREVIEW_SAMPLES, DRUM_PREVIEW_SEC, DRUM_PREVIEW_SR,
+    drum_model_for_note, drum_pad_hue_deg, drum_pad_led_velocity, drum_pad_rgb,
+    drum_pad_rgb_selected, live_tone, preview_drum, DrumKit, DrumMacros, DrumModel,
+    DRUM_MODEL_COUNT, DRUM_PREVIEW_SAMPLES, DRUM_PREVIEW_SEC, DRUM_PREVIEW_SR,
 };
 pub use engine::{
     tone_lfo_hz_from_unit, EngineStatus, JamboxEngine, MidiOutSink, MAX_MIDI_OUT, MAX_RENDER_BLOCK,

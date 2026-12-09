@@ -30,6 +30,33 @@ pub enum KnobEncoding {
     RelativeSigned,
 }
 
+/// Where pad index 0 (note 36) sits on a 4×4 grid.
+///
+/// SMK-37 / Launchpad-style maps put pad 1 at the **top**-left. Legacy
+/// `drum_cell` geometry was MPC-style (**bottom**-left). Kit labels stay
+/// top-left via [`ControllerProfile::phrase_notes`]; this flag drives the
+/// geometric row for sequential index→cell helpers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PadOrigin {
+    /// Index 0 / note 36 at top-left (`row = index / 4`). SMK default.
+    #[default]
+    TopLeft,
+    /// Index 0 / note 36 at bottom-left (`row = 3 - index / 4`). MPC-style.
+    BottomLeft,
+}
+
+impl PadOrigin {
+    /// Row from the top of a 4×4 (0 = top) for a sequential pad index.
+    pub fn row_from_top(self, index: usize) -> i32 {
+        let row = (index / 4) as i32;
+        match self {
+            Self::TopLeft => row,
+            Self::BottomLeft => 3 - row,
+        }
+    }
+}
+
 /// Signed tick count for [`KnobEncoding::RelativeSigned`] (0 and 64 are rest).
 pub fn relative_cc_delta(value: u8) -> i8 {
     if value == 0 || value == 64 {
@@ -87,12 +114,22 @@ pub struct ControllerProfile {
     /// Phrase / kit cells 0..15 in screen order (top-left → bottom-right).
     #[serde(default = "mpk_phrase_notes")]
     pub phrase_notes: [u8; 16],
+    /// Geometric origin for sequential pad index → 4×4 cell helpers.
+    #[serde(default)]
+    pub pad_origin: PadOrigin,
     /// Pad notes that must not wrap into the drum kit (transport / shift).
     #[serde(default)]
     pub transport_notes: Vec<u8>,
     /// MIDI-out name fragments for RGB / LED feedback (never the DIN synth).
     #[serde(default)]
     pub feedback_port_hints: Vec<String>,
+    /// 0-based MIDI channel for pad LED note-on/off (default ch1).
+    #[serde(default)]
+    pub feedback_channel: u8,
+    /// When true, LED note-on velocity selects pad colour (hue wheel).
+    /// Stock SMK firmware may need SysEx instead — Ray can override after a probe.
+    #[serde(default = "default_true")]
+    pub feedback_velocity_color: bool,
     /// USB audio interface on this device — do not steal Pi analog I/O.
     #[serde(default)]
     pub skip_audio: bool,
@@ -148,8 +185,11 @@ impl ControllerProfile {
             pad_channel: None,
             punch_pad_notes: mpk_punch_pad_notes(),
             phrase_notes: mpk_phrase_notes(),
+            pad_origin: PadOrigin::TopLeft,
             transport_notes: Vec::new(),
             feedback_port_hints: Vec::new(),
+            feedback_channel: 0,
+            feedback_velocity_color: true,
             skip_audio: false,
         }
     }
@@ -200,8 +240,11 @@ impl ControllerProfile {
             pad_channel: Some(9),
             punch_pad_notes: [36, 37, 38, 39, 40, 41, 42, 43],
             phrase_notes: sequential_phrase_notes(),
+            pad_origin: PadOrigin::TopLeft,
             transport_notes: vec![76, 80, 81, 82, 83, 84, 85, 86, 87, 91, 92, 93, 94, 95],
             feedback_port_hints: vec!["external".into(), "third".into()],
+            feedback_channel: 0,
+            feedback_velocity_color: true,
             skip_audio: true,
         }
     }
@@ -498,12 +541,24 @@ mod tests {
         assert_eq!(p, back);
         assert_eq!(p.knob_ccs, [48, 49, 50, 51, 52, 53, 54, 55]);
         assert_eq!(p.note_for_phrase_cell(0), 36);
+        assert_eq!(p.pad_origin, PadOrigin::TopLeft);
+        assert!(p.feedback_velocity_color);
         assert_eq!(p.punch_index_for_pad(36), Some(0));
         assert_eq!(
             ControllerProfile::mpk_mini().punch_index_for_pad(36),
             Some(4),
             "MPK Bank A bottom-left stays SEND"
         );
+    }
+
+    #[test]
+    fn pad_origin_rows_match_smk_and_mpc() {
+        assert_eq!(PadOrigin::TopLeft.row_from_top(0), 0);
+        assert_eq!(PadOrigin::TopLeft.row_from_top(4), 1);
+        assert_eq!(PadOrigin::TopLeft.row_from_top(12), 3);
+        assert_eq!(PadOrigin::BottomLeft.row_from_top(0), 3);
+        assert_eq!(PadOrigin::BottomLeft.row_from_top(4), 2);
+        assert_eq!(PadOrigin::BottomLeft.row_from_top(12), 0);
     }
 
     #[test]

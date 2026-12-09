@@ -4561,6 +4561,7 @@ impl NativeModel {
         }
         self.controller_profile = next;
         self.layout.pad_notes = self.controller_profile.phrase_notes;
+        self.layout.pad_origin = self.controller_profile.pad_origin;
         self.sync_on_screen_keys_from_ports();
     }
 
