@@ -457,6 +457,10 @@ pub struct SessionState {
     /// FM mono glide 0..1. Missing → 0 (instant).
     #[serde(default)]
     pub fm_glide: f32,
+    /// Assignable L-O-V-E MIDI/UI knobs (K1..K4). Missing → clang/tail/fold/hit
+    /// (ratio / out / fold / env — current fixed mapping).
+    #[serde(default = "default_fm_love_knobs")]
+    pub fm_love_knobs: [FmLoveTarget; 4],
     /// Left, right, and sub wave layout. Missing → the first test layout.
     #[serde(default = "crate::wave_viz::default_signals")]
     pub wave_signals: [crate::wave_viz::WaveSignal; 3],
@@ -655,6 +659,81 @@ fn default_punch_history() -> bool {
     true
 }
 
+/// What one of the four FM L-O-V-E knobs (MIDI K1–K4 / first four sliders) drives.
+///
+/// FIRST LOVE names map onto op params: **Bright→fold**, **Clang→ratio**,
+/// **Hit→env**, **Tail→audio**. Defaults keep the old fixed order
+/// (Clang, Tail, Fold, Hit) so K1..K4 still move ratio / out / fold / env.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FmLoveTarget {
+    /// Wavetable morph position (SYNTH morph crossfade A↔B).
+    Morph,
+    /// Selected-op wavefold (Bright).
+    Fold,
+    /// Amount of the focused FM matrix link (last drawn/touched wire).
+    Link,
+    /// FM stereo width (WIDE).
+    Wide,
+    /// Selected-op clang ratio.
+    Clang,
+    /// Selected-op envelope / strike (Hit).
+    Hit,
+    /// Selected-op audio out level (Tail).
+    Tail,
+}
+
+impl FmLoveTarget {
+    pub const ALL: [Self; 7] = [
+        Self::Morph,
+        Self::Fold,
+        Self::Link,
+        Self::Wide,
+        Self::Clang,
+        Self::Hit,
+        Self::Tail,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Morph => "MORPH",
+            Self::Fold => "FOLD",
+            Self::Link => "LINK",
+            Self::Wide => "WIDE",
+            Self::Clang => "RATIO",
+            Self::Hit => "ENV",
+            Self::Tail => "OUT",
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Morph => "morph position",
+            Self::Fold => "fold (bright)",
+            Self::Link => "link amount",
+            Self::Wide => "wide",
+            Self::Clang => "ratio (clang)",
+            Self::Hit => "env (hit)",
+            Self::Tail => "audio (tail)",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        let i = Self::ALL.iter().position(|t| *t == self).unwrap_or(0);
+        Self::ALL[(i + 1) % Self::ALL.len()]
+    }
+}
+
+/// Factory L-O-V-E map: K1 clang/ratio, K2 tail/out, K3 fold/bright, K4 hit/env.
+pub fn default_fm_love_knobs() -> [FmLoveTarget; 4] {
+    [
+        FmLoveTarget::Clang,
+        FmLoveTarget::Tail,
+        FmLoveTarget::Fold,
+        FmLoveTarget::Hit,
+    ]
+}
+
 impl Default for SessionState {
     fn default() -> Self {
         Self {
@@ -759,6 +838,7 @@ impl Default for SessionState {
             fm_width: 0.0,
             fm_mono: false,
             fm_glide: 0.0,
+            fm_love_knobs: default_fm_love_knobs(),
             wave_signals: crate::wave_viz::default_signals(),
             wave_sub_hz: crate::wave_viz::default_sub_hz(),
             home_tiles: Vec::new(),
@@ -1053,5 +1133,28 @@ mod tests {
         let s: SessionState = serde_json::from_str(json).unwrap();
         assert!(s.midi_in.is_empty());
         assert!(s.midi_out.is_empty());
+    }
+
+    #[test]
+    fn session_roundtrip_includes_fm_love_knobs() {
+        let mut s = SessionState::default();
+        assert_eq!(s.fm_love_knobs, default_fm_love_knobs());
+        s.fm_love_knobs = [
+            FmLoveTarget::Morph,
+            FmLoveTarget::Link,
+            FmLoveTarget::Wide,
+            FmLoveTarget::Fold,
+        ];
+        let json = serde_json::to_string(&s).unwrap();
+        let back: SessionState = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.fm_love_knobs[0], FmLoveTarget::Morph);
+        assert_eq!(back.fm_love_knobs[1], FmLoveTarget::Link);
+        assert_eq!(back.fm_love_knobs[2], FmLoveTarget::Wide);
+        assert_eq!(back.fm_love_knobs[3], FmLoveTarget::Fold);
+        let old: SessionState = serde_json::from_str(
+            r#"{"version":1,"bpm":120.0,"morph":0.5,"tone":0.5,"level":0.8,"attack":0.05,"release":0.3,"morph_a":0,"morph_b":1,"kaoss_scale_index":1,"kaoss_key":0,"kaoss_octaves":2,"kaoss_program":0,"kaoss_gate":0,"kaoss_hold":false,"fx_bus":[0.0,0.0,0.0]}"#,
+        )
+        .unwrap();
+        assert_eq!(old.fm_love_knobs, default_fm_love_knobs());
     }
 }

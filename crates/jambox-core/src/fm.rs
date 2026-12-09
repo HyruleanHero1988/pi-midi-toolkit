@@ -556,7 +556,11 @@ impl FmSynth {
         self.patch.ops[self.selected].sustain = unit.clamp(0.0, 1.0);
     }
 
-    /// MIDI knobs: bright=fold, clang=ratio, hit=env, tail=audio of the selected op.
+    /// Legacy LOVE macro aliases (Bright/Clang/Hit/Tail) for the selected op.
+    ///
+    /// PiDI's on-screen / MIDI K1–K4 knobs are assignable (`FmLoveTarget` in the
+    /// kiosk); these setters remain the engine destinations for fold / ratio /
+    /// env / audio when a knob is mapped to those targets.
     pub fn set_bright(&mut self, unit: f32) {
         self.set_op_fold(unit);
     }

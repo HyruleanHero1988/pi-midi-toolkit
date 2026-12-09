@@ -3439,28 +3439,35 @@ fn draw_fm(scene: &mut Scene, model: &NativeModel) {
     draw_fm_graph(scene, model);
     draw_fm_scope(scene, model);
 
-    const LABELS: [&str; Layout::FM_SLIDER_COUNT] = ["RATIO", "OUT", "FOLD", "ENV", "WIDE", "GLIDE"];
     for index in 0..Layout::FM_SLIDER_COUNT {
         let col = layout.fm_slider(index);
-        let value = match index {
-            4 => model.fm_width,
-            5 => model.fm_glide,
-            _ => model.fm_params[index],
+        let (label, value) = match index {
+            4 => ("WIDE", model.fm_width),
+            5 => ("GLIDE", model.fm_glide),
+            i => (model.fm_love_knobs[i].label(), model.fm_love_value(i)),
         };
         let color = match index {
-            2 => 0xfe8019,
+            i if i < 4 && model.fm_love_knobs[i] == crate::session::FmLoveTarget::Fold => 0xfe8019,
+            i if i < 4 && model.fm_love_knobs[i] == crate::session::FmLoveTarget::Wide => 0x83a598,
+            i if i < 4 && model.fm_love_knobs[i] == crate::session::FmLoveTarget::Morph => 0xd3869b,
+            i if i < 4 && model.fm_love_knobs[i] == crate::session::FmLoveTarget::Link => 0xb8bb26,
             4 => 0x83a598,
             5 => 0xd3869b,
             _ => 0x8ec07c,
         };
-        draw_column_slider(scene, col, LABELS[index], value, color, 1);
+        draw_column_slider(scene, col, label, value, color, 1);
     }
-    scene.text_centered(
-        layout.fm_ratio_readout(),
-        jambox_core::clang_label(model.fm_params[0]),
-        0xa89984,
-        2,
-    );
+    // Clang ratio readout under whichever LOVE knob is assigned RATIO.
+    if let Some(i) = (0..4).find(|&i| {
+        model.fm_love_knobs[i] == crate::session::FmLoveTarget::Clang
+    }) {
+        scene.text_centered(
+            layout.fm_ratio_readout_at(i),
+            jambox_core::clang_label(model.fm_love_value(i)),
+            0xa89984,
+            2,
+        );
+    }
 
     draw_on_screen_keyboard(scene, &layout, model);
 }
@@ -6896,15 +6903,23 @@ mod tests {
 
     #[test]
     fn fm_screen_text_stays_in_its_box_and_never_overlaps() {
-        let labels = ["RATIO", "OUT", "FOLD", "ENV", "WIDE", "GLIDE"];
         for style in [FontStyle::Retro, FontStyle::Smooth] {
             for (extreme, keys) in [(false, true), (true, true), (true, false), (false, false)] {
                 for clang in [0.0f32, 0.35, 0.75, 1.0] {
                     let mut model = fm_model(style, extreme, keys);
+                    model.fm_ops[model.fm_selected].ratio = clang;
                     model.fm_params[0] = clang;
                     let layout = model.layout;
                     let scene = build(&model);
                     let tag = format!("{style:?} extreme={extreme} keys={keys} clang={clang}");
+                    let labels = [
+                        model.fm_love_knobs[0].label(),
+                        model.fm_love_knobs[1].label(),
+                        model.fm_love_knobs[2].label(),
+                        model.fm_love_knobs[3].label(),
+                        "WIDE",
+                        "GLIDE",
+                    ];
 
                     let body: Vec<&GlyphQuad> = scene
                         .glyphs
