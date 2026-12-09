@@ -424,7 +424,8 @@ pub struct NativeModel {
     pub fm_selected: usize,
     pub fm_ops: [jambox_core::FmOpParams; jambox_core::FM_OP_COUNT],
     pub fm_matrix: [[f32; jambox_core::FM_OP_COUNT]; jambox_core::FM_OP_COUNT],
-    pub fm_params: [f32; 4],
+    /// Selected-op knobs: ratio, out, fold, shape, env.
+    pub fm_params: [f32; 5],
     /// FM WIDTH slider (global, not per-op). 0 = dual mono (old sound).
     pub fm_width: f32,
     /// FM mono toggle (last-note-wins legato) and GLIDE slider (0..1).
@@ -931,6 +932,7 @@ impl NativeModel {
                 fm_patch.ops[3].ratio,
                 fm_patch.ops[3].audio,
                 fm_patch.ops[3].fold,
+                fm_patch.ops[3].shape,
                 fm_patch.ops[3].env,
             ],
             fm_user_live: false,
@@ -8130,9 +8132,9 @@ impl NativeModel {
 
     fn fm_slider_value(&self, index: usize) -> f32 {
         match index {
-            4 => self.fm_width,
-            5 => self.fm_glide,
-            i if i < Layout::FM_SLIDER_COUNT => self.fm_params[i],
+            5 => self.fm_width,
+            6 => self.fm_glide,
+            i if i < Self::FM_PARAM_NAMES.len() => self.fm_params[i],
             _ => 0.0,
         }
     }
@@ -8307,8 +8309,9 @@ impl NativeModel {
         self.mark_dirty();
     }
 
-    const FM_PARAM_NAMES: [&'static str; 4] = ["fm_clang", "fm_tail", "fm_bright", "fm_hit"];
-    const FM_PARAM_LABELS: [&'static str; 4] = ["RATIO", "OUT", "FOLD", "ENV"];
+    const FM_PARAM_NAMES: [&'static str; 5] =
+        ["fm_clang", "fm_tail", "fm_fold", "fm_bright", "fm_hit"];
+    const FM_PARAM_LABELS: [&'static str; 5] = ["RATIO", "OUT", "FOLD", "SHAPE", "ENV"];
 
     pub fn fm_patch(&self) -> jambox_core::FmPatch {
         jambox_core::FmPatch {
@@ -8331,7 +8334,7 @@ impl NativeModel {
 
     fn sync_fm_sliders_from_op(&mut self) {
         let op = self.fm_ops[self.fm_selected];
-        self.fm_params = [op.ratio, op.audio, op.fold, op.env];
+        self.fm_params = [op.ratio, op.audio, op.fold, op.shape, op.env];
     }
 
     fn apply_fm_patch(&mut self, index: usize) {
@@ -8349,17 +8352,18 @@ impl NativeModel {
     fn fm_snapshot(&self) -> session::FmUserPatch {
         session::FmUserPatch::from_six(
             self.fm_ops
-                .map(|op| [op.ratio, op.audio, op.fold, op.env, op.sustain]),
+                .map(|op| [op.ratio, op.audio, op.fold, op.shape, op.env, op.sustain]),
             self.fm_matrix,
         )
     }
 
     fn apply_fm_snapshot(&mut self, patch: session::FmUserPatch) {
         let (ops, matrix) = patch.to_six();
-        for (i, [ratio, audio, fold, env, sustain]) in ops.into_iter().enumerate() {
+        for (i, [ratio, audio, fold, shape, env, sustain]) in ops.into_iter().enumerate() {
             self.fm_ops[i].ratio = ratio;
             self.fm_ops[i].audio = audio;
             self.fm_ops[i].fold = fold;
+            self.fm_ops[i].shape = shape;
             self.fm_ops[i].env = env;
             self.fm_ops[i].sustain = sustain;
         }
@@ -8625,7 +8629,8 @@ impl NativeModel {
             let op = self.fm_ops[i];
             outbox.synth("fm_clang", op.ratio);
             outbox.synth("fm_tail", op.audio);
-            outbox.synth("fm_bright", op.fold);
+            outbox.synth("fm_fold", op.fold);
+            outbox.synth("fm_bright", op.shape);
             outbox.synth("fm_hit", op.env);
             // Sustain used to be recipe-only on the wire; without this, the first
             // select of a user patch kept the prior recipe's held levels.
@@ -8885,14 +8890,14 @@ impl NativeModel {
             return;
         }
         let value = value.clamp(0.0, 1.0);
-        if index == 4 {
+        if index == 5 {
             self.fm_width = value;
             outbox.synth("fm_width", value);
             self.status_line = format!("FM WIDTH {:.2}", value);
             self.mark_dirty();
             return;
         }
-        if index == 5 {
+        if index == 6 {
             self.fm_glide = value;
             outbox.synth("fm_glide", value);
             self.status_line = format!("FM GLIDE {:.2}", value);
@@ -8905,6 +8910,7 @@ impl NativeModel {
             0 => op.ratio = value,
             1 => op.audio = value,
             2 => op.fold = value,
+            3 => op.shape = value,
             _ => op.env = value,
         }
         // Always re-select before the knob so ops E/F (4/5) cannot land on a
@@ -9745,8 +9751,8 @@ impl NativeModel {
         }
         let raw = notice.value.unwrap_or(0).min(127) as u8;
         let prev = match index {
-            4 => self.fm_width,
-            5 => self.fm_glide,
+            5 => self.fm_width,
+            6 => self.fm_glide,
             i => self.fm_params[i],
         };
         let unit = midi_core::apply_knob_cc(profile.knob_encoding, prev, raw);
@@ -20347,9 +20353,10 @@ mod tests {
         // Carrier/mod sustains no stock recipe uses, so a missed push is obvious.
         const MOD_SUS: f32 = 0.13;
         const CAR_SUS: f32 = 0.29;
-        let mut ops = [[0.15_f32, 0.0, 0.0, 0.3, 0.0]; 6];
-        ops[0] = [0.52, 0.0, 0.06, 0.10, MOD_SUS];
-        ops[3] = [0.12, 1.0, 0.0, 0.50, CAR_SUS];
+        // (ratio, audio, fold, shape, env, sustain)
+        let mut ops = [[0.15_f32, 0.0, 0.0, 0.0, 0.3, 0.0]; 6];
+        ops[0] = [0.52, 0.0, 0.0, 0.06, 0.10, MOD_SUS];
+        ops[3] = [0.12, 1.0, 0.0, 0.0, 0.50, CAR_SUS];
         let mut matrix = [[0.0; 6]; 6];
         matrix[0][3] = 0.70;
         model.fm_patches.push(session::FmNamedPatch {

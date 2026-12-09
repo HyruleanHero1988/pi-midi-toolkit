@@ -100,8 +100,12 @@ pub enum SynthParam {
     FmConnect,
     /// Wipe the 6×6 draw matrix. Value ignored.
     FmClear,
-    /// Selected-op fold (sine → square).
+    /// Selected-op shape (sine → square). Bright knob / legacy fold target.
     FmBright,
+    /// Selected-op true wavefolder amount.
+    FmFold,
+    /// Selected-op shape (alias of FmBright; morph-envelope target name).
+    FmShape,
     /// Selected-op ratio into `CLANG_RATIOS`.
     FmClang,
     /// Selected-op envelope morph.

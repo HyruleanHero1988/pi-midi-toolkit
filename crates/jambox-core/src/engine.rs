@@ -2267,7 +2267,8 @@ impl JamboxEngine {
             SynthParam::FmClear => {
                 self.fm.clear_links();
             }
-            SynthParam::FmBright => self.fm.set_bright(unit),
+            SynthParam::FmBright | SynthParam::FmShape => self.fm.set_bright(unit),
+            SynthParam::FmFold => self.fm.set_op_fold(unit),
             SynthParam::FmClang => self.fm.set_clang(unit),
             SynthParam::FmHit => self.fm.set_hit(unit),
             SynthParam::FmTail => self.fm.set_tail(unit),

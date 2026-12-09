@@ -787,6 +787,8 @@ fn parse_synth_param(name: &str) -> Option<SynthParam> {
         "fm_connect" => SynthParam::FmConnect,
         "fm_clear" => SynthParam::FmClear,
         "fm_bright" => SynthParam::FmBright,
+        "fm_fold" => SynthParam::FmFold,
+        "fm_shape" => SynthParam::FmShape,
         "fm_clang" => SynthParam::FmClang,
         "fm_hit" => SynthParam::FmHit,
         "fm_tail" => SynthParam::FmTail,
