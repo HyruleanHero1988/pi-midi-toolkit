@@ -246,6 +246,7 @@ mod tests {
                 input: "in".into(),
                 output: "out".into(),
             },
+            routes: Vec::new(),
             channel_map,
             cc_map,
             velocity,

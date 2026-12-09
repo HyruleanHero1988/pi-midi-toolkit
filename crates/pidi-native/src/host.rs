@@ -321,8 +321,60 @@ fn load_selected_full_velocity() -> bool {
     true
 }
 
+/// Load the USB routing matrix from the ports file, or synthesize one pair.
+fn load_selected_midi_routes(input: &str, output: &str) -> Vec<midi_core::RouteConfig> {
+    let path = crate::paths::midi_ports_path();
+    if let Ok(text) = std::fs::read_to_string(&path) {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+            if let Some(arr) = v.get("routes").and_then(|x| x.as_array()) {
+                let mut routes = Vec::new();
+                for item in arr.iter().take(midi_core::MAX_ROUTES) {
+                    if let Ok(route) =
+                        serde_json::from_value::<midi_core::RouteConfig>(item.clone())
+                    {
+                        routes.push(route);
+                    }
+                }
+                if !routes.is_empty() {
+                    return routes;
+                }
+            }
+        }
+    }
+    let out = if output.trim().is_empty() {
+        "USB".to_string()
+    } else {
+        output.to_string()
+    };
+    vec![midi_core::RouteConfig {
+        name: String::new(),
+        enabled: true,
+        sources: if input.trim().is_empty() {
+            Vec::new()
+        } else {
+            vec![input.to_string()]
+        },
+        destinations: vec![out],
+    }]
+}
+
 /// Write the live THRU preset (`presets/active.json`) so `--watch` picks up remaps.
 pub fn write_live_thru_preset(input: &str, output: &str, bits: [u16; 16], full_vel: bool) {
+    write_live_thru_preset_with_routes(input, output, bits, full_vel, &[]);
+}
+
+/// Write the live THRU preset including an optional USB routing matrix.
+///
+/// Empty `routes` keeps legacy single-pair `ports` behavior (engine synthesizes
+/// one route). Non-empty `routes` is the matrix; `ports` still mirrors the first
+/// enabled route for older tools.
+pub fn write_live_thru_preset_with_routes(
+    input: &str,
+    output: &str,
+    bits: [u16; 16],
+    full_vel: bool,
+    routes: &[midi_core::RouteConfig],
+) {
     let input = if input.trim().is_empty() {
         "USB".to_string()
     } else {
@@ -338,9 +390,31 @@ pub fn write_live_thru_preset(input: &str, output: &str, bits: [u16; 16], full_v
     } else {
         midi_core::ChannelMapMode::Fanout { bits }
     };
+    let routes: Vec<midi_core::RouteConfig> = routes
+        .iter()
+        .take(midi_core::MAX_ROUTES)
+        .cloned()
+        .collect();
+    let ports = if let Some(first) = routes.iter().find(|r| r.enabled) {
+        midi_core::PortsConfig {
+            input: first
+                .sources
+                .first()
+                .cloned()
+                .unwrap_or_else(|| input.clone()),
+            output: first
+                .destinations
+                .first()
+                .cloned()
+                .unwrap_or_else(|| output.clone()),
+        }
+    } else {
+        midi_core::PortsConfig { input, output }
+    };
     let preset = midi_core::EnginePreset {
         name: "pidi-live".into(),
-        ports: midi_core::PortsConfig { input, output },
+        ports,
+        routes,
         channel_map,
         cc_map: Vec::new(),
         velocity: if full_vel {
@@ -398,7 +472,14 @@ pub fn map_thru_on() -> (String, Vec<String>) {
         };
         let (input, output) = load_selected_midi_ports();
         let bits = load_selected_channel_map();
-        write_live_thru_preset(&input, &output, bits, load_selected_full_velocity());
+        let routes = load_selected_midi_routes(&input, &output);
+        write_live_thru_preset_with_routes(
+            &input,
+            &output,
+            bits,
+            load_selected_full_velocity(),
+            &routes,
+        );
         let preset = thru_preset_path();
         if !preset.is_file() {
             return (
@@ -407,29 +488,27 @@ pub fn map_thru_on() -> (String, Vec<String>) {
             );
         }
         let input = if input.trim().is_empty() {
-            "U2MIDI".to_string()
+            "ALL".to_string()
         } else {
             input
         };
         let output = if output.trim().is_empty() {
-            "U2MIDI".to_string()
+            "AUTO".to_string()
         } else {
             output
         };
         lines.push(format!(
-            "thru {} → {}  ({})",
+            "thru matrix {} route(s); primary {} → {}  ({})",
+            routes.len().max(1),
             midi_core::short_port_label(&input),
             midi_core::short_port_label(&output),
             preset.display()
         ));
+        // No --input/--output: midi-engine opens the route table from the preset.
         match Command::new(&bin)
             .arg("run")
             .arg("--preset")
             .arg(&preset)
-            .arg("--input")
-            .arg(&input)
-            .arg("--output")
-            .arg(&output)
             .arg("--watch")
             .stdin(Stdio::null())
             .stdout(Stdio::null())

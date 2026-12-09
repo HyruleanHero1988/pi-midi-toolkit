@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::process::{ProcessorChain, MAX_CC_MAP};
+use crate::route::{RouteConfig, MAX_ROUTES};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PortsConfig {
@@ -166,6 +167,9 @@ impl VelocityConfig {
 pub struct EnginePreset {
     pub name: String,
     pub ports: PortsConfig,
+    /// USB port routing matrix. Empty = synthesize one route from [`Self::ports`].
+    #[serde(default)]
+    pub routes: Vec<RouteConfig>,
     #[serde(default)]
     pub channel_map: ChannelMapMode,
     #[serde(default)]
@@ -186,12 +190,36 @@ impl EnginePreset {
         Ok(preset)
     }
 
+    /// Routes used at runtime: explicit table, else one route from `ports`.
+    pub fn effective_routes(&self) -> Vec<RouteConfig> {
+        if self.routes.is_empty() {
+            vec![RouteConfig::from_ports(&self.ports)]
+        } else {
+            self.routes.iter().take(MAX_ROUTES).cloned().collect()
+        }
+    }
+
     /// Soft validation for channels / CC ranges / curve length.
     pub fn validate(&self) -> Result<(), PresetError> {
-        if self.ports.input.trim().is_empty() || self.ports.output.trim().is_empty() {
+        if self.routes.is_empty()
+            && (self.ports.input.trim().is_empty() || self.ports.output.trim().is_empty())
+        {
             return Err(PresetError::Invalid(
-                "ports.input and ports.output must be non-empty".into(),
+                "ports.input and ports.output must be non-empty when routes is empty".into(),
             ));
+        }
+        if self.routes.len() > MAX_ROUTES {
+            return Err(PresetError::Invalid(format!(
+                "routes has {} entries; max is {MAX_ROUTES}",
+                self.routes.len()
+            )));
+        }
+        for (i, route) in self.routes.iter().enumerate() {
+            if route.enabled && route.destination_needles().next().is_none() {
+                return Err(PresetError::Invalid(format!(
+                    "routes[{i}] is enabled but has no destinations"
+                )));
+            }
         }
         match &self.channel_map {
             ChannelMapMode::AllTo { channel } if *channel > 15 => {
@@ -301,6 +329,41 @@ mod tests {
         }"#;
         let p = EnginePreset::from_json(json).unwrap();
         assert!(p.validate().is_err());
+    }
+
+    #[test]
+    fn effective_routes_from_ports_when_empty() {
+        let p = EnginePreset {
+            name: "thru".into(),
+            ports: PortsConfig {
+                input: "MPK".into(),
+                output: "U2MIDI".into(),
+            },
+            routes: Vec::new(),
+            channel_map: ChannelMapMode::Identity,
+            cc_map: vec![],
+            velocity: VelocityConfig::PassThrough,
+        };
+        let routes = p.effective_routes();
+        assert_eq!(routes.len(), 1);
+        assert_eq!(routes[0].sources, vec!["MPK"]);
+        assert_eq!(routes[0].destinations, vec!["U2MIDI"]);
+    }
+
+    #[test]
+    fn routes_override_ports_pair() {
+        let json = r#"{
+            "name": "matrix",
+            "ports": { "input": "legacy-in", "output": "legacy-out" },
+            "routes": [
+                { "sources": ["A"], "destinations": ["X"] },
+                { "sources": ["B"], "destinations": ["Y", "Z"], "enabled": true }
+            ]
+        }"#;
+        let p = EnginePreset::from_json(json).unwrap();
+        p.validate().unwrap();
+        assert_eq!(p.effective_routes().len(), 2);
+        assert_eq!(p.routes[1].destinations, vec!["Y", "Z"]);
     }
 
     #[test]

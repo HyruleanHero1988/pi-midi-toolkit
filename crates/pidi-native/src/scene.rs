@@ -5491,7 +5491,18 @@ fn draw_ports(scene: &mut Scene, model: &NativeModel) {
         2,
     );
     scene.fill_rect(layout.map_test, 0xd79921);
-    scene.text_centered(layout.map_test, "TEST OUT", 0x1d2021, 2);
+    scene.text_centered(layout.map_test, "TEST", 0x1d2021, 2);
+    scene.fill_rect(layout.map_add_route, 0x458588);
+    scene.text_centered(layout.map_add_route, "+ROUTE", 0xffffff, 2);
+    scene.fill_rect(
+        layout.map_multi_out,
+        if model.ports_multi_out {
+            0xb8bb26
+        } else {
+            0x504945
+        },
+    );
+    scene.text_centered(layout.map_multi_out, "MULTI", 0xffffff, 2);
 
     scene.text(c.x + 16, crate::layout::HUD_H + 170, "INPUTS", 0xa0a0b8);
     scene.text(c.x + 408, crate::layout::HUD_H + 170, "OUTPUTS", 0xa0a0b8);
@@ -5509,6 +5520,40 @@ fn draw_ports(scene: &mut Scene, model: &NativeModel) {
         &model.midi_out_connected,
         |i| layout.map_out_row(i),
     );
+
+    scene.text(c.x + 16, crate::layout::SCREEN_H - 68 - 28 * 4 - 16, "ROUTES", 0xa0a0b8);
+    let routes = if model.midi_routes.is_empty() {
+        vec![midi_core::RouteConfig {
+            name: String::new(),
+            enabled: true,
+            sources: if model.midi_in_filter.is_empty() {
+                Vec::new()
+            } else {
+                vec![model.midi_in_filter.clone()]
+            },
+            destinations: vec![if model.midi_out_filter.is_empty() {
+                "USB".into()
+            } else {
+                model.midi_out_filter.clone()
+            }],
+        }]
+    } else {
+        model.midi_routes.clone()
+    };
+    for (i, route) in routes.iter().take(4).enumerate() {
+        let rect = layout.map_route_row(i);
+        let selected = model.ports_route_edit == i;
+        let color = if !route.enabled {
+            0x3c3836
+        } else if selected {
+            0x689d6a
+        } else {
+            0x504945
+        };
+        scene.fill_rect(rect, color);
+        let label = format!("R{} {}", i + 1, NativeModel::route_label(route));
+        scene.text_cell(rect, &label, 0xfbf1c7, 2, TextAlign::Left);
+    }
 
     scene.fill_rect(layout.map_thru_on, 0x689d6a);
     scene.text_centered(
