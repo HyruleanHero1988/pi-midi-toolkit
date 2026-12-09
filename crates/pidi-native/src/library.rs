@@ -118,7 +118,6 @@ pub struct LibraryState {
     outcomes: HashMap<PathBuf, FileOutcome>,
     eject: EjectState,
     /// Scene tests: draw this panel / row status without a real copy.
-    #[cfg(test)]
     pub test_transfer: Option<(TransferView, RowStatus)>,
 }
 
@@ -155,7 +154,6 @@ impl LibraryState {
             usb_sizes: HashMap::new(),
             outcomes: HashMap::new(),
             eject: EjectState::Idle,
-            #[cfg(test)]
             test_transfer: None,
         };
         s.rescan();
