@@ -1,4 +1,5 @@
 use super::*;
+use crate::mode::UiMode;
 
 impl Layout {
     pub fn midi_close(&self) -> Rect {
@@ -308,7 +309,7 @@ impl Layout {
         }
         Hit::SettingsPickerDone
     }
-    pub(in crate::layout) fn settings_fx_insert_block_h(&self) -> i32 {
+    fn settings_fx_insert_block_h(&self) -> i32 {
         self.settings_fx.h - 8
     }
     pub(super) fn settings_fx_insert_cell(&self, index: usize) -> Rect {

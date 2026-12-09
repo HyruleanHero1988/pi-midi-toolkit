@@ -1,4 +1,5 @@
 use super::*;
+use crate::mode::UiMode;
 
 impl Layout {
     pub fn log_list_scroll(&self, item_count: usize) -> crate::scroll::ListScroll {

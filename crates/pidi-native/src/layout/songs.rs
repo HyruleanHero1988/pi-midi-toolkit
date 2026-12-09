@@ -1,4 +1,5 @@
 use super::*;
+use crate::mode::UiMode;
 
 impl Layout {
     pub fn song_viz_close() -> Rect {

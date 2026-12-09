@@ -1,13 +1,14 @@
 use super::*;
+use crate::mode::UiMode;
 
 impl Layout {
     pub fn dj_browser(&self) -> BrowserLayout {
         BrowserLayout::new(self.dj_picker_rect())
     }
-    pub(in crate::layout) fn dj_grid_top() -> i32 {
+    fn dj_grid_top() -> i32 {
         SCREEN_H - 8 - Self::DJ_GRID_H
     }
-    pub(in crate::layout) fn dj_slider_top() -> i32 {
+    fn dj_slider_top() -> i32 {
         Self::dj_grid_top() - 8 - 2 * Self::DJ_SLIDER_H - 4
     }
     pub fn dj_deck_strip(&self, deck: usize) -> Rect {
@@ -25,7 +26,7 @@ impl Layout {
             ..strip
         }
     }
-    pub(in crate::layout) fn dj_info_area(&self, deck: usize) -> Rect {
+    fn dj_info_area(&self, deck: usize) -> Rect {
         let strip = self.dj_deck_strip(deck);
         let x = strip.x + Self::DJ_LOAD_W + 8;
         Rect {
@@ -86,7 +87,7 @@ impl Layout {
         let o = self.dj_overview_rect(deck);
         ((px - o.x) as f32 / o.w.max(1) as f32).clamp(0.0, 1.0)
     }
-    pub(in crate::layout) fn dj_bottom_line(&self, deck: usize) -> Rect {
+    fn dj_bottom_line(&self, deck: usize) -> Rect {
         let area = self.dj_info_area(deck);
         Rect {
             x: area.x,

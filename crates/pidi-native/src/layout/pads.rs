@@ -1,4 +1,5 @@
 use super::*;
+use crate::mode::UiMode;
 
 impl Layout {
     pub fn phrase_cell(&self, index: usize) -> Rect {

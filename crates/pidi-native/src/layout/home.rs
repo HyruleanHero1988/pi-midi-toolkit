@@ -1,4 +1,5 @@
 use super::*;
+use crate::mode::UiMode;
 
 impl Layout {
     pub fn home_grid(&self) -> crate::scroll::GridScroll {

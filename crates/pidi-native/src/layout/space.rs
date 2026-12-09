@@ -1,7 +1,8 @@
 use super::*;
+use crate::mode::UiMode;
 
 impl Layout {
-    pub(in crate::layout) fn space_bottom(&self) -> i32 {
+    fn space_bottom(&self) -> i32 {
         if self.show_on_screen_keys {
             self.synth_keys.y - 6
         } else {
@@ -23,7 +24,7 @@ impl Layout {
         let radius = (pad.w.min(pad.h - 2 * Self::SPACE_CAPTION_H) / 2 - 2).max(24);
         (pad.x + pad.w / 2, pad.y + pad.h / 2, radius)
     }
-    pub(in crate::layout) fn space_slider_cell(&self, index: usize) -> Rect {
+    fn space_slider_cell(&self, index: usize) -> Rect {
         let index = (index % Self::SPACE_SLIDER_COUNT) as i32;
         let rows = Self::SPACE_SLIDER_COUNT as i32;
         let top = self.content.y + 8;

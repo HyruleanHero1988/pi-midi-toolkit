@@ -1,4 +1,5 @@
 use super::*;
+use crate::mode::UiMode;
 
 impl Layout {
     pub fn apply_kaoss_prog_favs(&mut self, show: bool) {

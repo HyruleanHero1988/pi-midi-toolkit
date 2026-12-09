@@ -1,4 +1,5 @@
 use super::*;
+use crate::mode::UiMode;
 
 impl Layout {
     pub fn seq_drum_cell(&self, index: usize) -> Rect {
@@ -40,7 +41,7 @@ impl Layout {
             h: o.h - HEADER - 6,
         }
     }
-    pub(in crate::layout) fn seq_backbone_grid_metrics(&self) -> (Rect, i32, i32, i32, i32) {
+    fn seq_backbone_grid_metrics(&self) -> (Rect, i32, i32, i32, i32) {
         let grid = self.seq_backbone_grid();
         let label_w = 40;
         let header_h = 14;
