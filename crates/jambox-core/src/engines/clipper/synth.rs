@@ -15,6 +15,8 @@ use super::q15::CLIPPER_CTL;
 use super::formant::{formant_note_on, formant_render_block};
 use super::lofi::{lofi_note_on, lofi_render_block, lofi_step_amp_scale};
 use super::trio::{trio_note_on, trio_render_block, trio_spread};
+use super::q15::{fm_model_clamp, FM_SVF};
+use super::wave::{wave_note_on, wave_render_block_model, wave_spread};
 use super::noise::{noise_note_on, noise_render_block};
 use super::phase::{phase_note_on, phase_render_block, phase_spread};
 use super::strings::{
@@ -153,6 +155,7 @@ impl ClipperEngineId {
                 | Self::Formant
                 | Self::Drawbar
                 | Self::Trio
+                | Self::Wave
         )
     }
 }
@@ -412,6 +415,28 @@ impl Default for TrioVoiceState {
 }
 
 #[derive(Clone, Copy)]
+pub struct WaveVoiceState {
+    pub ph: [u32; 3],
+    pub ic1: i32,
+    pub ic2: i32,
+    /// Ladder / ZDF stages (`v->s[3..6]`) for non-SVF `fmod_tick` MODELs.
+    pub ladder: [i32; 4],
+    pub pos: i32,
+}
+
+impl Default for WaveVoiceState {
+    fn default() -> Self {
+        Self {
+            ph: [0; 3],
+            ic1: 0,
+            ic2: 0,
+            ladder: [0; 4],
+            pos: -1,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 struct ClipperVoice {
     active: bool,
     channel: u8,
@@ -432,6 +457,7 @@ struct ClipperVoice {
     formant: FormantVoiceState,
     drawbar: DrawbarVoiceState,
     trio: TrioVoiceState,
+    wave: WaveVoiceState,
 }
 
 impl ClipperVoice {
@@ -456,6 +482,7 @@ impl ClipperVoice {
             formant: FormantVoiceState::default(),
             drawbar: DrawbarVoiceState::default(),
             trio: TrioVoiceState::default(),
+            wave: WaveVoiceState::default(),
         }
     }
 }
@@ -476,6 +503,8 @@ pub struct ClipperSynth {
     unison_n: u8,
     /// LCG seed for `unison_spread` (Clipper `voice.c`).
     unison_seed: u32,
+    /// Clipper `P_FMODEL` for WAVE (and later ANALOG/VECTOR on tip).
+    filter_model: i32,
     sustain: bool,
     level: f32,
     serial: u64,
@@ -505,6 +534,7 @@ impl ClipperSynth {
             drawbar: DrawbarTrkState::default(),
             unison_n: 1,
             unison_seed: 0x0123_4567,
+            filter_model: FM_SVF,
             sustain: false,
             level: 0.85,
             serial: 0,
@@ -537,6 +567,15 @@ impl ClipperSynth {
         self.all_notes_off();
         self.engine = id;
         self.params = id.default_params();
+        self.filter_model = FM_SVF;
+    }
+
+    pub fn set_filter_model(&mut self, model: i32) {
+        self.filter_model = fm_model_clamp(model);
+    }
+
+    pub fn filter_model(&self) -> i32 {
+        self.filter_model
     }
 
     pub fn set_param(&mut self, index: usize, unit: f32) {
@@ -626,6 +665,7 @@ impl ClipperSynth {
                 | ClipperEngineId::Phase
                 | ClipperEngineId::Digital
                 | ClipperEngineId::Trio
+                | ClipperEngineId::Wave
         ) {
             self.unison_n.max(1)
         } else {
@@ -715,6 +755,17 @@ impl ClipperSynth {
                         trio_spread(&mut v.trio, seed, pitch16, &self.params);
                     }
                 }
+                ClipperEngineId::Wave => {
+                    wave_note_on(&mut v.wave, true);
+                    if ui > 0 {
+                        self.unison_seed = self
+                            .unison_seed
+                            .wrapping_mul(1_664_525)
+                            .wrapping_add(1_013_904_223);
+                        let seed = self.unison_seed;
+                        wave_spread(&mut v.wave, seed, self.params[2] as i32);
+                    }
+                }
                 _ => {}
             }
             if nv == 1 {
@@ -785,7 +836,7 @@ impl ClipperSynth {
         }
 
         // DRAWBAR / TRIO: Clipper control rate is CTL=32 (`eng_*.c` caps n to CTL).
-        if matches!(self.engine, ClipperEngineId::Drawbar | ClipperEngineId::Trio) {
+        if matches!(self.engine, ClipperEngineId::Drawbar | ClipperEngineId::Trio | ClipperEngineId::Wave) {
             if n <= MAX_CLIPPER_BLOCK {
                 for v in self.voices.iter_mut() {
                     if !v.active {
@@ -836,6 +887,15 @@ impl ClipperSynth {
                                 note,
                                 sr,
                                 adsr,
+                                &mut self.scratch[..chunk],
+                            ),
+                            ClipperEngineId::Wave => wave_render_block_model(
+                                &mut v.wave,
+                                &self.params,
+                                note,
+                                sr,
+                                adsr,
+                                self.filter_model,
                                 &mut self.scratch[..chunk],
                             ),
                             _ => {}
@@ -958,7 +1018,7 @@ impl ClipperSynth {
                         adsr,
                         &mut self.scratch[..n],
                     ),
-                    ClipperEngineId::Drawbar | ClipperEngineId::Trio => {}
+                    ClipperEngineId::Drawbar | ClipperEngineId::Trio | ClipperEngineId::Wave => {}
                     _ => {}
                 }
                 for i in 0..n {
@@ -1227,6 +1287,28 @@ mod tests {
             "TRIO should produce audible output, peak={peak}"
         );
     }
+
+    #[test]
+    fn wave_bench_headroom_pi4_block() {
+        let r = bench_wave(48_000, 256, 3.0, 8);
+        eprintln!(
+            "clipper wave bench: {:.2}% CPU worst {:.0}µs / {:.0}µs",
+            r.cpu_percent_one_core, r.worst_block_us, r.block_us_budget
+        );
+        assert!(
+            r.cpu_percent_one_core < 80.0,
+            "WAVE should fit Pi 4 budget"
+        );
+    }
+
+    #[test]
+    fn wave_renders_nonzero() {
+        let peak = render_peak(ClipperEngineId::Wave);
+        assert!(
+            peak > 1e-4,
+            "WAVE should produce audible output, peak={peak}"
+        );
+    }
 }
 
 fn bench_clipper(
@@ -1324,4 +1406,8 @@ pub fn bench_drawbar(sample_rate: u32, block: usize, seconds: f64, voices: u8) -
 
 pub fn bench_trio(sample_rate: u32, block: usize, seconds: f64, voices: u8) -> BenchReport {
     bench_clipper(ClipperEngineId::Trio, sample_rate, block, seconds, voices)
+}
+
+pub fn bench_wave(sample_rate: u32, block: usize, seconds: f64, voices: u8) -> BenchReport {
+    bench_clipper(ClipperEngineId::Wave, sample_rate, block, seconds, voices)
 }
