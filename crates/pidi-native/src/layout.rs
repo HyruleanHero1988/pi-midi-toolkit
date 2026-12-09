@@ -187,6 +187,8 @@ pub enum Hit {
     EngPrev,
     EngNext,
     EngSlider(usize),
+    /// Toggle mono on ENG when Clipper ACID is selected (same chrome as FM MONO).
+    EngMono,
     BrPage(usize),
     BrPreset(usize),
     SpaceSlider(usize),
@@ -2829,6 +2831,17 @@ impl Layout {
         Hit::None
     }
 
+    /// ENG MONO toggle — same size/placement role as [`Self::fm_mono`], right of OCT+.
+    pub fn eng_mono(&self) -> Rect {
+        let oct = self.synth_oct_up;
+        Rect {
+            x: oct.x + oct.w + 8,
+            y: oct.y,
+            w: 64,
+            h: oct.h,
+        }
+    }
+
     fn hit_eng(&self, px: i32, py: i32) -> Hit {
         if self.br_preset_button(0).contains(px, py) {
             return Hit::EngPrev;
@@ -2841,6 +2854,9 @@ impl Layout {
         }
         if self.synth_oct_up.contains(px, py) {
             return Hit::SynthOctUp;
+        }
+        if self.eng_mono().contains(px, py) {
+            return Hit::EngMono;
         }
         for index in 0..Self::ENG_SLIDER_COUNT {
             if self.br_slider_cell(index).contains(px, py) {
