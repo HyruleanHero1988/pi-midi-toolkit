@@ -611,7 +611,8 @@ pub struct NativeModel {
     pub fx_settings_open: bool,
     /// Kit bus trim (FX DRUMS / MIX KIT). Independent of melody `synth_params[2]` (LEVEL).
     pub drum_level: f32,
-    /// USB mic / line trim (FX MIC / MIX MIC). Default 0 = muted.
+    /// USB mic / line trim unit 0..1 (FX MIC / MIX MIC). Default 0 = muted.
+    /// Engine maps this through a −36…+24 dB taper (unity at 0.6).
     pub input_level: f32,
     /// Left/right sweep (0 = L, 0.5 = center, 1 = R). Kaoss FX PAN.
     pub sweep: f32,
@@ -10311,6 +10312,16 @@ impl NativeModel {
         y.clamp(0.0, 1.0)
     }
 
+    /// MIX/FX MIC trim readout. Matches engine −36…+24 dB taper (unity @ 0.6).
+    fn mic_trim_status(unit: f32) -> String {
+        let u = unit.clamp(0.0, 1.0);
+        if u <= 0.001 {
+            return "MIC mute".into();
+        }
+        let db = -36.0 + 60.0 * u;
+        format!("MIC {db:+.0} dB")
+    }
+
     fn apply_mix_bus(&mut self, index: usize, py: i32, outbox: &mut Outbox) {
         let track = self.layout.mix_bus_slider(index);
         let t = Self::mix_slider_value(track, py);
@@ -10405,7 +10416,8 @@ impl NativeModel {
             Layout::MIX_MIC => {
                 self.input_level = t;
                 outbox.synth("input_level", t);
-                self.status_line = format!("MIC {:.2}", t);
+                self.status_line = Self::mic_trim_status(t);
+                self.push_log(format!("mic-trim {}", Self::mic_trim_status(t)));
             }
             _ => return,
         }
