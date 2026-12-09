@@ -293,4 +293,35 @@ mod tests {
         }; MAX_REPEAT_EVENTS_PER_BLOCK];
         assert_eq!(rack.collect(&transport, 12_000, 512, &mut events), 0);
     }
+
+    #[test]
+    fn quantized_start_waits_for_the_next_grid_line() {
+        let transport = transport();
+        let mut rack = RepeatRack::new();
+        let grid = transport
+            .ticks_to_samples(RepeatDivision::Quarter.ticks())
+            .round() as u64;
+        // Press halfway through a beat — must not fire until the next line.
+        let mid = grid / 2;
+        assert!(!rack.start_quantized(
+            9,
+            9,
+            36,
+            110,
+            RepeatDivision::Quarter,
+            mid,
+            &transport,
+        ));
+        let mut events = [RepeatEvent {
+            frame: 0,
+            owner: 0,
+            channel: 0,
+            note: 0,
+            velocity: 0,
+        }; MAX_REPEAT_EVENTS_PER_BLOCK];
+        assert_eq!(rack.collect(&transport, mid, 64, &mut events), 0);
+        assert_eq!(rack.collect(&transport, grid, 64, &mut events), 1);
+        assert_eq!(events[0].owner, 9);
+        assert_eq!(events[0].frame, 0);
+    }
 }

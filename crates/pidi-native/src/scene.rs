@@ -3877,6 +3877,24 @@ fn draw_kit_repeat(scene: &mut Scene, model: &NativeModel) {
     }
 
     scene.fill_rect(
+        layout.kit_repeat_quantize_row(),
+        if model.drum_repeat_quantize {
+            0x458588
+        } else {
+            0x3c3836
+        },
+    );
+    scene.text_centered(
+        layout.kit_repeat_quantize_row(),
+        if model.drum_repeat_quantize {
+            "QNT ON — wait for grid"
+        } else {
+            "QNT OFF — fire on press"
+        },
+        0xfbf1c7,
+        2,
+    );
+    scene.fill_rect(
         layout.kit_repeat_lock_row(),
         if model.drum_repeat_lock {
             0xd79921
@@ -3887,9 +3905,9 @@ fn draw_kit_repeat(scene: &mut Scene, model: &NativeModel) {
     scene.text_centered(
         layout.kit_repeat_lock_row(),
         if model.drum_repeat_lock {
-            "LOCK ON — tap a pad to start/stop on the grid"
+            "LOCK ON"
         } else {
-            "HOLD — keep a pad down to repeat · LOCK latches it"
+            "HOLD"
         },
         if model.drum_repeat_lock {
             0x1d2021

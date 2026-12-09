@@ -291,6 +291,10 @@ pub enum Command {
         note: u8,
         velocity: u8,
         division: RepeatDivision,
+        /// When true, the first hit waits for the next division line (unless
+        /// the press is already on-grid). When false, fire immediately and
+        /// schedule follow-ups on the absolute grid after the press.
+        quantize: bool,
     },
     StopRepeat {
         owner: u32,

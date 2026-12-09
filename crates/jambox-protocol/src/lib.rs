@@ -376,6 +376,9 @@ pub enum Request {
     DrumRepeat {
         slots: [u8; 16],
         latch: bool,
+        /// First hit waits for the next division line. Missing → true.
+        #[serde(default = "default_true")]
+        quantize: bool,
     },
     /// SEQ loop-start sine click (playback only; not recorded in clips).
     SeqCueBeep {
@@ -415,6 +418,10 @@ pub enum Request {
     /// Fan-out UI automation (lab harness). Engine relays to every connected
     /// client; pidi-native handles `seq_rec` / `seq_clear` / `seq_dump` / …
     Ui { action: String },
+}
+
+const fn default_true() -> bool {
+    true
 }
 
 fn default_preview_secs() -> f32 {

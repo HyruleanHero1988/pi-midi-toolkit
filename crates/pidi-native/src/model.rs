@@ -779,6 +779,8 @@ pub struct NativeModel {
     full_vel_profile_default: bool,
     /// DRUMS→LOCK: note-repeat keeps running after the pad is released.
     pub drum_repeat_lock: bool,
+    /// DRUMS→QNT: first repeat hit waits for the next division line (default on).
+    pub drum_repeat_quantize: bool,
     repeat_held: [u8; DRUM_MODEL_COUNT],
     repeat_latched: [bool; DRUM_MODEL_COUNT],
     repeat_capture_due: [Option<Instant>; DRUM_MODEL_COUNT],
@@ -1190,6 +1192,7 @@ impl NativeModel {
             midi_aftertouch: midi_core::MidiDest::default_for(midi_core::MidiSource::Aftertouch),
             full_vel_profile_default: true,
             drum_repeat_lock: false,
+            drum_repeat_quantize: true,
             repeat_held: [0; DRUM_MODEL_COUNT],
             repeat_latched: [false; DRUM_MODEL_COUNT],
             repeat_capture_due: [None; DRUM_MODEL_COUNT],
@@ -3841,6 +3844,7 @@ impl NativeModel {
         self.midi_stick_y_range = s.midi_stick_y_range;
         self.midi_aftertouch = s.midi_aftertouch;
         self.drum_repeat_lock = s.drum_repeat_lock;
+        self.drum_repeat_quantize = s.drum_repeat_quantize;
         self.set_drum_repeat_slots(&s.drum_repeat);
         self.wave_signals = s.wave_signals;
         for signal in &mut self.wave_signals {
@@ -4076,6 +4080,7 @@ impl NativeModel {
             midi_stick_y_range: self.midi_stick_y_range,
             midi_aftertouch: self.midi_aftertouch,
             drum_repeat_lock: self.drum_repeat_lock,
+            drum_repeat_quantize: self.drum_repeat_quantize,
             drum_repeat: self.drum_repeat_save_slots(),
             fm_user: self.fm_user,
             fm_patches: self.fm_patches.clone(),
@@ -5317,6 +5322,10 @@ impl NativeModel {
             Hit::KitRepeatLock => {
                 self.tap_ui(slot, id, gesture, px, py);
                 self.toggle_drum_repeat_lock(outbox);
+            }
+            Hit::KitRepeatQuantize => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.toggle_drum_repeat_quantize(outbox);
             }
             Hit::KitNoteRepeat => {
                 self.tap_ui(slot, id, gesture, px, py);
@@ -9164,7 +9173,11 @@ impl NativeModel {
     }
 
     fn sync_drum_repeat_map(&mut self, outbox: &mut Outbox) {
-        outbox.drum_repeat_map(self.drum_repeat_slots(), self.drum_repeat_lock);
+        outbox.drum_repeat_map(
+            self.drum_repeat_slots(),
+            self.drum_repeat_lock,
+            self.drum_repeat_quantize,
+        );
     }
 
     fn repeat_voice_active(&self, index: usize) -> bool {
@@ -9282,6 +9295,18 @@ impl NativeModel {
             "REPEAT LOCK — tap a pad to latch the grid".into()
         } else {
             "REPEAT HOLD — keep the pad down".into()
+        };
+        self.push_log(self.status_line.clone());
+        self.mark_dirty();
+    }
+
+    fn toggle_drum_repeat_quantize(&mut self, outbox: &mut Outbox) {
+        self.drum_repeat_quantize = !self.drum_repeat_quantize;
+        self.sync_drum_repeat_map(outbox);
+        self.status_line = if self.drum_repeat_quantize {
+            "REPEAT QNT — first hit waits for the grid".into()
+        } else {
+            "REPEAT FREE — first hit fires on press".into()
         };
         self.push_log(self.status_line.clone());
         self.mark_dirty();
@@ -15951,17 +15976,23 @@ mod tests {
         model.drum_repeat[kick] = RepeatDivisionChoice::Sixteenth;
         model.drum_repeat[1] = RepeatDivisionChoice::Whole;
         model.drum_repeat_lock = true;
+        model.drum_repeat_quantize = false;
         let json = serde_json::to_string(&model.capture_session()).unwrap();
         let saved: SessionState = serde_json::from_str(&json).unwrap();
         let mut fresh = NativeModel::new();
         let mut out = Outbox::new();
         fresh.apply_session(&saved, &mut out);
         assert_eq!(fresh.drum_repeat, model.drum_repeat);
+        assert!(!fresh.drum_repeat_quantize);
         assert!(fresh.drum_repeat_lock);
         let expected = model.drum_repeat_slots();
         assert!(out.take().iter().any(|r| matches!(
             r,
-            Request::DrumRepeat { slots, latch: true } if *slots == expected
+            Request::DrumRepeat {
+                slots,
+                latch: true,
+                quantize: false,
+            } if *slots == expected
         )));
     }
 

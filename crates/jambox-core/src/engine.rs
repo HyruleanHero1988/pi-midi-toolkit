@@ -48,9 +48,6 @@ const MAX_BLOCK: usize = MAX_RENDER_BLOCK;
 const OUTPUT_MAKEUP: f32 = 1.25;
 /// Extra kit bus gain, matching Python `DRUM_BUS_GAIN`.
 const DRUM_BUS_GAIN: f32 = 1.55;
-/// Note repeat starts on the next division line instead of on the press.
-const REPEAT_QUANTIZE_START: bool = true;
-
 const ATTACK_SEC_MIN: f32 = 0.002;
 const ATTACK_SEC_MAX: f32 = 0.400;
 const DECAY_SEC_MIN: f32 = 0.010;
@@ -1645,10 +1642,11 @@ impl JamboxEngine {
                 note,
                 velocity,
                 division,
+                quantize,
             } => {
                 // Grid-locked repeat: the first hit waits for the next division
                 // line unless the press is already (just after) on it.
-                let fire_now = !REPEAT_QUANTIZE_START
+                let fire_now = !quantize
                     || self.repeats.start_quantized(
                         owner,
                         channel,
@@ -1667,7 +1665,7 @@ impl JamboxEngine {
                         self.voices.note_off_latched(channel, note, self.bend_semis);
                     }
                 }
-                if !REPEAT_QUANTIZE_START {
+                if !quantize {
                     self.repeats.start(
                         owner,
                         channel,
@@ -4019,6 +4017,7 @@ mod tests {
                 note: 36,
                 velocity: 110,
                 division: crate::RepeatDivision::Quarter,
+                quantize: true,
             })],
             &mut midi,
         );
@@ -5415,6 +5414,7 @@ mod tests {
                 note: 50,
                 velocity: 110,
                 division: RepeatDivision::Sixteenth,
+                quantize: true,
             },
         );
         apply_now(&mut e, Command::StopAllRepeats);
