@@ -406,6 +406,7 @@ fn cmd_run_matrix(
         let actives_cb = Arc::clone(&actives);
         let available_outs = dest_port_names.clone();
 
+        // `connect` consumes MidiInput; keep the connection so the port stays open.
         let conn = midi_in.connect(
             &port,
             &format!("midi-engine-in-{i}"),
@@ -422,7 +423,7 @@ fn cmd_run_matrix(
             },
             (),
         )?;
-        _inputs.push((midi_in, conn));
+        _inputs.push(conn);
     }
 
     let running_ctrl = Arc::clone(&running);
@@ -649,7 +650,8 @@ fn handle_message_matrix(
     actives: &HashMap<String, Arc<Mutex<ActiveNotes>>>,
     available_outputs: &[String],
 ) {
-    let needles = destination_needles_for_input(routes.load().as_slice(), input_port_name);
+    let routes_guard = routes.load();
+    let needles = destination_needles_for_input(routes_guard.as_slice(), input_port_name);
     if needles.is_empty() {
         return;
     }
