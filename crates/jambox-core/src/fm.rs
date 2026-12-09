@@ -581,7 +581,13 @@ impl FmSynth {
     }
 
     pub fn note_on(&mut self, channel: u8, note: u8, velocity: u8) {
-        self.start_note(channel, note, velocity, false, 1.0, MixSource::Live);
+        self.start_note(channel, note, velocity, false, 1.0, MixSource::Live, false);
+    }
+
+    /// Re-fire a held note with a fresh envelope/phase (Punch RETRIG).
+    /// Bypasses mono legato so FM attacks restart while the key stays down.
+    pub fn note_on_retrigger(&mut self, channel: u8, note: u8, velocity: u8) {
+        self.start_note(channel, note, velocity, false, 1.0, MixSource::Live, true);
     }
 
     pub fn note_on_recorded(
@@ -592,7 +598,17 @@ impl FmSynth {
         tone: f32,
         mix: MixSource,
     ) {
-        self.start_note(channel, note, velocity, true, tone, mix);
+        self.start_note(channel, note, velocity, true, tone, mix, false);
+    }
+
+    /// Held live voices for Punch RETRIG: (channel, note, velocity).
+    pub fn for_each_held_live(&self, mut f: impl FnMut(u8, u8, u8)) {
+        for v in &self.voices {
+            if v.active && !v.recorded && !v.releasing {
+                let vel = (v.vel_mod * 127.0).round().clamp(1.0, 127.0) as u8;
+                f(v.channel, v.note, vel);
+            }
+        }
     }
 
     fn start_note(
@@ -603,6 +619,7 @@ impl FmSynth {
         recorded: bool,
         tone: f32,
         mix: MixSource,
+        force_retrigger: bool,
     ) {
         if velocity == 0 {
             self.release_note(channel, note, recorded);
@@ -614,7 +631,8 @@ impl FmSynth {
         let vel_mod = vel;
 
         // Live mono: last-note-wins with legato (no envelope retrigger) + glide.
-        if self.mono && !recorded {
+        // Punch RETRIG sets force_retrigger to restart envelopes while held.
+        if self.mono && !recorded && !force_retrigger {
             self.mono_push(note, velocity);
             if let Some(slot) = self.find_live_mono_voice(channel) {
                 let v = &mut self.voices[slot];
@@ -634,8 +652,15 @@ impl FmSynth {
             }
         }
 
-        if let Some(slot) = self.find_playing(channel, note, recorded) {
+        if let Some(slot) = self.find_playing(channel, note, recorded).or_else(|| {
+            if force_retrigger && self.mono && !recorded {
+                self.find_live_mono_voice(channel)
+            } else {
+                None
+            }
+        }) {
             let v = &mut self.voices[slot];
+            v.note = note;
             v.mix = mix;
             v.tone = tone.clamp(0.0, 1.0);
             v.tone_lp = 0.0;
@@ -720,7 +745,7 @@ impl FmSynth {
                     return;
                 }
                 // No sounding voice — start the remaining held note fresh.
-                self.start_note(channel, prev, vel, false, 1.0, MixSource::Live);
+                self.start_note(channel, prev, vel, false, 1.0, MixSource::Live, false);
                 return;
             }
             // Fall through: release whatever is sounding for this channel.
@@ -1606,5 +1631,26 @@ mod tests {
             let v = &fm.voices[fm.find_live_mono_voice(0).unwrap()];
             v.releasing
         });
+    }
+
+    #[test]
+    fn note_on_retrigger_restarts_mono_envelopes() {
+        let mut fm = FmSynth::new();
+        fm.set_mono(true);
+        fm.set_glide(0.0);
+        fm.set_recipe(0);
+        fm.note_on(0, 60, 100);
+        let mut buf = vec![0.0f32; 2048];
+        fm.render(&mut buf, 48_000.0, 1.0);
+        let slot = fm.find_live_mono_voice(0).unwrap();
+        let before = fm.voices[slot].amp[0];
+        assert!(before > 0.2, "voice should be into the envelope, amp={before}");
+        fm.note_on_retrigger(0, 60, 100);
+        let after = fm.voices[slot].amp[0];
+        assert!(
+            after < before * 0.5,
+            "retrigger must restart amp, before={before} after={after}"
+        );
+        assert_eq!(fm.active_count(), 1);
     }
 }

@@ -88,7 +88,7 @@ pub enum Request {
         param: String,
         value: f32,
     },
-    /// EP-style punch-in pad. `slot` 0..7, `amount` 0 = off.
+    /// EP-style punch-in pad. `slot` 0..8 (incl. RETRIG), `amount` 0 = off.
     /// `source` 0 keys, 1 drums, 2 mic, 3 SEQ clip voice. Missing → keys.
     PunchFx {
         #[serde(default)]

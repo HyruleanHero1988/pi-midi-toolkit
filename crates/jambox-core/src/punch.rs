@@ -1,9 +1,11 @@
 //! EP-style punch-in FX on the master bus.
 //!
-//! Eight pads, layered. Buffer effects (repeat / tape / drop) share one ring;
+//! Nine pads, layered. Buffer effects (repeat / tape / drop) share one ring;
 //! who wins when several are armed is set by [`PunchBufferPrio`]. Filters,
 //! crush, and slice run after. SEND is a wet-boost of the bus insert that
-//! runs after this rack (so it still works on a GRAB freeze).
+//! runs after this rack (so it still works on a GRAB freeze). RETRIG is a
+//! note-domain amount (engine scheduler); it is stored here but does not
+//! chop the audio buffer.
 //!
 //! When [`PunchRack::set_dry`] is on, the pre-FX bus is mixed back in after the
 //! wet chain so dry and FX stay audible together. Default is off (wet replaces).
@@ -11,7 +13,7 @@
 //! Amounts are 0..1. The UI maps pad Y (and latch) onto them; this unit only
 //! hears the current amount per slot. `process` never allocates.
 
-pub const PUNCH_PAD_COUNT: usize = 8;
+pub const PUNCH_PAD_COUNT: usize = 9;
 pub const PUNCH_RPT: u8 = 0;
 pub const PUNCH_TAPE: u8 = 1;
 pub const PUNCH_LPF: u8 = 2;
@@ -20,6 +22,9 @@ pub const PUNCH_SEND: u8 = 4;
 pub const PUNCH_SLICE: u8 = 5;
 pub const PUNCH_DROP: u8 = 6;
 pub const PUNCH_CRUSH: u8 = 7;
+/// Note retrigger (fresh envelopes). Amount drives Beat/Smooth rate; DSP is
+/// in the engine voice scheduler, not [`PunchRack::process`].
+pub const PUNCH_RETRIG: u8 = 8;
 
 /// Continuous history kept for punch pads + LOCK grabs (vaporwave chorus length).
 const RING_SEC: f32 = 4.0;
@@ -27,12 +32,13 @@ const ENGAGE: f32 = 0.04;
 /// Scratch for parallel dry mix. Matches [`crate::engine::MAX_RENDER_BLOCK`].
 const DRY_SCRATCH_MAX: usize = 8192;
 
-pub const PUNCH_LABELS: [&str; PUNCH_PAD_COUNT] =
-    ["RPT", "TAPE", "LPF", "HPF", "SEND", "SLICE", "DROP", "CRUSH"];
-/// MPK mini factory knobs 1–8 (Prog Select → Pad 1).
-pub const PUNCH_KNOB_CCS: [u8; PUNCH_PAD_COUNT] = [70, 71, 72, 73, 74, 75, 76, 77];
-/// MPK factory Bank A pads, row-swapped to match the FX grid.
-pub const PUNCH_PAD_NOTES: [u8; PUNCH_PAD_COUNT] = [40, 41, 42, 43, 36, 37, 38, 39];
+pub const PUNCH_LABELS: [&str; PUNCH_PAD_COUNT] = [
+    "RPT", "TAPE", "LPF", "HPF", "SEND", "SLICE", "DROP", "CRUSH", "RETRIG",
+];
+/// MPK mini factory knobs 1–8 (Prog Select → Pad 1); CC 78 for RETRIG.
+pub const PUNCH_KNOB_CCS: [u8; PUNCH_PAD_COUNT] = [70, 71, 72, 73, 74, 75, 76, 77, 78];
+/// MPK factory Bank A pads, row-swapped to match the FX grid; note 44 = RETRIG.
+pub const PUNCH_PAD_NOTES: [u8; PUNCH_PAD_COUNT] = [40, 41, 42, 43, 36, 37, 38, 39, 44];
 
 /// Which mix bus a punch buffer records and plays.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -354,7 +360,9 @@ fn pick_engage_voice(order: &[u8], tape: bool, rpt: bool, drop: bool) -> BufferV
 }
 
 pub fn punch_slot_has_grid(index: usize) -> bool {
-    index == PUNCH_RPT as usize || index == PUNCH_SLICE as usize
+    index == PUNCH_RPT as usize
+        || index == PUNCH_SLICE as usize
+        || index == PUNCH_RETRIG as usize
 }
 
 /// Division selected by `amount`: a division starts exactly at its divider.
@@ -1203,9 +1211,9 @@ fn min_slice_samples(bpm: f32, sr: f32) -> usize {
     beat_samples(PUNCH_GRID_BEATS[3], bpm, sr).max(32)
 }
 
-/// SLICE gate period in samples. Beat mode snaps to the punch grid; Smooth
+/// SLICE / RETRIG period in samples. Beat mode snaps to the punch grid; Smooth
 /// lerps continuously from 1/4 → 1/32. Independent of ring / lock fill.
-fn slice_period_samples(amount: f32, bpm: f32, sr: f32, mode: PunchGridMode) -> usize {
+pub fn punch_rate_period_samples(amount: f32, bpm: f32, sr: f32, mode: PunchGridMode) -> usize {
     let floor = min_slice_samples(bpm, sr);
     let len = match mode {
         PunchGridMode::Beat => rpt_loop_samples(amount, bpm, sr),
@@ -1217,6 +1225,10 @@ fn slice_period_samples(amount: f32, bpm: f32, sr: f32, mode: PunchGridMode) -> 
         }
     };
     len.max(floor)
+}
+
+fn slice_period_samples(amount: f32, bpm: f32, sr: f32, mode: PunchGridMode) -> usize {
+    punch_rate_period_samples(amount, bpm, sr, mode)
 }
 
 /// The old smooth curve spent 0–85% on loops too long to use. Slider zero is
@@ -1385,6 +1397,7 @@ mod tests {
         assert_eq!(punch_grid_index(f32::NAN), 0);
         assert!(punch_slot_has_grid(PUNCH_RPT as usize));
         assert!(punch_slot_has_grid(PUNCH_SLICE as usize));
+        assert!(punch_slot_has_grid(PUNCH_RETRIG as usize));
         assert!(!punch_slot_has_grid(PUNCH_TAPE as usize));
         assert_eq!(PUNCH_GRID_LABELS[punch_grid_index(0.1)], "1/4");
         assert_eq!(PUNCH_GRID_LABELS[punch_grid_index(0.4)], "1/8");

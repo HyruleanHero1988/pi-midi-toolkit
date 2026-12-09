@@ -92,12 +92,12 @@ pub use command::{
 };
 pub use punch::{
     boost_send_mix, punch_grid_band, punch_grid_index, punch_grid_label, punch_index_for_knob_cc,
-    punch_index_for_pad_note,
-    punch_slot_has_grid, PunchBufferPrio, PunchGridMode, PunchRack, PunchRptMode, PunchSource, PUNCH_CRUSH, PUNCH_DROP,
-    PUNCH_GRID_BEATS, PUNCH_GRID_LABELS, PUNCH_GRID_TICKS, PUNCH_HPF, PUNCH_KNOB_CCS, PUNCH_LABELS,
+    punch_index_for_pad_note, punch_rate_period_samples, punch_slot_has_grid, PunchBufferPrio,
+    PunchGridMode, PunchRack, PunchRptMode, PunchSource, PUNCH_CRUSH, PUNCH_DROP, PUNCH_GRID_BEATS,
+    PUNCH_GRID_LABELS, PUNCH_GRID_TICKS, PUNCH_HPF, PUNCH_KNOB_CCS, PUNCH_LABELS,
     punch_hpf_cutoff_hz, punch_lpf_cutoff_hz, punch_lpf_tone, punch_svf_highpass_sample,
-    punch_svf_lowpass_sample, PUNCH_LPF, PUNCH_PAD_COUNT, PUNCH_PAD_NOTES, PUNCH_RPT, PUNCH_SEND,
-    PUNCH_SLICE, PUNCH_TAPE,
+    punch_svf_lowpass_sample, PUNCH_LPF, PUNCH_PAD_COUNT, PUNCH_PAD_NOTES, PUNCH_RETRIG, PUNCH_RPT,
+    PUNCH_SEND, PUNCH_SLICE, PUNCH_TAPE,
 };
 pub use dj::{
     crossfader_gains, dj_grid_cell, dj_pad_for_note, loop_beats, loop_label, master_gain,
