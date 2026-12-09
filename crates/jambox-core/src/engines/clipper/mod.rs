@@ -37,6 +37,9 @@ mod wave;
 mod wave_tables;
 mod wseq;
 
+#[cfg(test)]
+mod golden_vectors;
+
 pub use synth::{
     bench_acid, bench_analog, bench_digital, bench_drawbar, bench_formant, bench_grain, bench_fm6, bench_fmx, bench_hybrid, bench_juno, bench_lofi,
     bench_macro, bench_noise, bench_phase, bench_phys, bench_sample, bench_strings, bench_terrain, bench_trio, bench_vector,
