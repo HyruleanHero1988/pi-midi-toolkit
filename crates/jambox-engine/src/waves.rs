@@ -5,89 +5,27 @@
 
 use std::path::Path;
 
-use hound::{SampleFormat, WavReader};
-use jambox_core::WaveBank;
+use jambox_core::{load_wav_dir, WaveBank};
 use tracing::{info, warn};
-
-const BUILTIN_SKIP: &[&str] = &["sine", "square", "saw", "triangle"];
 
 /// Merge every `*.wav` in `dir` into `bank`. Returns how many files were added.
 pub fn load_dir(dir: &Path, bank: &mut WaveBank) -> usize {
-    let entries = match std::fs::read_dir(dir) {
-        Ok(e) => e,
-        Err(err) => {
-            warn!(%err, path = %dir.display(), "waves: directory unreadable");
-            return 0;
-        }
-    };
-    let mut paths: Vec<_> = entries
-        .filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .filter(|p| p.extension().and_then(|s| s.to_str()).map(|s| s.eq_ignore_ascii_case("wav")) == Some(true))
-        .collect();
-    paths.sort();
-    let mut added = 0;
-    for path in paths {
-        let stem = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        if stem.is_empty() || BUILTIN_SKIP.contains(&stem.as_str()) {
-            continue;
-        }
-        match load_mono_cycle(&path) {
-            Ok(samples) => {
-                bank.insert(&stem, &samples);
-                added += 1;
-            }
-            Err(err) => warn!(%err, file = %path.display(), "waves: skip"),
-        }
+    let report = load_wav_dir(dir, bank);
+    if report.dir_unreadable {
+        warn!(path = %dir.display(), "waves: directory unreadable");
+        return 0;
     }
-    info!(dir = %dir.display(), added, total = bank.len(), "waves: bank ready");
-    added
-}
-
-fn load_mono_cycle(path: &Path) -> Result<Vec<f32>, String> {
-    let mut reader = WavReader::open(path).map_err(|e| e.to_string())?;
-    let spec = reader.spec();
-    let channels = spec.channels.max(1) as usize;
-    let mut mono = Vec::new();
-    match spec.sample_format {
-        SampleFormat::Float => {
-            for (i, sample) in reader.samples::<f32>().enumerate() {
-                let v = sample.map_err(|e| e.to_string())?;
-                if i % channels == 0 {
-                    mono.push(v);
-                }
-            }
-        }
-        SampleFormat::Int => {
-            let max = match spec.bits_per_sample {
-                8 => 128.0,
-                16 => 32768.0,
-                24 => 8388608.0,
-                32 => 2147483648.0,
-                n => (1u32 << (n.saturating_sub(1).min(31))) as f32,
-            };
-            for (i, sample) in reader.samples::<i32>().enumerate() {
-                let v = sample.map_err(|e| e.to_string())? as f32 / max;
-                if i % channels == 0 {
-                    mono.push(v);
-                }
-            }
-        }
+    for (path, err) in &report.skipped {
+        warn!(%err, file = %path.display(), "waves: skip");
     }
-    if mono.is_empty() {
-        return Err("empty wav".into());
-    }
-    Ok(mono)
+    info!(dir = %dir.display(), added = report.added, total = bank.len(), "waves: bank ready");
+    report.added
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hound::{WavSpec, WavWriter};
+    use hound::{SampleFormat, WavSpec, WavWriter};
     use std::f32::consts::TAU;
 
     #[test]
@@ -110,12 +48,7 @@ mod tests {
     }
 
     fn write_sine_wav(path: &Path) {
-        let spec = WavSpec {
-            channels: 1,
-            sample_rate: 44100,
-            bits_per_sample: 16,
-            sample_format: SampleFormat::Int,
-        };
+        let spec = WavSpec { channels: 1, sample_rate: 44100, bits_per_sample: 16, sample_format: SampleFormat::Int };
         let mut writer = WavWriter::create(path, spec).unwrap();
         for i in 0..64 {
             let s = ((i as f32 / 64.0) * TAU).sin();

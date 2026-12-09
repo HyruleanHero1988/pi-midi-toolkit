@@ -39,6 +39,7 @@ mod track_preview;
 mod transport;
 mod voice;
 mod wavetable;
+mod wavetable_host;
 
 pub use engines::{
     bench_clipper_acid, bench_clipper_analog, bench_clipper_digital, bench_clipper_drawbar,
@@ -146,6 +147,7 @@ pub use track_preview::TrackPreview;
 pub use transport::{Quantize, Transport, PPQ};
 pub use voice::{release_drift_semis, VoiceContext, VoicePool, MAX_VOICES};
 pub use wavetable::{WaveBank, TABLE_MASK, TABLE_PEAK, TABLE_SIZE};
+pub use wavetable_host::{append_catalog_stems, is_builtin_stem, load_mono_cycle, load_wav_dir, sorted_wav_paths, wav_stem_lower, BUILTIN_WAV_STEMS, WavDirLoadReport};
 
 /// MIDI channel used for drum voices (channel 10, zero-based).
 pub const DRUM_CHANNEL: u8 = 9;
