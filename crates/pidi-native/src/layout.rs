@@ -240,6 +240,13 @@ pub enum Hit {
     MapTransposeUp,
     MapTransposeOctDown,
     MapTransposeOctUp,
+    /// Open MAP CC remap subpage.
+    MapCcOpen,
+    MapCcLearn,
+    MapCcDelete,
+    MapCcRow(usize),
+    /// Nudge selected CC rule field: 0=in_ch 1=in_cc 2=out_ch 3=out_cc, sign via separate hits.
+    MapCcNudge { field: u8, up: bool },
     /// Toggle a message-type chip on the filter subpage (0=notes … 6=sysex).
     MapFilterType(u8),
     /// Toggle a channel bit on the filter subpage (0–15).
@@ -4797,10 +4804,46 @@ impl Layout {
 
     pub fn map_filter_open_btn(&self) -> Rect {
         Rect {
+            x: SCREEN_W - 320,
+            y: HUD_H + 8,
+            w: 140,
+            h: 40,
+        }
+    }
+
+    pub fn map_cc_open_btn(&self) -> Rect {
+        Rect {
             x: SCREEN_W - 164,
             y: HUD_H + 8,
             w: 148,
             h: 40,
+        }
+    }
+
+    pub fn map_cc_learn_btn(&self) -> Rect {
+        Rect {
+            x: 172,
+            y: HUD_H + 8,
+            w: 148,
+            h: 40,
+        }
+    }
+
+    pub fn map_cc_delete_btn(&self) -> Rect {
+        Rect {
+            x: 328,
+            y: HUD_H + 8,
+            w: 148,
+            h: 40,
+        }
+    }
+
+    pub fn map_cc_row(&self, index: usize) -> Rect {
+        Rect {
+            x: 16,
+            y: HUD_H + 60 + (index as i32) * 36,
+            w: SCREEN_W - 32,
+            h: 32,
         }
     }
 
@@ -4862,7 +4905,24 @@ impl Layout {
         }
     }
 
-    pub fn hit_map_channels_mode(&self, px: i32, py: i32, filter_open: bool) -> Hit {
+    pub fn hit_map_channels_mode(&self, px: i32, py: i32, filter_open: bool, cc_open: bool) -> Hit {
+        if cc_open {
+            if self.map_channel_done().contains(px, py) {
+                return Hit::MapChannelDone;
+            }
+            if self.map_cc_learn_btn().contains(px, py) {
+                return Hit::MapCcLearn;
+            }
+            if self.map_cc_delete_btn().contains(px, py) {
+                return Hit::MapCcDelete;
+            }
+            for index in 0..8 {
+                if self.map_cc_row(index).contains(px, py) {
+                    return Hit::MapCcRow(index);
+                }
+            }
+            return Hit::None;
+        }
         if filter_open {
             if self.map_channel_done().contains(px, py) {
                 return Hit::MapChannelDone;
@@ -4888,6 +4948,9 @@ impl Layout {
         if self.map_filter_open_btn().contains(px, py) {
             return Hit::MapFilterOpen;
         }
+        if self.map_cc_open_btn().contains(px, py) {
+            return Hit::MapCcOpen;
+        }
         if self.map_transpose_oct_down().contains(px, py) {
             return Hit::MapTransposeOctDown;
         }
@@ -4909,7 +4972,7 @@ impl Layout {
     }
 
     fn hit_map_channels(&self, px: i32, py: i32) -> Hit {
-        self.hit_map_channels_mode(px, py, false)
+        self.hit_map_channels_mode(px, py, false, false)
     }
 
     pub fn map_in_row(&self, index: usize) -> Rect {

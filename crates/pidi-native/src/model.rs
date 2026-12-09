@@ -651,6 +651,14 @@ pub struct NativeModel {
     pub message_filter: midi_core::MessageFilter,
     /// Thru / route semitone transpose (−24…+24).
     pub transpose_semitones: i8,
+    /// CC number/channel remap rules (midi-core CcMapEntry).
+    pub cc_map: Vec<midi_core::CcMapEntry>,
+    /// MAP CC remap subpage open.
+    pub map_cc_open: bool,
+    /// When set, next unique hardware CC becomes a new remap rule.
+    pub cc_learn_armed: bool,
+    /// Selected CC rule index for delete.
+    pub cc_map_selected: usize,
     pub pads_out: OutMode,
     pub clip_quantize: ClipQuantize,
     pub song_out: OutMode,
@@ -1104,6 +1112,10 @@ impl NativeModel {
             map_filter_open: false,
             message_filter: midi_core::MessageFilter::default(),
             transpose_semitones: 0,
+            cc_map: Vec::new(),
+            map_cc_open: false,
+            cc_learn_armed: false,
+            cc_map_selected: 0,
             pads_out: OutMode::Both,
             clip_quantize: ClipQuantize::Bar,
             song_out: OutMode::Both,
@@ -2885,6 +2897,7 @@ impl NativeModel {
         } else if !self.connected && connected {
             outbox.full_vel(self.full_vel);
             outbox.transpose(self.transpose_semitones);
+            outbox.cc_map(&self.cc_map);
             self.push_scale_lock(outbox);
             self.push_kaoss_y_range(outbox);
             self.send_midi_assign(outbox);
@@ -3852,6 +3865,7 @@ impl NativeModel {
         self.full_vel = s.full_velocity;
         self.message_filter = s.message_filter.clone();
         self.transpose_semitones = s.transpose_semitones.clamp(-24, 24);
+        self.cc_map = s.cc_map.clone();
         self.scale_lock = s.scale_lock % jambox_core::KAOSS_SCALES.len() as u8;
         let (b, lo, hi) =
             jambox_core::clamp_y_range(s.kaoss_y_bend, s.kaoss_y_vel_min, s.kaoss_y_vel_max);
@@ -3923,6 +3937,7 @@ impl NativeModel {
         self.write_thru_preset_now();
         outbox.full_vel(self.full_vel);
         outbox.transpose(self.transpose_semitones);
+        outbox.cc_map(&self.cc_map);
         self.push_scale_lock(outbox);
         self.push_kaoss_y_range(outbox);
         self.send_midi_assign(outbox);
@@ -4087,6 +4102,7 @@ impl NativeModel {
             full_velocity: self.full_vel,
             message_filter: self.message_filter.clone(),
             transpose_semitones: self.transpose_semitones,
+            cc_map: self.cc_map.clone(),
             scale_lock: self.scale_lock,
             kaoss_y_bend: self.kaoss_y_bend,
             kaoss_y_vel_min: self.kaoss_y_vel.0,
@@ -4553,16 +4569,55 @@ impl NativeModel {
             }
             self.push_log(format!("midi off ch{} n{}", notice.channel, note));
         } else if kind == "control_change" || kind == "cc" {
+            let cc = notice.control.unwrap_or(0);
+            let raw = notice.value.unwrap_or(0);
+            if self.cc_learn_armed {
+                self.finish_cc_learn(notice.channel, cc, outbox);
+                return;
+            }
             if self.apply_mix_cc(notice) {
                 return;
             }
-            let cc = notice.control.unwrap_or(0);
-            let raw = notice.value.unwrap_or(0);
             self.last_midi_activity = format!("IN  ch{} cc{} v{}", notice.channel + 1, cc, raw);
             if cc != 1 && self.apply_page_slider_knobs(notice, outbox) {
                 return;
             }
         }
+    }
+
+    fn finish_cc_learn(&mut self, channel: u8, cc: u8, outbox: &mut Outbox) {
+        self.cc_learn_armed = false;
+        let channel = channel & 0x0f;
+        let cc = cc & 0x7f;
+        if self
+            .cc_map
+            .iter()
+            .any(|e| e.in_channel == channel && e.in_cc == cc)
+        {
+            self.status_line = format!("already have ch{} CC{}", channel + 1, cc);
+            self.mark_dirty();
+            return;
+        }
+        if self.cc_map.len() >= midi_core::MAX_CC_MAP {
+            self.status_line = format!("max {} CC rules", midi_core::MAX_CC_MAP);
+            self.mark_dirty();
+            return;
+        }
+        self.cc_map.push(midi_core::CcMapEntry {
+            in_channel: channel,
+            in_cc: cc,
+            out_channel: channel,
+            out_cc: cc,
+        });
+        self.cc_map_selected = self.cc_map.len() - 1;
+        self.push_cc_map(outbox);
+        self.persist_midi_filters();
+        self.write_thru_preset_now();
+        self.status_line = format!("learned ch{} CC{} — edit OUT on list", channel + 1, cc);
+    }
+
+    fn push_cc_map(&self, outbox: &mut Outbox) {
+        outbox.cc_map(&self.cc_map);
     }
 
     pub fn apply_midi_ports(&mut self, ports: &MidiPortsReply) {
@@ -4635,6 +4690,7 @@ impl NativeModel {
             "routes": self.midi_routes,
             "message_filter": self.message_filter,
             "transpose_semitones": self.transpose_semitones,
+            "cc_map": self.cc_map,
         });
         let _ = std::fs::write(path, body.to_string() + "\n");
     }
@@ -4678,6 +4734,7 @@ impl NativeModel {
             &self.midi_routes,
             &self.message_filter,
             self.transpose_semitones,
+            &self.cc_map,
         );
     }
 
@@ -5325,9 +5382,12 @@ impl NativeModel {
             let base = self.layout.hit(self.mode, px, py);
             match base {
                 Hit::NavBack | Hit::Nav(_) | Hit::Power | Hit::SeqRec => base,
-                _ => self
-                    .layout
-                    .hit_map_channels_mode(px, py, self.map_filter_open),
+                _ => self.layout.hit_map_channels_mode(
+                    px,
+                    py,
+                    self.map_filter_open,
+                    self.map_cc_open,
+                ),
             }
         } else {
             self.layout.hit(self.mode, px, py)
@@ -7285,9 +7345,63 @@ impl NativeModel {
                 self.write_thru_preset_now();
                 self.status_line = format!("transpose {:+}", self.transpose_semitones);
             }
+            Hit::MapCcOpen => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.map_out_edit = None;
+                self.map_filter_open = false;
+                self.map_cc_open = true;
+                self.cc_learn_armed = false;
+                self.status_line = "CC remap".into();
+                self.mark_dirty();
+            }
+            Hit::MapCcLearn => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.cc_learn_armed = true;
+                self.status_line = "LEARN — move a knob".into();
+                self.mark_dirty();
+            }
+            Hit::MapCcDelete => {
+                self.tap_ui(slot, id, gesture, px, py);
+                if self.cc_map_selected < self.cc_map.len() {
+                    self.cc_map.remove(self.cc_map_selected);
+                    if self.cc_map_selected > 0 && self.cc_map_selected >= self.cc_map.len() {
+                        self.cc_map_selected -= 1;
+                    }
+                    self.push_cc_map(outbox);
+                    self.persist_midi_filters();
+                    self.write_thru_preset_now();
+                    self.status_line = "CC rule deleted".into();
+                }
+            }
+            Hit::MapCcRow(index) => {
+                self.tap_ui(slot, id, gesture, px, py);
+                if index < self.cc_map.len() {
+                    if self.cc_map_selected == index {
+                        // Cycle out_cc +1 for quick edit on re-tap.
+                        let e = &mut self.cc_map[index];
+                        e.out_cc = (e.out_cc + 1) & 0x7f;
+                        self.push_cc_map(outbox);
+                        self.persist_midi_filters();
+                        self.write_thru_preset_now();
+                        self.status_line = format!(
+                            "ch{} CC{} → ch{} CC{}",
+                            e.in_channel + 1,
+                            e.in_cc,
+                            e.out_channel + 1,
+                            e.out_cc
+                        );
+                    } else {
+                        self.cc_map_selected = index;
+                        self.status_line = format!("selected CC rule {}", index + 1);
+                        self.mark_dirty();
+                    }
+                }
+            }
+            Hit::MapCcNudge { .. } => {}
             Hit::MapFilterOpen => {
                 self.tap_ui(slot, id, gesture, px, py);
                 self.map_out_edit = None;
+                self.map_cc_open = false;
                 self.map_filter_open = true;
                 self.status_line = "message filter".into();
                 self.mark_dirty();
@@ -7328,6 +7442,11 @@ impl NativeModel {
                 if self.map_filter_open {
                     self.map_filter_open = false;
                     self.status_line = "filter saved".into();
+                    self.mark_dirty();
+                } else if self.map_cc_open {
+                    self.map_cc_open = false;
+                    self.cc_learn_armed = false;
+                    self.status_line = "CC remap saved".into();
                     self.mark_dirty();
                 } else if self.map_out_edit.take().is_some() {
                     self.status_line = "MAP".into();

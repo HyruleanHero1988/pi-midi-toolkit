@@ -416,6 +416,9 @@ pub struct SessionState {
     /// Thru semitone transpose. Missing → 0.
     #[serde(default)]
     pub transpose_semitones: i8,
+    /// CC remap rules. Missing → empty.
+    #[serde(default)]
+    pub cc_map: Vec<midi_core::CcMapEntry>,
     /// Scale mode: `KAOSS_SCALES` index the keybed snaps to (0 = OFF). Root is
     /// the Chords song key. Missing in old sessions → off.
     #[serde(default)]
@@ -755,6 +758,7 @@ impl Default for SessionState {
             full_velocity: default_full_velocity(),
             message_filter: midi_core::MessageFilter::default(),
             transpose_semitones: 0,
+            cc_map: Vec::new(),
             scale_lock: 0,
             kaoss_y_bend: default_kaoss_y_bend(),
             kaoss_y_vel_min: default_kaoss_y_vel_min(),

@@ -34,8 +34,8 @@ pub use preset::{
     ChannelMapMode, EnginePreset, MessageFilter, PortsConfig, PresetError, VelocityConfig,
 };
 pub use process::{
-    process_event, process_event_with_transpose, ProcessOutput, ProcessorChain, VelocityRuntime,
-    MAX_CC_MAP, MAX_OUT,
+    lookup_cc, process_event, process_event_with_transpose, ProcessOutput, ProcessorChain,
+    VelocityRuntime, MAX_CC_MAP, MAX_OUT,
 };
 pub use route::{
     destination_needles_for_input, resolve_destination_ports, resolve_source_ports, RouteConfig,

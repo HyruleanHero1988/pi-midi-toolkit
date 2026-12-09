@@ -435,6 +435,20 @@ impl Outbox {
         });
     }
 
+    pub fn cc_map(&mut self, entries: &[midi_core::CcMapEntry]) {
+        self.reliable.push_back(Request::CcMap {
+            entries: entries
+                .iter()
+                .map(|e| jambox_protocol::CcMapWire {
+                    in_channel: e.in_channel,
+                    in_cc: e.in_cc,
+                    out_channel: e.out_channel,
+                    out_cc: e.out_cc,
+                })
+                .collect(),
+        });
+    }
+
     pub fn kaoss_y_range(&mut self, bend_semis: u8, vel_min: u8, vel_max: u8) {
         self.reliable.push_back(Request::KaossYRange {
             bend_semis,
