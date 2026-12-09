@@ -11,6 +11,7 @@ mod preset;
 mod process;
 mod route;
 mod stuck;
+mod transpose;
 
 pub use assign::{
     stick_x_amount, stick_y_amount, MidiDest, MidiSource, StickRange, STICK_DISTANCE_DEADZONE,
@@ -33,10 +34,12 @@ pub use preset::{
     ChannelMapMode, EnginePreset, MessageFilter, PortsConfig, PresetError, VelocityConfig,
 };
 pub use process::{
-    process_event, ProcessOutput, ProcessorChain, VelocityRuntime, MAX_CC_MAP, MAX_OUT,
+    process_event, process_event_with_transpose, ProcessOutput, ProcessorChain, VelocityRuntime,
+    MAX_CC_MAP, MAX_OUT,
 };
 pub use route::{
     destination_needles_for_input, resolve_destination_ports, resolve_source_ports, RouteConfig,
     MAX_ROUTES,
 };
 pub use stuck::ActiveNotes;
+pub use transpose::{transpose_clamp, TransposeState, DRUM_CHANNEL};

@@ -649,6 +649,8 @@ pub struct NativeModel {
     pub map_filter_open: bool,
     /// Thru / route message filter (type + channel include).
     pub message_filter: midi_core::MessageFilter,
+    /// Thru / route semitone transpose (−24…+24).
+    pub transpose_semitones: i8,
     pub pads_out: OutMode,
     pub clip_quantize: ClipQuantize,
     pub song_out: OutMode,
@@ -1101,6 +1103,7 @@ impl NativeModel {
             map_out_edit: None,
             map_filter_open: false,
             message_filter: midi_core::MessageFilter::default(),
+            transpose_semitones: 0,
             pads_out: OutMode::Both,
             clip_quantize: ClipQuantize::Bar,
             song_out: OutMode::Both,
@@ -2881,6 +2884,7 @@ impl NativeModel {
             }
         } else if !self.connected && connected {
             outbox.full_vel(self.full_vel);
+            outbox.transpose(self.transpose_semitones);
             self.push_scale_lock(outbox);
             self.push_kaoss_y_range(outbox);
             self.send_midi_assign(outbox);
@@ -3847,6 +3851,7 @@ impl NativeModel {
         self.wifi_usb_hold = s.wifi_usb_hold;
         self.full_vel = s.full_velocity;
         self.message_filter = s.message_filter.clone();
+        self.transpose_semitones = s.transpose_semitones.clamp(-24, 24);
         self.scale_lock = s.scale_lock % jambox_core::KAOSS_SCALES.len() as u8;
         let (b, lo, hi) =
             jambox_core::clamp_y_range(s.kaoss_y_bend, s.kaoss_y_vel_min, s.kaoss_y_vel_max);
@@ -3917,6 +3922,7 @@ impl NativeModel {
         self.write_midi_ports_file();
         self.write_thru_preset_now();
         outbox.full_vel(self.full_vel);
+        outbox.transpose(self.transpose_semitones);
         self.push_scale_lock(outbox);
         self.push_kaoss_y_range(outbox);
         self.send_midi_assign(outbox);
@@ -4080,6 +4086,7 @@ impl NativeModel {
             wifi_usb_hold: self.wifi_usb_hold,
             full_velocity: self.full_vel,
             message_filter: self.message_filter.clone(),
+            transpose_semitones: self.transpose_semitones,
             scale_lock: self.scale_lock,
             kaoss_y_bend: self.kaoss_y_bend,
             kaoss_y_vel_min: self.kaoss_y_vel.0,
@@ -4627,6 +4634,7 @@ impl NativeModel {
             "full_velocity": self.full_vel,
             "routes": self.midi_routes,
             "message_filter": self.message_filter,
+            "transpose_semitones": self.transpose_semitones,
         });
         let _ = std::fs::write(path, body.to_string() + "\n");
     }
@@ -4669,6 +4677,7 @@ impl NativeModel {
             self.full_vel,
             &self.midi_routes,
             &self.message_filter,
+            self.transpose_semitones,
         );
     }
 
@@ -7256,6 +7265,25 @@ impl NativeModel {
             Hit::MapChannel(channel) => {
                 self.tap_ui(slot, id, gesture, px, py);
                 self.tap_map_channel(channel, outbox);
+            }
+            Hit::MapTransposeDown
+            | Hit::MapTransposeUp
+            | Hit::MapTransposeOctDown
+            | Hit::MapTransposeOctUp => {
+                self.tap_ui(slot, id, gesture, px, py);
+                let delta = match hit {
+                    Hit::MapTransposeDown => -1,
+                    Hit::MapTransposeUp => 1,
+                    Hit::MapTransposeOctDown => -12,
+                    Hit::MapTransposeOctUp => 12,
+                    _ => 0,
+                };
+                self.transpose_semitones = (self.transpose_semitones as i16 + delta as i16)
+                    .clamp(-24, 24) as i8;
+                outbox.transpose(self.transpose_semitones);
+                self.persist_midi_filters();
+                self.write_thru_preset_now();
+                self.status_line = format!("transpose {:+}", self.transpose_semitones);
             }
             Hit::MapFilterOpen => {
                 self.tap_ui(slot, id, gesture, px, py);

@@ -335,6 +335,11 @@ pub enum Request {
     FullVel {
         on: bool,
     },
+    /// Semitone transpose for keybed notes (−24…+24). Drum channel skipped.
+    Transpose {
+        #[serde(default)]
+        semitones: i8,
+    },
     /// Scale mode: snap keybed notes (not drum pads) to the nearest note in a
     /// scale. `mask` bit `i` = semitone `i` above `root` is in the scale.
     /// Missing fields → C major.

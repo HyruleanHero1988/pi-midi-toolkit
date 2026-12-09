@@ -429,6 +429,12 @@ impl Outbox {
         self.reliable.push_back(Request::FullVel { on });
     }
 
+    pub fn transpose(&mut self, semitones: i8) {
+        self.reliable.push_back(Request::Transpose {
+            semitones: semitones.clamp(-24, 24),
+        });
+    }
+
     pub fn kaoss_y_range(&mut self, bend_semis: u8, vel_min: u8, vel_max: u8) {
         self.reliable.push_back(Request::KaossYRange {
             bend_semis,

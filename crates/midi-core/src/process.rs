@@ -4,6 +4,7 @@
 
 use crate::event::MidiEvent;
 use crate::preset::{CcMapEntry, ChannelMapMode, EnginePreset, MessageFilter, VelocityConfig};
+use crate::transpose::TransposeState;
 
 /// Max events one input can expand into (one per MIDI channel on fan-out).
 pub const MAX_OUT: usize = 16;
@@ -120,6 +121,8 @@ impl VelocityRuntime {
 #[derive(Debug, Clone)]
 pub struct ProcessorChain {
     message_filter: MessageFilter,
+    transpose_semitones: i8,
+    transpose_skip_drums: bool,
     channel_map: ChannelMapMode,
     cc_map: [CcMapEntry; MAX_CC_MAP],
     cc_len: usize,
@@ -138,6 +141,8 @@ impl ProcessorChain {
         cc_map[..n].clone_from_slice(&preset.cc_map[..n]);
         Self {
             message_filter: preset.message_filter.clone(),
+            transpose_semitones: preset.transpose_semitones.clamp(-24, 24),
+            transpose_skip_drums: preset.transpose_skip_drums,
             channel_map: preset.channel_map.clone(),
             cc_map,
             cc_len: n,
@@ -148,6 +153,8 @@ impl ProcessorChain {
     pub fn identity() -> Self {
         Self {
             message_filter: MessageFilter::default(),
+            transpose_semitones: 0,
+            transpose_skip_drums: true,
             channel_map: ChannelMapMode::Identity,
             cc_map: [CcMapEntry {
                 in_channel: 0,
@@ -163,6 +170,16 @@ impl ProcessorChain {
     #[inline]
     pub fn message_filter(&self) -> &MessageFilter {
         &self.message_filter
+    }
+
+    #[inline]
+    pub fn transpose_semitones(&self) -> i8 {
+        self.transpose_semitones
+    }
+
+    #[inline]
+    pub fn transpose_skip_drums(&self) -> bool {
+        self.transpose_skip_drums
     }
 
     #[inline]
@@ -182,10 +199,38 @@ impl ProcessorChain {
 }
 
 /// Apply message filter → channel remap → CC remap → velocity.
+///
+/// Transpose is not applied here — use [`process_event_with_transpose`] with a
+/// sticky [`TransposeState`] so note-offs stay paired across offset changes.
 pub fn process_event(chain: &ProcessorChain, event: MidiEvent) -> ProcessOutput {
+    process_filtered_mapped(chain, event)
+}
+
+/// Like [`process_event`], but applies sticky semitone transpose after the filter.
+pub fn process_event_with_transpose(
+    chain: &ProcessorChain,
+    event: MidiEvent,
+    transpose: &mut TransposeState,
+) -> ProcessOutput {
     if !chain.message_filter.allows_event(event) {
         return ProcessOutput::empty();
     }
+    let event = transpose.map_event(
+        chain.transpose_semitones,
+        chain.transpose_skip_drums,
+        event,
+    );
+    process_mapped(chain, event)
+}
+
+fn process_filtered_mapped(chain: &ProcessorChain, event: MidiEvent) -> ProcessOutput {
+    if !chain.message_filter.allows_event(event) {
+        return ProcessOutput::empty();
+    }
+    process_mapped(chain, event)
+}
+
+fn process_mapped(chain: &ProcessorChain, event: MidiEvent) -> ProcessOutput {
     let mut out = ProcessOutput::empty();
     match event {
         MidiEvent::ControlChange {
@@ -260,6 +305,8 @@ mod tests {
             routes: Vec::new(),
             channel_map,
             message_filter: MessageFilter::default(),
+            transpose_semitones: 0,
+            transpose_skip_drums: true,
             cc_map,
             velocity,
         })
@@ -542,6 +589,8 @@ mod tests {
             routes: Vec::new(),
             channel_map: ChannelMapMode::Identity,
             message_filter: filter,
+            transpose_semitones: 0,
+            transpose_skip_drums: true,
             cc_map: vec![],
             velocity: VelocityConfig::PassThrough,
         });
@@ -581,6 +630,8 @@ mod tests {
             routes: Vec::new(),
             channel_map: ChannelMapMode::Identity,
             message_filter: filter,
+            transpose_semitones: 0,
+            transpose_skip_drums: true,
             cc_map: vec![],
             velocity: VelocityConfig::PassThrough,
         });

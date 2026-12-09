@@ -536,6 +536,10 @@ pub fn handle_line(
             map.set_full_vel(on);
             Response::Ok
         }
+        Ok(Decoded::Transpose { semitones }) => {
+            map.set_transpose(semitones);
+            Response::Ok
+        }
         Ok(Decoded::KaossYRange { bend_semis, vel_min, vel_max }) => {
             jambox_core::set_kaoss_y_range(bend_semis, vel_min, vel_max);
             Response::Ok

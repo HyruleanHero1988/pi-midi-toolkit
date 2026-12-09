@@ -5459,6 +5459,20 @@ fn draw_map(scene: &mut Scene, model: &NativeModel) {
             scene.text_centered(rect, &format!("{}", index + 1), 0xfbf1c7, 3);
         }
     }
+    scene.fill_rect(layout.map_transpose_oct_down(), 0x504945);
+    scene.text_centered(layout.map_transpose_oct_down(), "OCT-", 0xffffff, 2);
+    scene.fill_rect(layout.map_transpose_down(), 0x504945);
+    scene.text_centered(layout.map_transpose_down(), "-1", 0xffffff, 2);
+    scene.fill_rect(layout.map_transpose_up(), 0x504945);
+    scene.text_centered(layout.map_transpose_up(), "+1", 0xffffff, 2);
+    scene.fill_rect(layout.map_transpose_oct_up(), 0x504945);
+    scene.text_centered(layout.map_transpose_oct_up(), "OCT+", 0xffffff, 2);
+    scene.text(
+        380,
+        crate::layout::SCREEN_H - 44,
+        &format!("TRANSPOSE {:+}", model.transpose_semitones),
+        0xfabd2f,
+    );
 }
 
 fn draw_ports(scene: &mut Scene, model: &NativeModel) {

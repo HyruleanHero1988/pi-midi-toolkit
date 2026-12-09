@@ -235,6 +235,11 @@ pub enum Hit {
     MapChannelClear,
     /// Open MAP message-filter subpage.
     MapFilterOpen,
+    /// Semitone transpose −1 / +1 / −12 / +12 on MAP.
+    MapTransposeDown,
+    MapTransposeUp,
+    MapTransposeOctDown,
+    MapTransposeOctUp,
     /// Toggle a message-type chip on the filter subpage (0=notes … 6=sysex).
     MapFilterType(u8),
     /// Toggle a channel bit on the filter subpage (0–15).
@@ -4771,7 +4776,8 @@ impl Layout {
             x: 12,
             y: HUD_H + 56,
             w: SCREEN_W - 24,
-            h: SCREEN_H - HUD_H - 64,
+            // Leave a footer strip for transpose −/+/oct controls.
+            h: SCREEN_H - HUD_H - 64 - 52,
         }
     }
 
@@ -4794,6 +4800,42 @@ impl Layout {
             x: SCREEN_W - 164,
             y: HUD_H + 8,
             w: 148,
+            h: 40,
+        }
+    }
+
+    pub fn map_transpose_oct_down(&self) -> Rect {
+        Rect {
+            x: 16,
+            y: SCREEN_H - 56,
+            w: 88,
+            h: 40,
+        }
+    }
+
+    pub fn map_transpose_down(&self) -> Rect {
+        Rect {
+            x: 112,
+            y: SCREEN_H - 56,
+            w: 72,
+            h: 40,
+        }
+    }
+
+    pub fn map_transpose_up(&self) -> Rect {
+        Rect {
+            x: 192,
+            y: SCREEN_H - 56,
+            w: 72,
+            h: 40,
+        }
+    }
+
+    pub fn map_transpose_oct_up(&self) -> Rect {
+        Rect {
+            x: 272,
+            y: SCREEN_H - 56,
+            w: 88,
             h: 40,
         }
     }
@@ -4845,6 +4887,18 @@ impl Layout {
         }
         if self.map_filter_open_btn().contains(px, py) {
             return Hit::MapFilterOpen;
+        }
+        if self.map_transpose_oct_down().contains(px, py) {
+            return Hit::MapTransposeOctDown;
+        }
+        if self.map_transpose_down().contains(px, py) {
+            return Hit::MapTransposeDown;
+        }
+        if self.map_transpose_up().contains(px, py) {
+            return Hit::MapTransposeUp;
+        }
+        if self.map_transpose_oct_up().contains(px, py) {
+            return Hit::MapTransposeOctUp;
         }
         for index in 0..16 {
             if self.map_channel_cell(index).contains(px, py) {
