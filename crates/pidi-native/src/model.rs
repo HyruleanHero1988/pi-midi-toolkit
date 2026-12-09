@@ -140,14 +140,7 @@ impl RepeatDivisionChoice {
     }
 
     pub fn as_wire(self) -> RepeatDivision {
-        match self {
-            Self::Off | Self::Quarter => RepeatDivision::Quarter,
-            Self::Eighth => RepeatDivision::Eighth,
-            Self::EighthTriplet => RepeatDivision::EighthTriplet,
-            Self::Sixteenth => RepeatDivision::Sixteenth,
-            Self::Half => RepeatDivision::Half,
-            Self::Whole => RepeatDivision::Whole,
-        }
+        self.into()
     }
 
     pub fn label(self) -> &'static str {
@@ -184,14 +177,26 @@ impl RepeatDivisionChoice {
     }
 
     fn as_wire_ticks(self) -> u64 {
-        match self {
-            Self::Off | Self::Quarter => jambox_core::PPQ as u64,
-            Self::Eighth => jambox_core::PPQ as u64 / 2,
-            Self::EighthTriplet => jambox_core::PPQ as u64 / 3,
-            Self::Sixteenth => jambox_core::PPQ as u64 / 4,
-            Self::Half => jambox_core::PPQ as u64 * 2,
-            Self::Whole => jambox_core::PPQ as u64 * 4,
+        jambox_core::RepeatDivision::from(self.as_wire()).ticks()
+    }
+}
+
+impl From<RepeatDivisionChoice> for RepeatDivision {
+    fn from(choice: RepeatDivisionChoice) -> Self {
+        match choice {
+            RepeatDivisionChoice::Off | RepeatDivisionChoice::Quarter => RepeatDivision::Quarter,
+            RepeatDivisionChoice::Eighth => RepeatDivision::Eighth,
+            RepeatDivisionChoice::EighthTriplet => RepeatDivision::EighthTriplet,
+            RepeatDivisionChoice::Sixteenth => RepeatDivision::Sixteenth,
+            RepeatDivisionChoice::Half => RepeatDivision::Half,
+            RepeatDivisionChoice::Whole => RepeatDivision::Whole,
         }
+    }
+}
+
+impl From<RepeatDivisionChoice> for jambox_core::RepeatDivision {
+    fn from(choice: RepeatDivisionChoice) -> Self {
+        RepeatDivision::from(choice).into()
     }
 }
 
@@ -16233,8 +16238,8 @@ mod tests {
             crate::seq::SeqAction::Upload { events, .. } => {
                 let kick_ons = events.iter().filter(|e| e.on && e.note == 36).count();
                 assert_eq!(
-                    kick_ons, 1,
-                    "backbone quantize should collapse note-repeat to one hit per 16th, got {events:?}"
+                    kick_ons, 3,
+                    "normalize keeps musical 1/8 note-repeat hits on distinct 16ths; sub-16th bursts collapse, got {events:?}"
                 );
             }
             _ => panic!("expected seq upload after repeat take"),
