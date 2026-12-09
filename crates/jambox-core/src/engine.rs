@@ -2275,6 +2275,7 @@ impl JamboxEngine {
             SynthParam::FmWidth => self.fm.set_width(unit),
             SynthParam::FmMono => self.fm.set_mono(unit >= 0.5),
             SynthParam::FmGlide => self.fm.set_glide(unit),
+            SynthParam::AcidMono => self.clipper.set_acid_mono(unit >= 0.5),
         }
     }
 

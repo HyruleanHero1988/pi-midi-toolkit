@@ -794,6 +794,7 @@ fn parse_synth_param(name: &str) -> Option<SynthParam> {
         "fm_width" => SynthParam::FmWidth,
         "fm_mono" => SynthParam::FmMono,
         "fm_glide" => SynthParam::FmGlide,
+        "acid_mono" => SynthParam::AcidMono,
         "br_enable" => SynthParam::BrEnable,
         "br_preset" => SynthParam::BrPreset,
         "br_param" => SynthParam::BrParam,

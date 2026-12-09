@@ -116,6 +116,8 @@ pub enum SynthParam {
     FmMono,
     /// 0..1 portamento time while mono (0 = instant).
     FmGlide,
+    /// ≥0.5 enables Clipper ACID mono (default); &lt;0.5 = poly per-voice (FM pattern).
+    AcidMono,
     /// 0 = wavetable melody, 1 = BR (Blade Runner) engine.
     BrEnable,
     /// 0 = normal keys panning, 1 = binaural SPACE mode on the keys bus.

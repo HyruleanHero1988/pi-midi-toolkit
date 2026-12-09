@@ -124,6 +124,80 @@ pub fn osc_saw(ph: u32, inc: u32) -> i32 {
     ((ph >> 16) as i32 - 32768) - blep(ph, inc)
 }
 
+#[derive(Clone, Copy, Default)]
+pub struct LadderCoef {
+    pub g: i32,
+    pub h: i32,
+    pub g4: i32,
+    pub inv: i32,
+    pub k: i32,
+}
+
+#[inline]
+fn mul_sh(a: i32, b: i32, sh: i32) -> i32 {
+    ((a as i64 * b as i64) >> sh) as i32
+}
+
+/// Clipper `ladder_coef` (Zavalishin TPT Moog ladder).
+#[inline]
+pub fn ladder_coef(cut: i32, res: i32) -> LadderCoef {
+    let cut = clamp_i32(cut, 0, 127 << 8);
+    let i = (cut >> 8) as usize;
+    let mut g = SVF_G[i] as i32;
+    if i < 127 {
+        g += ((SVF_G[i + 1] as i32 - g) * (cut & 255)) >> 8;
+    }
+    g = clamp_i32(g, 1, 3 * 4096);
+    let g_coef = (((g as u32) << 16) / (4096 + g) as u32) as i32;
+    let g2 = mul_sh(g_coef, g_coef, 16);
+    let k = clamp_i32(res, 0, 127) * 16900 / 127;
+    let g4 = mul_sh(g2, g2, 16);
+    let inv = (0xFFFF_FFFFu32 / (65536u32.wrapping_add(mul_sh(k, g4, 12) as u32))) as i32;
+    LadderCoef {
+        g: g_coef,
+        h: 65536 - g_coef,
+        g4,
+        inv,
+        k,
+    }
+}
+
+/// Clipper `ladder_tick`: input full-scale, output ~full-scale (caller often `>> 1`).
+#[inline]
+pub fn ladder_tick(c: &LadderCoef, x: i32, s: &mut [i32; 4]) -> i32 {
+    let mut inn = (clamp_i32(x, -131_072, 131_072) as i64) << 12;
+    inn += (inn * c.k as i64) >> 13;
+    let g = c.g as i64;
+    let mut ss = (g * s[0] as i64 >> 16) + s[1] as i64;
+    ss = (g * ss >> 16) + s[2] as i64;
+    ss = (g * ss >> 16) + s[3] as i64;
+    ss = (c.h as i64 * ss) >> 16;
+    let y = ((((c.g4 as i64 * inn) >> 16) + ss) * c.inv as i64) >> 16;
+    let u = inn - ((c.k as i64 * y) >> 12);
+    let h = u >> 13;
+    let mut uq = if h <= -65536 || h >= 65536 {
+        (softclip(if h < 0 { -65536 } else { 65536 }) as i64) << 13
+    } else {
+        ((softclip(h as i32) as i64) << 13) + (u - (h << 13))
+    };
+    for j in 0..4 {
+        let v = ((g * (uq - s[j] as i64) + 32768) >> 16) as i32;
+        uq = v as i64 + s[j] as i64;
+        s[j] = (uq as i32) + v;
+    }
+    ((uq + 2048) >> 12) as i32
+}
+
+/// Clipper `acid_block_k`: `DECAY_K[idx]^32` in Q16 (five squarings for CTL=32).
+#[inline]
+pub fn acid_block_k(idx: u32) -> i32 {
+    let mut k = super::tables::DECAY_K[(idx & 127) as usize] as u32;
+    for _ in 0..5 {
+        k = (k.wrapping_mul(k)) >> 16;
+    }
+    k as i32
+}
+
 /// Band-limited saw used by HYBRID / STRINGS (`eng_hybrid.c` hy_saw).
 #[inline]
 pub fn hy_saw(ph: u32, inc: u32) -> i32 {
