@@ -3,24 +3,19 @@
 //! Indices must match jambox-engine's `WaveBank` load order: built-ins first,
 //! then sorted `*.wav` stems from the waves dirs (skipping builtin overrides).
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-use hound::{SampleFormat, WavReader};
-use jambox_core::WaveBank;
-
-const BUILTINS: &[&str] = &["sine", "square", "saw", "triangle"];
+use jambox_core::{append_catalog_stems, load_wav_dir, BUILTIN_WAV_STEMS, WaveBank};
 
 pub fn waves_dirs_from_env() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if let Ok(p) = std::env::var("JAMBOX_WAVETABLES") {
         dirs.push(PathBuf::from(p));
     }
-    // User waves from the data root (or JAMBOX_USER_WAVETABLES override).
     let user = crate::paths::user_wavetables_dir();
     if !dirs.iter().any(|d| d == &user) {
         dirs.push(user);
     }
-    // Factory waves live in the deploy/repo tree — never under user-data.
     let mut factory_candidates = Vec::new();
     if let Ok(repo) = std::env::var("PIDI_REPO_ROOT") {
         factory_candidates.push(PathBuf::from(repo).join("apps/pidi/wavetables"));
@@ -36,125 +31,20 @@ pub fn waves_dirs_from_env() -> Vec<PathBuf> {
 }
 
 pub fn list_wave_names(dirs: &[PathBuf]) -> Vec<String> {
-    let mut names: Vec<String> = BUILTINS.iter().map(|s| (*s).to_string()).collect();
+    let mut names: Vec<String> = BUILTIN_WAV_STEMS.iter().map(|s| (*s).to_string()).collect();
     for dir in dirs {
-        append_names(dir, &mut names);
+        append_catalog_stems(dir, &mut names);
     }
     names
 }
 
 /// Scope / SAVE-AS bank: builtins + every wavetable file the picker lists.
-///
-/// Same order as `jambox-engine` (`with_builtins` then each waves dir). Without
-/// this, morph A/B indices clamp into the four builtins and the CRT scope
-/// never follows the selected voices.
 pub fn load_wave_bank(dirs: &[PathBuf]) -> WaveBank {
     let mut bank = WaveBank::with_builtins();
     for dir in dirs {
-        load_dir_into(dir, &mut bank);
+        let _ = load_wav_dir(dir, &mut bank);
     }
     bank
-}
-
-fn append_names(dir: &Path, names: &mut Vec<String>) {
-    for path in sorted_wavs(dir) {
-        let Some(stem) = wav_stem(&path) else {
-            continue;
-        };
-        if BUILTINS.contains(&stem.as_str()) {
-            continue;
-        }
-        if names.iter().any(|n| n == &stem) {
-            // Later dirs replace samples in the bank, but keep one catalog slot.
-            continue;
-        }
-        names.push(stem);
-    }
-}
-
-fn load_dir_into(dir: &Path, bank: &mut WaveBank) {
-    for path in sorted_wavs(dir) {
-        let Some(stem) = wav_stem(&path) else {
-            continue;
-        };
-        if BUILTINS.contains(&stem.as_str()) {
-            continue;
-        }
-        match load_mono_cycle(&path) {
-            Ok(samples) => {
-                bank.insert(&stem, &samples);
-            }
-            Err(_) => {
-                // Skip unreadable / empty files; picker may still list the stem.
-            }
-        }
-    }
-}
-
-fn sorted_wavs(dir: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut paths: Vec<_> = entries
-        .filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .filter(|p| {
-            p.extension()
-                .and_then(|s| s.to_str())
-                .map(|s| s.eq_ignore_ascii_case("wav"))
-                == Some(true)
-        })
-        .collect();
-    paths.sort();
-    paths
-}
-
-fn wav_stem(path: &Path) -> Option<String> {
-    let stem = path
-        .file_stem()
-        .and_then(|s| s.to_str())?
-        .to_ascii_lowercase();
-    if stem.is_empty() {
-        None
-    } else {
-        Some(stem)
-    }
-}
-
-fn load_mono_cycle(path: &Path) -> Result<Vec<f32>, String> {
-    let mut reader = WavReader::open(path).map_err(|e| e.to_string())?;
-    let spec = reader.spec();
-    let channels = spec.channels.max(1) as usize;
-    let mut mono = Vec::new();
-    match spec.sample_format {
-        SampleFormat::Float => {
-            for (i, sample) in reader.samples::<f32>().enumerate() {
-                let v = sample.map_err(|e| e.to_string())?;
-                if i % channels == 0 {
-                    mono.push(v);
-                }
-            }
-        }
-        SampleFormat::Int => {
-            let max = match spec.bits_per_sample {
-                8 => 128.0,
-                16 => 32768.0,
-                24 => 8388608.0,
-                32 => 2147483648.0,
-                n => (1u32 << (n.saturating_sub(1).min(31))) as f32,
-            };
-            for (i, sample) in reader.samples::<i32>().enumerate() {
-                let v = sample.map_err(|e| e.to_string())? as f32 / max;
-                if i % channels == 0 {
-                    mono.push(v);
-                }
-            }
-        }
-    }
-    if mono.is_empty() {
-        return Err("empty wav".into());
-    }
-    Ok(mono)
 }
 
 pub fn short_label(name: &str) -> String {
@@ -171,6 +61,7 @@ mod tests {
     use super::*;
     use hound::{SampleFormat, WavSpec, WavWriter};
     use std::f32::consts::TAU;
+    use std::path::Path;
 
     #[test]
     fn builtins_lead_the_catalog() {
