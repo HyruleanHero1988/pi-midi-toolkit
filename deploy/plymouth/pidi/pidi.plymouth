@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=PiDI
+Description=PiDI appliance splash (seamless handoff to pidi-native)
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/pidi
+ScriptFile=/usr/share/plymouth/themes/pidi/pidi.script

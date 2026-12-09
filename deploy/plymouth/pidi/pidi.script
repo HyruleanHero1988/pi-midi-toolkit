@@ -1,0 +1,18 @@
+# PiDI Plymouth theme: full-bleed 800x480 logo, no spinner/progress chrome.
+# Kept simple so the panel shows only the brand until pidi-native takes DRM
+# (see ExecStartPre plymouth quit --retain-splash on pidi-native.service).
+
+Wallpaper = Image("splash.png");
+sprite = Sprite(Wallpaper);
+sprite.SetX(Window.GetWidth() / 2 - Wallpaper.GetWidth() / 2);
+sprite.SetY(Window.GetHeight() / 2 - Wallpaper.GetHeight() / 2);
+
+# Black letterbox if the framebuffer aspect differs.
+Window.SetBackgroundTopColor(0.02, 0.02, 0.02);
+Window.SetBackgroundBottomColor(0.02, 0.02, 0.02);
+
+fun refresh_callback() {
+    # no-op: static brand plate
+}
+
+Plymouth.SetRefreshFunction(refresh_callback);

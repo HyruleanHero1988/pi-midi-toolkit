@@ -87,6 +87,9 @@ fn main() {
     let mut frame = Frame::new();
     let mut client = NativeClient::new(cli.control.clone(), cli.tcp);
     let mut presenter = Presenter::open(&cli);
+    // Paint the brand plate immediately so Plymouth → UI has no black/cursor gap
+    // while phrases/library load (Trello LC3EaWzq).
+    presenter.present(&scene::boot_splash(), &mut frame);
     let mut input = match cli.touch.as_str() {
         "none" | "sdl" => Input::None,
         _ => Input::open(&cli.evdev),

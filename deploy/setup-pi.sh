@@ -4,7 +4,8 @@
 #
 # Works on 32-bit Bookworm (lab Pi 2) and 64-bit Bookworm (Pi 4B).
 # On aarch64 (Pi 4), also enables HiFiBerry DAC+ADC Pro via enable-hifiberry.sh
-# (override with ENABLE_HIFIBERRY=0|1). X728 / splash remain later OS-image tickets.
+# (override with ENABLE_HIFIBERRY=0|1). Splash: ENABLE_FAST_BOOT=1 runs
+# enable-fast-boot.sh (see docs/FAST_BOOT.md).
 set -euo pipefail
 
 USER_NAME="${SUDO_USER:-${USER:-pi}}"
@@ -19,6 +20,7 @@ case "$ARCH_NOW" in
   *) DEFAULT_HIFIBERRY=0 ;;
 esac
 ENABLE_HIFIBERRY="${ENABLE_HIFIBERRY:-$DEFAULT_HIFIBERRY}"
+ENABLE_FAST_BOOT="${ENABLE_FAST_BOOT:-0}"
 
 echo "==> packages (ALSA + SDL/KMSDRM runtime + USB library mounts)"
 sudo apt-get update
@@ -99,6 +101,17 @@ if [[ "$ENABLE_HIFIBERRY" == "1" ]]; then
   fi
 else
   echo "==> HiFiBerry skipped (ENABLE_HIFIBERRY=$ENABLE_HIFIBERRY)"
+fi
+
+if [[ "$ENABLE_FAST_BOOT" == "1" ]]; then
+  echo "==> fast boot / seamless splash (no cursor flash)"
+  if [[ -f "$SCRIPT_DIR/enable-fast-boot.sh" ]]; then
+    sudo bash "$SCRIPT_DIR/enable-fast-boot.sh"
+  else
+    echo "WARNING: $SCRIPT_DIR/enable-fast-boot.sh missing" >&2
+  fi
+else
+  echo "==> fast boot skipped (ENABLE_FAST_BOOT=$ENABLE_FAST_BOOT; see docs/FAST_BOOT.md)"
 fi
 
 echo "==> display note (KMSDRM kiosk)"

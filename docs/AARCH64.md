@@ -80,12 +80,15 @@ It sets `dtparam=audio=off`, `dtoverlay=vc4-kms-v3d,noaudio`,
 `dtoverlay=hifiberry-dacplusadcpro`, forces `--output hifiberry` on the unit,
 and unmutes Digital when the card is already loaded.
 
+## Fast boot / splash
+
+Canonical script: `deploy/enable-fast-boot.sh`. Docs: [FAST_BOOT.md](FAST_BOOT.md).
+
 ## Still open (later OS-image tickets)
 
 These are **not** part of the dual-arch / HiFiBerry bring-up:
 
 - Geekworm X728 battery monitoring and `x728off`
-- Seamless Plymouth → UI boot (no cursor flash)
 - Minimal Buildroot/Yocto image
 
 ## Arch cheat sheet
