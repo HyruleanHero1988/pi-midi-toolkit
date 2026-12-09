@@ -116,19 +116,8 @@ pub fn blep(ph: u32, inc: u32) -> i32 {
 }
 
 #[inline]
-pub fn osc_saw(ph: u32, inc: u32) -> i32 {
-    ((ph >> 16) as i32 - 32768) - blep(ph, inc)
-}
-
-#[inline]
-pub fn osc_pulse(ph: u32, inc: u32, pw: u32) -> i32 {
-    (osc_saw(ph, inc) - osc_saw(ph.wrapping_add(pw), inc)) >> 1
-}
-
-/// Naive triangle (`dsp.c` `osc_tri`).
-#[inline]
 pub fn osc_tri(ph: u32) -> i32 {
-    let s = (ph >> 15) as i32;
+    let s = (ph >> 15) as i32; // 0..131071
     if s < 65536 {
         s - 32768
     } else {
@@ -136,14 +125,60 @@ pub fn osc_tri(ph: u32) -> i32 {
     }
 }
 
-/// Band-limited saw used by HYBRID / STRINGS (`eng_hybrid.c` hy_saw).
 #[inline]
-pub fn hy_saw(ph: u32, inc: u32) -> i32 {
-    let mut s = (ph >> 16) as i32 - 32768;
-    if ph.wrapping_add(inc) < (inc << 1) {
-        s -= blep(ph, inc);
+pub fn osc_saw(ph: u32, inc: u32) -> i32 {
+    ((ph >> 16) as i32 - 32768) - blep(ph, inc)
+}
+
+/// Clipper `osc_pulse`: difference of two saws at pulse width `pw` (Q32).
+#[inline]
+pub fn osc_pulse(ph: u32, inc: u32, pw: u32) -> i32 {
+    (osc_saw(ph, inc) - osc_saw(ph.wrapping_add(pw), inc)) >> 1
+}
+
+/// Clipper `blamp_res`: `(1 - x)^3 / 6` in Q15, `x = dist / (d << 15)`.
+#[inline]
+fn blamp_res(dist: u32, d: u32) -> i32 {
+    let mut c = 32768 - (dist / d) as i32;
+    c = (((c * c) >> 15) * c) >> 15;
+    (c * 5461) >> 15
+}
+
+/// Clipper 0.2 band-limited triangle (`osc_tri_bl`): polyBLAMP at slope corners.
+#[inline]
+pub fn osc_tri_bl(ph: u32, inc: u32) -> i32 {
+    let mut s = osc_tri(ph);
+    let d_slope = (inc >> 14) as i32;
+    let d = inc >> 15;
+    if d == 0 {
+        return s;
+    }
+    // Bottom corner (slope up: +D)
+    let q = ph;
+    if q < inc {
+        s += (d_slope * blamp_res(q, d)) >> 15;
+    } else if (!q) < inc {
+        s += (d_slope * blamp_res(!q, d)) >> 15;
+    }
+    // Top corner (slope down: -D)
+    let q = ph.wrapping_sub(0x8000_0000);
+    if q < inc {
+        s -= (d_slope * blamp_res(q, d)) >> 15;
+    } else if (!q) < inc {
+        s -= (d_slope * blamp_res(!q, d)) >> 15;
     }
     s
+}
+
+/// Clipper `uni_turns`: map unison phase offset `r` from pitch `p16` onto detuned osc `p16+d16`.
+#[inline]
+pub fn uni_turns(r: u32, p16: i32, d16: i32) -> u32 {
+    let b = pitch_inc(clamp_i32(p16, 0, 2047) as u32);
+    if b == 0 {
+        return r;
+    }
+    let a = pitch_inc(clamp_i32(p16 + d16, 0, 2047) as u32);
+    ((r as u64 * a as u64) / b as u64) as u32
 }
 
 /// Clipper filter MODEL enum (`core.h` FM_*); groovebox default is `FM_SVF`.
@@ -220,65 +255,14 @@ pub fn ladder_tick(c: &LadderCoef, x: i32, s: &mut [i32; 4]) -> i32 {
     ((uq + 2048) >> 12) as i32
 }
 
-#[derive(Clone, Copy, Default)]
-pub struct TsvfCoefQ {
-    pub a1: i32,
-    pub a2: i32,
-    pub a3: i32,
-}
-
-/// `cut`: 0..127 << 8. Uses Clipper SVF_G table (built for FS=44100).
+/// Clipper `acid_block_k`: `DECAY_K[idx]^32` in Q16 (five squarings for CTL=32).
 #[inline]
-pub fn tsvf_coef_q(cut: i32, reso: i32) -> TsvfCoefQ {
-    let k = 8192 - reso * 7600 / 127;
-    let cut = clamp_i32(cut, 0, 127 << 8);
-    let i = (cut >> 8) as usize;
-    let mut g = SVF_G[i] as i32;
-    if i < 127 {
-        g += ((SVF_G[i + 1] as i32 - g) * (cut & 255)) >> 8;
+pub fn acid_block_k(idx: u32) -> i32 {
+    let mut k = super::tables::DECAY_K[(idx & 127) as usize] as u32;
+    for _ in 0..5 {
+        k = (k.wrapping_mul(k)) >> 16;
     }
-    let den = 4096 + ((g * (g + k)) >> 12);
-    let a1 = ((4096u32 << 13) / den as u32) as i32;
-    let a2 = (a1 * g) >> 12;
-    let a3 = (a2 * g) >> 12;
-    TsvfCoefQ { a1, a2, a3 }
-}
-
-/// Host-rate SVF: rebuild g = tan(π fc / sr) in Q12 when sr ≠ Clipper FS.
-#[inline]
-pub fn tsvf_coef_q_sr(cut: i32, reso: i32, host_sr: f32) -> TsvfCoefQ {
-    let sr = host_sr.max(8000.0);
-    if (sr - CLIPPER_FS as f32).abs() < 1.0 {
-        return tsvf_coef_q(cut, reso);
-    }
-    let k = 8192 - reso * 7600 / 127;
-    let cut = clamp_i32(cut, 0, 127 << 8);
-    let i = cut >> 8;
-    let fc0 = super::tables::CUTOFF_HZ[i as usize] as f32;
-    let fc = if i < 127 {
-        let fc1 = super::tables::CUTOFF_HZ[(i + 1) as usize] as f32;
-        fc0 + (fc1 - fc0) * ((cut & 255) as f32 / 256.0)
-    } else {
-        fc0
-    };
-    let fc = fc.min(0.45 * sr);
-    let g = (4096.0 * (std::f32::consts::PI * fc / sr).tan()).round() as i32;
-    let g = g.max(1);
-    let den = 4096 + ((g * (g + k)) >> 12);
-    let a1 = ((4096u32 << 13) / den as u32) as i32;
-    let a2 = (a1 * g) >> 12;
-    let a3 = (a2 * g) >> 12;
-    TsvfCoefQ { a1, a2, a3 }
-}
-
-#[inline]
-pub fn tsvf_lp_q(c: &TsvfCoefQ, input: i32, ic1: &mut i32, ic2: &mut i32) -> i32 {
-    let v3 = input - *ic2;
-    let v1 = (c.a1 * *ic1 + c.a2 * v3) >> 13;
-    let v2 = *ic2 + ((c.a2 * *ic1 + c.a3 * v3) >> 13);
-    *ic1 = clamp_i32(2 * v1 - *ic1, -150_000, 150_000);
-    *ic2 = clamp_i32(2 * v2 - *ic2, -150_000, 150_000);
-    v2
+    k as i32
 }
 
 /// Clipper `zdf_t` (Q16 gains; `k` Q12) for MS20 / DIODE MODELs.
@@ -459,16 +443,78 @@ pub fn fm_model_clamp(model: i32) -> i32 {
     clamp_i32(model, FM_SVF, FM_HP)
 }
 
+/// Band-limited saw used by HYBRID / STRINGS (`eng_hybrid.c` hy_saw).
 #[inline]
-pub fn noise32(st: &mut i32) -> u32 {
-    let mut s = *st as u32;
-    s ^= s << 13;
-    s ^= s >> 17;
-    s ^= s << 5;
-    *st = s as i32;
+pub fn hy_saw(ph: u32, inc: u32) -> i32 {
+    let mut s = (ph >> 16) as i32 - 32768;
+    if ph.wrapping_add(inc) < (inc << 1) {
+        s -= blep(ph, inc);
+    }
     s
 }
 
+#[derive(Clone, Copy, Default)]
+pub struct TsvfCoefQ {
+    pub a1: i32,
+    pub a2: i32,
+    pub a3: i32,
+}
+
+/// `cut`: 0..127 << 8. Uses Clipper SVF_G table (built for FS=44100).
+#[inline]
+pub fn tsvf_coef_q(cut: i32, reso: i32) -> TsvfCoefQ {
+    let k = 8192 - reso * 7600 / 127;
+    let cut = clamp_i32(cut, 0, 127 << 8);
+    let i = (cut >> 8) as usize;
+    let mut g = SVF_G[i] as i32;
+    if i < 127 {
+        g += ((SVF_G[i + 1] as i32 - g) * (cut & 255)) >> 8;
+    }
+    let den = 4096 + ((g * (g + k)) >> 12);
+    let a1 = ((4096u32 << 13) / den as u32) as i32;
+    let a2 = (a1 * g) >> 12;
+    let a3 = (a2 * g) >> 12;
+    TsvfCoefQ { a1, a2, a3 }
+}
+
+/// Host-rate SVF: rebuild g = tan(π fc / sr) in Q12 when sr ≠ Clipper FS.
+#[inline]
+pub fn tsvf_coef_q_sr(cut: i32, reso: i32, host_sr: f32) -> TsvfCoefQ {
+    let sr = host_sr.max(8000.0);
+    if (sr - CLIPPER_FS as f32).abs() < 1.0 {
+        return tsvf_coef_q(cut, reso);
+    }
+    let k = 8192 - reso * 7600 / 127;
+    let cut = clamp_i32(cut, 0, 127 << 8);
+    let i = cut >> 8;
+    let fc0 = super::tables::CUTOFF_HZ[i as usize] as f32;
+    let fc = if i < 127 {
+        let fc1 = super::tables::CUTOFF_HZ[(i + 1) as usize] as f32;
+        fc0 + (fc1 - fc0) * ((cut & 255) as f32 / 256.0)
+    } else {
+        fc0
+    };
+    let fc = fc.min(0.45 * sr);
+    let g = (4096.0 * (std::f32::consts::PI * fc / sr).tan()).round() as i32;
+    let g = g.max(1);
+    let den = 4096 + ((g * (g + k)) >> 12);
+    let a1 = ((4096u32 << 13) / den as u32) as i32;
+    let a2 = (a1 * g) >> 12;
+    let a3 = (a2 * g) >> 12;
+    TsvfCoefQ { a1, a2, a3 }
+}
+
+#[inline]
+pub fn tsvf_lp_q(c: &TsvfCoefQ, input: i32, ic1: &mut i32, ic2: &mut i32) -> i32 {
+    let v3 = input - *ic2;
+    let v1 = (c.a1 * *ic1 + c.a2 * v3) >> 13;
+    let v2 = *ic2 + ((c.a2 * *ic1 + c.a3 * v3) >> 13);
+    *ic1 = clamp_i32(2 * v1 - *ic1, -150_000, 150_000);
+    *ic2 = clamp_i32(2 * v2 - *ic2, -150_000, 150_000);
+    v2
+}
+
+#[inline]
 /// Hybrid/macro SVF coefficients (`eng_hybrid.c` `hsvf_t`).
 #[derive(Clone, Copy, Default)]
 pub struct HsvfCoefQ {
@@ -536,14 +582,14 @@ pub fn hsvf_run_q(c: &HsvfCoefQ, x: &mut [i32], st: &mut [i32; 2], mode: u32) {
     st[1] = ic2;
 }
 
-/// Clipper `acid_block_k`: DECAY_K[idx]^32 in Q16 (five squarings).
-#[inline]
-pub fn acid_block_k(idx: u32) -> i32 {
-    let mut k = super::tables::DECAY_K[(idx & 127) as usize] as u32;
-    for _ in 0..5 {
-        k = (k.wrapping_mul(k)) >> 16;
-    }
-    k as i32
+
+pub fn noise32(st: &mut i32) -> u32 {
+    let mut s = *st as u32;
+    s ^= s << 13;
+    s ^= s >> 17;
+    s ^= s << 5;
+    *st = s as i32;
+    s
 }
 
 /// Convert a Q15-ish Clipper voice sample (already × VOICE_FS scaled in-engine) to f32.
@@ -556,17 +602,6 @@ pub fn q15_to_f32(x: i32) -> f32 {
 #[inline]
 pub fn voice_fs() -> i32 {
     VOICE_FS
-}
-
-/// Clipper `engines.c` `uni_turns`: map unison seed `r` through a detuned pitch ratio.
-#[inline]
-pub fn uni_turns(r: u32, p16: i32, d16: i32) -> u32 {
-    let b = pitch_inc(clamp_i32(p16, 0, 2047) as u32);
-    if b == 0 {
-        return r;
-    }
-    let t = pitch_inc(clamp_i32(p16 + d16, 0, 2047) as u32);
-    ((r as u64 * t as u64) / b as u64) as u32
 }
 
 #[cfg(test)]
@@ -597,22 +632,20 @@ mod tests {
     }
 
     /// Fixed impulse → 8 ticks per MODEL (cut=40<<8, res=90, x=20000 then zeros).
-    /// Locked against Clipper `fmod_tick` / SVF fast-path Q15 math in this crate.
     #[test]
     fn fmod_tick_models_impulse_golden() {
         let cut = 40 << 8;
         let res = 90;
         let models = [FM_SVF, FM_MOOG, FM_MS20, FM_DIODE, FM_SEM, FM_NOTCH, FM_BP, FM_HP];
-        // Order matches `models` above.
         let want: [[i32; 8]; 8] = [
-            [1, 6, 14, 22, 30, 38, 45, 51],       // SVF
-            [0, 0, 0, 0, 0, 0, 0, 1],             // MOOG (slow ladder onset)
-            [3, 13, 24, 36, 46, 56, 65, 73],      // MS20
-            [0, 0, 0, 0, 0, 0, 0, 0],             // DIODE (onset later at this cut)
-            [1, 6, 14, 22, 30, 37, 43, 49],       // SEM
-            [9897, -204, -198, -193, -187, -182, -176, -171], // NOTCH
-            [103, 204, 198, 193, 187, 182, 176, 171],         // BP
-            [9896, -210, -212, -215, -217, -220, -221, -222], // HP
+            [1, 6, 14, 22, 30, 38, 45, 51],
+            [0, 0, 0, 0, 0, 0, 0, 1],
+            [3, 13, 24, 36, 46, 56, 65, 73],
+            [0, 0, 0, 0, 0, 0, 0, 0],
+            [1, 6, 14, 22, 30, 37, 43, 49],
+            [9897, -204, -198, -193, -187, -182, -176, -171],
+            [103, 204, 198, 193, 187, 182, 176, 171],
+            [9896, -210, -212, -215, -217, -220, -221, -222],
         ];
         for (mi, model) in models.into_iter().enumerate() {
             let fm = fmod_coef(model, cut, res);
