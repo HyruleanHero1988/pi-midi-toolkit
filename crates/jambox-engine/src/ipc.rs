@@ -559,8 +559,12 @@ pub fn handle_line(
             map.set_pads_to_fx(armed);
             Response::Ok
         }
-        Ok(Decoded::DrumRepeat { slots, latch }) => {
-            for owner in map.set_drum_repeat(slots, latch) {
+        Ok(Decoded::DrumRepeat {
+            slots,
+            latch,
+            offsets,
+        }) => {
+            for owner in map.set_drum_repeat(slots, latch, offsets) {
                 if owner != 0 {
                     let _ = send_or_drop(control, cache, Command::StopRepeat { owner });
                 }
@@ -667,6 +671,7 @@ fn handle_repeat(
                     note,
                     velocity,
                     division,
+                    offset: map.repeat_offset_for_note(note),
                 },
             ) {
                 Response::Ok

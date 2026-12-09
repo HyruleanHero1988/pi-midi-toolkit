@@ -215,6 +215,8 @@ pub enum Hit {
     KitWave,
     KitNoteRepeat,
     KitRepeatLock,
+    /// NOTE REPEAT phase offset notch 0..7.
+    KitRepeatOffset(u8),
     KitPlay,
     KitSlider(usize),
     MapThruOn,
@@ -1008,7 +1010,7 @@ impl Layout {
                 x: 24,
                 y: HUD_H + 56,
                 w: 752,
-                h: 250,
+                h: 200,
             },
             kit_note_repeat: Rect {
                 x: 24,
@@ -2964,6 +2966,20 @@ impl Layout {
         }
     }
 
+    /// Phase offset notches 0..7 under the division grid (4 = opposite / alternate).
+    pub fn kit_repeat_offset_cell(&self, index: usize) -> Rect {
+        let n = 8i32;
+        let i = (index as i32).rem_euclid(n);
+        let y = self.kit_divisions.y + self.kit_divisions.h + 8;
+        let gw = self.kit_divisions.w / n;
+        Rect {
+            x: self.kit_divisions.x + i * gw + 4,
+            y,
+            w: gw - 8,
+            h: 48,
+        }
+    }
+
     /// One-octave piano keyboard inside `synth_keys`.
     /// EFFECTS page: six insert wet sliders (mix trims live on MIX).
     pub const FX_INSERT_COUNT: usize = 6;
@@ -4072,6 +4088,11 @@ impl Layout {
     pub fn hit_kit_repeat(&self, px: i32, py: i32) -> Hit {
         if self.kit_repeat_lock_row().contains(px, py) {
             return Hit::KitRepeatLock;
+        }
+        for index in 0..8 {
+            if self.kit_repeat_offset_cell(index).contains(px, py) {
+                return Hit::KitRepeatOffset(index as u8);
+            }
         }
         for index in 0..crate::model::RepeatDivisionChoice::ALL.len() {
             if self.kit_repeat_choice_cell(index).contains(px, py) {

@@ -340,6 +340,8 @@ pub struct NativeModel {
     pub mode: UiMode,
     /// Per-kit-voice note repeat. Off is a single tap; other values hold-to-repeat.
     pub drum_repeat: [RepeatDivisionChoice; DRUM_MODEL_COUNT],
+    /// Per-kit-voice phase offset (0..7 notches of the division; 4 = opposite).
+    pub drum_repeat_offset: [u8; DRUM_MODEL_COUNT],
     pub status: StatusReply,
     /// Master-mix scope. Each column is the min and max sample in that pixel.
     pub scope_min: [i16; jambox_protocol::SCOPE_COLUMNS],
@@ -865,6 +867,7 @@ impl NativeModel {
             layout: Layout::new(),
             mode: UiMode::Home,
             drum_repeat: [RepeatDivisionChoice::Off; DRUM_MODEL_COUNT],
+            drum_repeat_offset: [0; DRUM_MODEL_COUNT],
             status: StatusReply::default(),
             scope_min: [0; jambox_protocol::SCOPE_COLUMNS],
             scope_max: [0; jambox_protocol::SCOPE_COLUMNS],
@@ -3842,6 +3845,7 @@ impl NativeModel {
         self.midi_aftertouch = s.midi_aftertouch;
         self.drum_repeat_lock = s.drum_repeat_lock;
         self.set_drum_repeat_slots(&s.drum_repeat);
+        self.set_drum_repeat_offsets(&s.drum_repeat_offset);
         self.wave_signals = s.wave_signals;
         for signal in &mut self.wave_signals {
             signal.offset = signal.offset.clamp(0.0, 1.0);
@@ -4077,6 +4081,7 @@ impl NativeModel {
             midi_aftertouch: self.midi_aftertouch,
             drum_repeat_lock: self.drum_repeat_lock,
             drum_repeat: self.drum_repeat_save_slots(),
+            drum_repeat_offset: self.drum_repeat_offset.to_vec(),
             fm_user: self.fm_user,
             fm_patches: self.fm_patches.clone(),
             fm_width: self.fm_width,
@@ -5317,6 +5322,10 @@ impl NativeModel {
             Hit::KitRepeatLock => {
                 self.tap_ui(slot, id, gesture, px, py);
                 self.toggle_drum_repeat_lock(outbox);
+            }
+            Hit::KitRepeatOffset(offset) => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.apply_drum_repeat_offset(offset, outbox);
             }
             Hit::KitNoteRepeat => {
                 self.tap_ui(slot, id, gesture, px, py);
@@ -9163,8 +9172,57 @@ impl NativeModel {
         }
     }
 
+    fn drum_repeat_offsets_wire(&self) -> [u8; 16] {
+        let mut out = [0u8; 16];
+        for (i, &o) in self.drum_repeat_offset.iter().enumerate() {
+            out[i] = o % 8;
+        }
+        out
+    }
+
+    fn set_drum_repeat_offsets(&mut self, offsets: &[u8]) {
+        for (i, slot) in self.drum_repeat_offset.iter_mut().enumerate() {
+            *slot = offsets.get(i).copied().unwrap_or(0) % 8;
+        }
+    }
+
     fn sync_drum_repeat_map(&mut self, outbox: &mut Outbox) {
-        outbox.drum_repeat_map(self.drum_repeat_slots(), self.drum_repeat_lock);
+        outbox.drum_repeat_map(
+            self.drum_repeat_slots(),
+            self.drum_repeat_lock,
+            self.drum_repeat_offsets_wire(),
+        );
+    }
+
+    pub fn edit_drum_repeat_offset(&self) -> u8 {
+        if self.kit_all_drums {
+            let first = self.drum_repeat_offset[0];
+            if self.drum_repeat_offset.iter().all(|&o| o == first) {
+                first
+            } else {
+                0xff
+            }
+        } else {
+            self.drum_repeat_offset[self.selected_drum_model().index()]
+        }
+    }
+
+    fn apply_drum_repeat_offset(&mut self, offset: u8, outbox: &mut Outbox) {
+        let offset = offset % 8;
+        if self.kit_all_drums {
+            self.drum_repeat_offset = [offset; DRUM_MODEL_COUNT];
+            self.status_line = format!("ALL DRUMS OFFSET {offset}/8");
+        } else {
+            let i = self.selected_drum_model().index();
+            self.drum_repeat_offset[i] = offset;
+            self.status_line = format!(
+                "{} OFFSET {offset}/8",
+                self.selected_drum_model().name().replace('_', " ")
+            );
+        }
+        self.sync_drum_repeat_map(outbox);
+        self.push_log(self.status_line.clone());
+        self.mark_dirty();
     }
 
     fn repeat_voice_active(&self, index: usize) -> bool {
@@ -15951,17 +16009,20 @@ mod tests {
         model.drum_repeat[kick] = RepeatDivisionChoice::Sixteenth;
         model.drum_repeat[1] = RepeatDivisionChoice::Whole;
         model.drum_repeat_lock = true;
+        model.drum_repeat_offset[kick] = 4;
+        model.drum_repeat_offset[1] = 2;
         let json = serde_json::to_string(&model.capture_session()).unwrap();
         let saved: SessionState = serde_json::from_str(&json).unwrap();
         let mut fresh = NativeModel::new();
         let mut out = Outbox::new();
         fresh.apply_session(&saved, &mut out);
         assert_eq!(fresh.drum_repeat, model.drum_repeat);
+        assert_eq!(fresh.drum_repeat_offset, model.drum_repeat_offset);
         assert!(fresh.drum_repeat_lock);
         let expected = model.drum_repeat_slots();
         assert!(out.take().iter().any(|r| matches!(
             r,
-            Request::DrumRepeat { slots, latch: true } if *slots == expected
+            Request::DrumRepeat { slots, latch: true, .. } if *slots == expected
         )));
     }
 

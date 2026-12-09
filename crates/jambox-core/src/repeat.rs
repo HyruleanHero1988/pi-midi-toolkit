@@ -2,10 +2,12 @@
 
 use crate::transport::{Transport, PPQ};
 
-pub const MAX_REPEAT_LANES: usize = 5;
+pub const MAX_REPEAT_LANES: usize = 8;
 pub const MAX_REPEAT_EVENTS_PER_BLOCK: usize = 64;
 /// Hardware pad repeat owners (`base | note`). Screen fingers use small ids.
 pub const HW_REPEAT_OWNER_BASE: u32 = 0x1000;
+/// Phase offset notches per division (0 = on-grid, 4 = opposite phase / alternate).
+pub const REPEAT_OFFSET_STEPS: u8 = 8;
 
 /// Repeat-lane owner for a hardware drum pad note.
 pub const fn hw_repeat_owner(note: u8) -> u32 {
@@ -19,6 +21,26 @@ pub const fn note_from_hw_repeat_owner(owner: u32) -> Option<u8> {
     } else {
         None
     }
+}
+
+/// Samples of phase shift for `offset` in `0..REPEAT_OFFSET_STEPS`.
+pub fn phase_shift_samples(offset: u8, grid: f64) -> f64 {
+    let o = (offset % REPEAT_OFFSET_STEPS) as f64;
+    (o / REPEAT_OFFSET_STEPS as f64) * grid
+}
+
+/// First frame `>= at` on the absolute grid shifted by `offset` notches.
+pub fn first_phased_frame(at: u64, grid: f64, offset: u8) -> u64 {
+    if grid <= 0.0 {
+        return at;
+    }
+    let phase = phase_shift_samples(offset, grid);
+    let k = ((at as f64 - phase) / grid).ceil().max(0.0);
+    let mut frame = (k * grid + phase).round().max(0.0) as u64;
+    if frame < at {
+        frame = ((k + 1.0) * grid + phase).round().max(0.0) as u64;
+    }
+    frame
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,6 +88,9 @@ struct RepeatLane {
     note: u8,
     velocity: u8,
     division: RepeatDivision,
+    /// Stored so a later UI can show live phase; scheduling already baked it in.
+    #[allow(dead_code)]
+    offset: u8,
     next_frame: u64,
 }
 
@@ -78,6 +103,7 @@ impl RepeatLane {
             note: 36,
             velocity: 110,
             division: RepeatDivision::Quarter,
+            offset: 0,
             next_frame: 0,
         }
     }
@@ -111,7 +137,7 @@ impl RepeatRack {
     }
 
     /// Arm a lane after an immediate first hit. Subsequent hits land on the
-    /// absolute musical grid strictly after `at_frame`.
+    /// absolute musical grid (plus phase offset) strictly after `at_frame`.
     pub fn start(
         &mut self,
         owner: u32,
@@ -119,13 +145,14 @@ impl RepeatRack {
         note: u8,
         velocity: u8,
         division: RepeatDivision,
+        offset: u8,
         at_frame: u64,
         transport: &Transport,
     ) {
         self.stop(owner);
         let slot = self.lanes.iter().position(|lane| !lane.active).unwrap_or(0);
         let grid = transport.ticks_to_samples(division.ticks()).max(1.0);
-        let next_frame = (((at_frame as f64 / grid).floor() + 1.0) * grid).round() as u64;
+        let next_frame = first_phased_frame(at_frame.saturating_add(1), grid, offset);
         self.lanes[slot] = RepeatLane {
             active: true,
             owner,
@@ -133,14 +160,15 @@ impl RepeatRack {
             note: note & 0x7f,
             velocity: velocity.clamp(1, 127),
             division,
+            offset: offset % REPEAT_OFFSET_STEPS,
             next_frame: next_frame.max(at_frame.saturating_add(1)),
         };
     }
 
     /// Grid-locked variant of [`start`]: if `at_frame` is within
-    /// `QUANTIZE_LATE_WINDOW` of the previous grid line the caller should hit
-    /// now (returns `true`) and the lane continues from the next line;
-    /// otherwise nothing plays until the next grid line (returns `false`).
+    /// `QUANTIZE_LATE_WINDOW` of the previous (phase-shifted) grid line the
+    /// caller should hit now (returns `true`) and the lane continues from the
+    /// next line; otherwise nothing plays until the next phased line.
     pub fn start_quantized(
         &mut self,
         owner: u32,
@@ -148,22 +176,24 @@ impl RepeatRack {
         note: u8,
         velocity: u8,
         division: RepeatDivision,
+        offset: u8,
         at_frame: u64,
         transport: &Transport,
     ) -> bool {
         const QUANTIZE_LATE_WINDOW: f64 = 0.15;
         let grid = transport.ticks_to_samples(division.ticks()).max(1.0);
-        let pos = at_frame as f64 / grid;
-        let fire_now = pos - pos.floor() <= QUANTIZE_LATE_WINDOW;
+        let phase = phase_shift_samples(offset, grid);
+        let pos = (at_frame as f64 - phase) / grid;
+        let fire_now = offset % REPEAT_OFFSET_STEPS == 0 && pos - pos.floor() <= QUANTIZE_LATE_WINDOW;
         if fire_now {
             self.start(
-                owner, channel, note, velocity, division, at_frame, transport,
+                owner, channel, note, velocity, division, offset, at_frame, transport,
             );
             return true;
         }
         self.stop(owner);
         let slot = self.lanes.iter().position(|lane| !lane.active).unwrap_or(0);
-        let next_frame = (pos.ceil() * grid).round() as u64;
+        let next_frame = first_phased_frame(at_frame, grid, offset);
         self.lanes[slot] = RepeatLane {
             active: true,
             owner,
@@ -171,6 +201,7 @@ impl RepeatRack {
             note: note & 0x7f,
             velocity: velocity.clamp(1, 127),
             division,
+            offset: offset % REPEAT_OFFSET_STEPS,
             next_frame: next_frame.max(at_frame),
         };
         false
@@ -244,7 +275,7 @@ mod tests {
     fn quarter_repeat_is_anchored_to_the_next_beat() {
         let transport = transport();
         let mut rack = RepeatRack::new();
-        rack.start(7, 9, 36, 110, RepeatDivision::Quarter, 1_000, &transport);
+        rack.start(7, 9, 36, 110, RepeatDivision::Quarter, 0, 1_000, &transport);
         let mut events = [RepeatEvent {
             frame: 0,
             owner: 0,
@@ -262,7 +293,7 @@ mod tests {
     fn quarter_triplet_lands_after_two_thirds_of_a_beat() {
         let transport = transport();
         let mut rack = RepeatRack::new();
-        rack.start(2, 9, 36, 110, RepeatDivision::QuarterTriplet, 0, &transport);
+        rack.start(2, 9, 36, 110, RepeatDivision::QuarterTriplet, 0, 0, &transport);
         let mut events = [RepeatEvent {
             frame: 0,
             owner: 0,
@@ -282,7 +313,7 @@ mod tests {
     fn stop_cancels_future_hits() {
         let transport = transport();
         let mut rack = RepeatRack::new();
-        rack.start(3, 9, 36, 100, RepeatDivision::Eighth, 0, &transport);
+        rack.start(3, 9, 36, 100, RepeatDivision::Eighth, 0, 0, &transport);
         rack.stop(3);
         let mut events = [RepeatEvent {
             frame: 0,
@@ -292,5 +323,56 @@ mod tests {
             velocity: 0,
         }; MAX_REPEAT_EVENTS_PER_BLOCK];
         assert_eq!(rack.collect(&transport, 12_000, 512, &mut events), 0);
+    }
+
+    #[test]
+    fn offset_four_is_opposite_phase_for_alternate_kick_snare() {
+        let transport = transport();
+        let grid = transport
+            .ticks_to_samples(RepeatDivision::Eighth.ticks())
+            .round() as u64;
+        let mut kick = RepeatRack::new();
+        let mut snare = RepeatRack::new();
+        // Both start at 0; kick on-grid, snare opposite phase (offset 4 / 8).
+        assert!(kick.start_quantized(
+            1,
+            9,
+            36,
+            110,
+            RepeatDivision::Eighth,
+            0,
+            0,
+            &transport,
+        ));
+        assert!(!snare.start_quantized(
+            2,
+            9,
+            45,
+            110,
+            RepeatDivision::Eighth,
+            4,
+            0,
+            &transport,
+        ));
+        let mut ke = [RepeatEvent {
+            frame: 0,
+            owner: 0,
+            channel: 0,
+            note: 0,
+            velocity: 0,
+        }; MAX_REPEAT_EVENTS_PER_BLOCK];
+        let mut se = ke;
+        // Snare's first hit is half an eighth later.
+        assert_eq!(snare.collect(&transport, 0, (grid / 2) as u32, &mut se), 0);
+        assert_eq!(
+            snare.collect(&transport, grid / 2, 64, &mut se),
+            1,
+            "snare should fire at opposite phase"
+        );
+        assert_eq!(se[0].owner, 2);
+        // Kick's next after the immediate fire lands on the next eighth.
+        assert_eq!(kick.collect(&transport, 0, grid as u32, &mut ke), 0);
+        assert_eq!(kick.collect(&transport, grid, 64, &mut ke), 1);
+        assert_eq!(ke[0].owner, 1);
     }
 }

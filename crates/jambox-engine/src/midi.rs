@@ -106,6 +106,8 @@ pub struct MidiMap {
     pads_to_fx: AtomicBool,
     /// Per kit-voice note-repeat slot (0 = off). Hardware pads read this.
     repeat_div: [AtomicU8; DRUM_MODEL_COUNT],
+    /// Per kit-voice phase offset notch (0..7).
+    repeat_offset: [AtomicU8; DRUM_MODEL_COUNT],
     repeat_latch: AtomicBool,
     hw_latched: [AtomicBool; DRUM_MODEL_COUNT],
     hw_note: [AtomicU8; DRUM_MODEL_COUNT],
@@ -140,6 +142,7 @@ impl Default for MidiMap {
             stick_y_down: AtomicU8::new(0),
             pads_to_fx: AtomicBool::new(true),
             repeat_div: std::array::from_fn(|_| AtomicU8::new(0)),
+            repeat_offset: std::array::from_fn(|_| AtomicU8::new(0)),
             repeat_latch: AtomicBool::new(false),
             hw_latched: std::array::from_fn(|_| AtomicBool::new(false)),
             hw_note: std::array::from_fn(|_| AtomicU8::new(0)),
@@ -377,12 +380,19 @@ impl MidiMap {
         }
     }
 
-    pub fn set_drum_repeat(&self, slots: [u8; 16], latch: bool) -> [u32; DRUM_MODEL_COUNT] {
+    pub fn set_drum_repeat(
+        &self,
+        slots: [u8; 16],
+        latch: bool,
+        offsets: [u8; 16],
+    ) -> [u32; DRUM_MODEL_COUNT] {
         let was_latch = self.repeat_latch.swap(latch, Ordering::Relaxed);
         let mut stops = [0u32; DRUM_MODEL_COUNT];
         for i in 0..DRUM_MODEL_COUNT {
             let slot = slots.get(i).copied().unwrap_or(0);
             self.repeat_div[i].store(slot, Ordering::Relaxed);
+            let off = offsets.get(i).copied().unwrap_or(0) % 8;
+            self.repeat_offset[i].store(off, Ordering::Relaxed);
             let drop = slot == 0 || (was_latch && !latch);
             if drop && self.hw_latched[i].swap(false, Ordering::Relaxed) {
                 let note = self.hw_note[i].load(Ordering::Relaxed);
@@ -390,6 +400,10 @@ impl MidiMap {
             }
         }
         stops
+    }
+
+    pub fn repeat_offset_for_note(&self, note: u8) -> u8 {
+        self.repeat_offset[drum_model_for_note(note).index()].load(Ordering::Relaxed)
     }
 
     fn interpret_drum_repeat(&self, note: u8, velocity: u8, on: bool) -> Option<Command> {
@@ -418,6 +432,7 @@ impl MidiMap {
                 note,
                 velocity: velocity.max(1),
                 division,
+                offset: self.repeat_offset_for_note(note),
             })
         } else if latch {
             None
@@ -1759,7 +1774,7 @@ mod tests {
         let map = MidiMap::default();
         let mut slots = [0u8; 16];
         slots[jambox_core::DrumModel::Kick.index()] = 1;
-        map.set_drum_repeat(slots, false);
+        map.set_drum_repeat(slots, false, [0; 16]);
         assert_eq!(
             map.interpret(MidiEvent::NoteOn {
                 channel: 9,
@@ -1772,6 +1787,7 @@ mod tests {
                 note: 36,
                 velocity: 80,
                 division: RepeatDivision::Quarter,
+                offset: 0,
             })
         );
         assert_eq!(
@@ -1789,7 +1805,7 @@ mod tests {
         let map = MidiMap::default();
         let mut slots = [0u8; 16];
         slots[jambox_core::DrumModel::Kick.index()] = 2;
-        map.set_drum_repeat(slots, true);
+        map.set_drum_repeat(slots, true, [0; 16]);
         assert!(matches!(
             map.interpret(MidiEvent::NoteOn {
                 channel: 9,
@@ -1825,7 +1841,7 @@ mod tests {
         let mut slots = [0u8; 16];
         slots[jambox_core::DrumModel::Kick.index()] = 2;
         slots[jambox_core::DrumModel::Snare.index()] = 2;
-        map.set_drum_repeat(slots, true);
+        map.set_drum_repeat(slots, true, [0; 16]);
         assert!(matches!(
             map.interpret(MidiEvent::NoteOn {
                 channel: 9,
@@ -1873,7 +1889,7 @@ mod tests {
         let map = MidiMap::default();
         let mut slots = [0u8; 16];
         slots[jambox_core::DrumModel::Snare.index()] = 2;
-        map.set_drum_repeat(slots, true);
+        map.set_drum_repeat(slots, true, [0; 16]);
         map.set_hw_repeat_latched(45, true);
         assert_eq!(
             map.interpret(MidiEvent::NoteOn {
