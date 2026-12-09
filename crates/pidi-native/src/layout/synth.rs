@@ -1,8 +1,7 @@
 use super::*;
-use crate::mode::UiMode;
 
 impl Layout {
-    fn synth_play_bottom(&self) -> i32 {
+    pub(super) fn synth_play_bottom(&self) -> i32 {
         self.synth_keys.y + self.synth_keys.h
     }
     pub fn synth_play_h(&self) -> i32 {
@@ -17,7 +16,7 @@ impl Layout {
         r.h = self.synth_play_h();
         r
     }
-    fn synth_slider_cell(&self, index: usize) -> Rect {
+    pub(in crate::layout) fn synth_slider_cell(&self, index: usize) -> Rect {
         let index = (index % Self::SYNTH_SLIDER_COUNT) as i32;
         let rows = Self::SYNTH_SLIDER_COUNT as i32;
         let h = self.synth_play_h() / rows;
@@ -88,7 +87,7 @@ impl Layout {
         const WHITE_NOTES: [u8; 7] = [60, 62, 64, 65, 67, 69, 71];
         Some(WHITE_NOTES[white])
     }
-    fn hit_synth(&self, px: i32, py: i32) -> Hit {
+    pub(super) fn hit_synth(&self, px: i32, py: i32) -> Hit {
         if self.synth_wave_a.contains(px, py) {
             return Hit::SynthWaveA;
         }
@@ -149,7 +148,7 @@ impl Layout {
             h: 72,
         }
     }
-    fn synth_vib_pair_row(&self, y_off: i32) -> (Rect, Rect, Rect) {
+    pub(in crate::layout) fn synth_vib_pair_row(&self, y_off: i32) -> (Rect, Rect, Rect) {
         let full = Rect {
             x: self.content.x + 16,
             y: self.content.y + y_off,

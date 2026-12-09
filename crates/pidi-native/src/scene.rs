@@ -511,30 +511,6 @@ impl Scene {
     }
 }
 
-// Per-mode draw in scene/*.
-mod arp;
-mod br;
-mod chords;
-mod chrome;
-mod dj;
-mod drums;
-mod eng;
-mod fm;
-mod fx;
-mod helpers;
-mod home;
-mod kaoss;
-mod library;
-mod map;
-mod pads;
-mod presets;
-mod seq;
-mod settings;
-mod songs;
-mod space;
-mod synth;
-mod wave;
-
 pub fn build(model: &NativeModel) -> Scene {
     let mut scene = Scene {
         clear: 0x111111,
@@ -548,8 +524,8 @@ pub fn build(model: &NativeModel) -> Scene {
         text_slots: Vec::new(),
     };
     if model.song_viz_open && !model.screensaver_active() && !model.power_menu_open {
-        songs::draw_song_viz(&mut scene, model);
-        chrome::draw_power_warn(&mut scene, model);
+        draw_song_viz(&mut scene, model);
+        draw_power_warn(&mut scene, model);
         return scene;
     }
     if model.mode == UiMode::Wave
@@ -559,61 +535,61 @@ pub fn build(model: &NativeModel) -> Scene {
         && !model.power_menu_open
         && !model.update_panel_open
     {
-        wave::draw_wave(&mut scene, model);
-        chrome::draw_power_warn(&mut scene, model);
+        draw_wave(&mut scene, model);
+        draw_power_warn(&mut scene, model);
         return scene;
     }
-    chrome::draw_chrome(&mut scene, model);
+    draw_chrome(&mut scene, model);
     if model.screensaver_active() {
-        chrome::draw_screensaver(&mut scene, model);
+        draw_screensaver(&mut scene, model);
     } else if model.power_menu_open {
-        chrome::draw_power_menu(&mut scene, model);
+        draw_power_menu(&mut scene, model);
     } else if model.update_panel_open {
-        chrome::draw_update_panel(&mut scene, model);
+        draw_update_panel(&mut scene, model);
     } else if let Some(kind) = model.settings_picker {
-        chrome::draw_settings_picker(&mut scene, model, kind);
+        draw_settings_picker(&mut scene, model, kind);
     } else if model.midi_panel_open {
-        chrome::draw_midi_panel(&mut scene, model);
+        draw_midi_panel(&mut scene, model);
     } else if model.wifi_kb_open {
-        chrome::draw_wifi_keyboard(&mut scene, model);
+        draw_wifi_keyboard(&mut scene, model);
     } else if model.wifi_panel_open {
-        chrome::draw_wifi_panel(&mut scene, model);
+        draw_wifi_panel(&mut scene, model);
     } else {
         match model.mode {
-            UiMode::Kaoss => kaoss::draw_kaoss(&mut scene, model),
-            UiMode::Pads => pads::draw_pads(&mut scene, model),
-            UiMode::Home => home::draw_home(&mut scene, model),
-            UiMode::Synth => synth::draw_synth(&mut scene, model),
-            UiMode::Fm => fm::draw_fm(&mut scene, model),
-            UiMode::Br => br::draw_br(&mut scene, model),
-            UiMode::Eng => eng::draw_eng(&mut scene, model),
-            UiMode::Space => space::draw_space(&mut scene, model),
-            UiMode::Drums => drums::draw_drums(&mut scene, model),
-            UiMode::Seq => seq::draw_seq(&mut scene, model),
-            UiMode::SeqGrid => seq::draw_seq_backbone_grid_page(&mut scene, model),
-            UiMode::Presets => presets::draw_presets(&mut scene, model),
-            UiMode::Songs => songs::draw_songs(&mut scene, model),
-            UiMode::Library => library::draw_library(&mut scene, model),
-            UiMode::Dj => dj::draw_dj(&mut scene, model),
-            UiMode::Map => map::draw_map(&mut scene, model),
-            UiMode::Ports => map::draw_ports(&mut scene, model),
-            UiMode::Settings => settings::draw_settings(&mut scene, model),
-            UiMode::Fx if model.fx_settings_open => fx::draw_fx_settings(&mut scene, model),
-            UiMode::Fx => fx::draw_fx(&mut scene, model),
+            UiMode::Kaoss => draw_kaoss(&mut scene, model),
+            UiMode::Pads => draw_pads(&mut scene, model),
+            UiMode::Home => draw_home(&mut scene, model),
+            UiMode::Synth => draw_synth(&mut scene, model),
+            UiMode::Fm => draw_fm(&mut scene, model),
+            UiMode::Br => draw_br(&mut scene, model),
+            UiMode::Eng => draw_eng(&mut scene, model),
+            UiMode::Space => draw_space(&mut scene, model),
+            UiMode::Drums => draw_drums(&mut scene, model),
+            UiMode::Seq => draw_seq(&mut scene, model),
+            UiMode::SeqGrid => draw_seq_backbone_grid_page(&mut scene, model),
+            UiMode::Presets => draw_presets(&mut scene, model),
+            UiMode::Songs => draw_songs(&mut scene, model),
+            UiMode::Library => draw_library(&mut scene, model),
+            UiMode::Dj => draw_dj(&mut scene, model),
+            UiMode::Map => draw_map(&mut scene, model),
+            UiMode::Ports => draw_ports(&mut scene, model),
+            UiMode::Settings => draw_settings(&mut scene, model),
+            UiMode::Fx if model.fx_settings_open => draw_fx_settings(&mut scene, model),
+            UiMode::Fx => draw_fx(&mut scene, model),
             UiMode::Effects if model.effects_edit.is_some() => {
-                fx::draw_effects_edit(&mut scene, model)
+                draw_effects_edit(&mut scene, model)
             }
-            UiMode::Effects => fx::draw_effects(&mut scene, model),
-            UiMode::Mix => fx::draw_mix(&mut scene, model),
-            UiMode::Env => fx::draw_env(&mut scene, model),
-            UiMode::Log => fx::draw_log(&mut scene, model),
-            UiMode::Wave => wave::draw_wave(&mut scene, model),
-            UiMode::Chords => chords::draw_chords(&mut scene, model),
-            UiMode::Arp => arp::draw_arp(&mut scene, model),
+            UiMode::Effects => draw_effects(&mut scene, model),
+            UiMode::Mix => draw_mix(&mut scene, model),
+            UiMode::Env => draw_env(&mut scene, model),
+            UiMode::Log => draw_log(&mut scene, model),
+            UiMode::Wave => draw_wave(&mut scene, model),
+            UiMode::Chords => draw_chords(&mut scene, model),
+            UiMode::Arp => draw_arp(&mut scene, model),
         }
         apply_content_shift(&mut scene, model.ui_shift, crate::layout::HUD_H);
     }
-    chrome::draw_power_warn(&mut scene, model);
+    draw_power_warn(&mut scene, model);
     let _ = (SCREEN_W, SCREEN_H);
     scene
 }
@@ -651,7 +627,7 @@ fn clip_text(s: &str, max_px: i32, scale: i32) -> String {
     }
 }
 
-fn chrome::draw_power_menu(scene: &mut Scene, model: &NativeModel) {
+fn draw_power_menu(scene: &mut Scene, model: &NativeModel) {
     let layout = model.layout;
     scene.fill_rect(layout.content, 0x111111);
     scene.text_scaled(
@@ -678,7 +654,7 @@ fn chrome::draw_power_menu(scene: &mut Scene, model: &NativeModel) {
     scene.text_centered(layout.power_screen_off, "SCREEN OFF", 0xfbf1c7, 2);
 }
 
-fn chrome::draw_midi_panel(scene: &mut Scene, model: &NativeModel) {
+fn draw_midi_panel(scene: &mut Scene, model: &NativeModel) {
     let layout = model.layout;
     scene.fill_rect(layout.content, 0x111111);
     scene.text_scaled(
@@ -729,7 +705,7 @@ fn chrome::draw_midi_panel(scene: &mut Scene, model: &NativeModel) {
     }
 }
 
-fn chrome::draw_update_panel(scene: &mut Scene, model: &NativeModel) {
+fn draw_update_panel(scene: &mut Scene, model: &NativeModel) {
     let layout = model.layout;
     scene.fill_rect(layout.content, 0x111111);
     scene.text_scaled(
@@ -795,7 +771,7 @@ fn chrome::draw_update_panel(scene: &mut Scene, model: &NativeModel) {
     scene.text_centered(layout.update_apply, apply_label, 0xffffff, 2);
 }
 
-fn chrome::draw_wifi_panel(scene: &mut Scene, model: &NativeModel) {
+fn draw_wifi_panel(scene: &mut Scene, model: &NativeModel) {
     let layout = model.layout;
     scene.fill_rect(layout.content, 0x111111);
     scene.text_scaled(
@@ -859,7 +835,7 @@ fn chrome::draw_wifi_panel(scene: &mut Scene, model: &NativeModel) {
     );
 }
 
-fn chrome::draw_wifi_keyboard(scene: &mut Scene, model: &NativeModel) {
+fn draw_wifi_keyboard(scene: &mut Scene, model: &NativeModel) {
     let layout = model.layout;
     scene.fill_rect(layout.content, 0x111111);
     scene.text_scaled(
@@ -930,7 +906,7 @@ fn chrome::draw_wifi_keyboard(scene: &mut Scene, model: &NativeModel) {
     }
 }
 
-fn chrome::draw_screensaver(scene: &mut Scene, model: &NativeModel) {
+fn draw_screensaver(scene: &mut Scene, model: &NativeModel) {
     scene.fill(0.0, 0.0, SCREEN_W as f32, SCREEN_H as f32, 0x000000);
     let hint = "TAP TO WAKE";
     let gw = (crate::font::GLYPH_W * 3) as f32;
@@ -943,7 +919,7 @@ fn chrome::draw_screensaver(scene: &mut Scene, model: &NativeModel) {
     scene.text_scaled(x as i32, y as i32, hint, 0x665c54, 3);
 }
 
-fn chrome::draw_chrome(scene: &mut Scene, model: &NativeModel) {
+fn draw_chrome(scene: &mut Scene, model: &NativeModel) {
     use crate::layout::JAM_MODES;
 
     let layout = model.layout;
@@ -1009,14 +985,14 @@ fn chrome::draw_chrome(scene: &mut Scene, model: &NativeModel) {
     }
 
     scene.fill_rect(layout.status_bar, 0x161616);
-    helpers::draw_live_scope(scene, layout.status_bar, model, 0x3a4a28);
+    draw_live_scope(scene, layout.status_bar, model, 0x3a4a28);
     let status = chrome_status(model);
     if !status.is_empty() {
         scene.text_centered(layout.status_bar, &status, 0xfe8019, 2);
     }
 }
 
-fn chrome::draw_power_warn(scene: &mut Scene, model: &NativeModel) {
+fn draw_power_warn(scene: &mut Scene, model: &NativeModel) {
     if !model.power_warn {
         return;
     }
@@ -1048,11 +1024,11 @@ fn chrome::draw_power_warn(scene: &mut Scene, model: &NativeModel) {
         h: (bar.h - 6).max(12),
     };
     scene.fill_rect(pill, pill_bg);
-    chrome::draw_lightning_bolt(scene, (pill.x + 4) as f32, (pill.y + 3) as f32, bolt);
+    draw_lightning_bolt(scene, (pill.x + 4) as f32, (pill.y + 3) as f32, bolt);
     scene.text(pill.x + 20, pill.y + 2, label, fg);
 }
 
-fn chrome::draw_lightning_bolt(scene: &mut Scene, x: f32, y: f32, color: u32) {
+fn draw_lightning_bolt(scene: &mut Scene, x: f32, y: f32, color: u32) {
     scene.fill(x + 5.0, y, 4.0, 2.0, color);
     scene.fill(x + 3.0, y + 2.0, 5.0, 2.0, color);
     scene.fill(x + 1.0, y + 4.0, 6.0, 2.0, color);
@@ -1184,25 +1160,25 @@ fn chrome_status(model: &NativeModel) -> String {
     }
 }
 
-fn kaoss::draw_kaoss(scene: &mut Scene, model: &NativeModel) {
+fn draw_kaoss(scene: &mut Scene, model: &NativeModel) {
     let layout = model.layout;
 
     if model.kaoss_color_picker_open {
-        kaoss::draw_kaoss_color_picker(scene, model);
+        draw_kaoss_color_picker(scene, model);
         return;
     }
 
     if model.kaoss_bpm_open {
         if model.kaoss_bpm_numpad {
-            kaoss::draw_kaoss_bpm_numpad(scene, model);
+            draw_kaoss_bpm_numpad(scene, model);
         } else {
-            kaoss::draw_kaoss_bpm_sheet(scene, model);
+            draw_kaoss_bpm_sheet(scene, model);
         }
         return;
     }
 
     if model.kaoss_settings_open {
-        kaoss::draw_kaoss_settings(scene, model);
+        draw_kaoss_settings(scene, model);
         return;
     }
 
@@ -1320,7 +1296,7 @@ fn kaoss::draw_kaoss(scene: &mut Scene, model: &NativeModel) {
         let prog = kaoss_ui::program(model.kaoss_program);
         scene.fill_rect(layout.kaoss, 0x08040a);
         if model.kaoss_viz_style.is_glow() {
-            kaoss::draw_kaoss_glow(scene, layout.kaoss, model);
+            draw_kaoss_glow(scene, layout.kaoss, model);
         } else {
             for row in 0..LED_ROWS {
                 for col in 0..LED_COLS {
@@ -1338,9 +1314,9 @@ fn kaoss::draw_kaoss(scene: &mut Scene, model: &NativeModel) {
                 }
             }
         }
-        kaoss::draw_kaoss_axes(scene, layout.kaoss, model);
+        draw_kaoss_axes(scene, layout.kaoss, model);
         // Note HUD uses overlay rect so it clears the Punch strip (56px).
-        kaoss::draw_kaoss_note_readout(
+        draw_kaoss_note_readout(
             scene,
             layout.kaoss_overlay_rect(model.kaoss_punch_link.is_some()),
             model,
@@ -1542,7 +1518,7 @@ fn kaoss::draw_kaoss(scene: &mut Scene, model: &NativeModel) {
     }
 }
 
-fn kaoss::draw_kaoss_bpm_sheet(scene: &mut Scene, model: &NativeModel) {
+fn draw_kaoss_bpm_sheet(scene: &mut Scene, model: &NativeModel) {
     let layout = model.layout;
     let c = layout.content;
     scene.fill_rect(c, 0x111111);
@@ -1570,7 +1546,7 @@ fn kaoss::draw_kaoss_bpm_sheet(scene: &mut Scene, model: &NativeModel) {
     scene.text_centered(done, "DONE", 0xffffff, 2);
 }
 
-fn kaoss::draw_kaoss_bpm_numpad(scene: &mut Scene, model: &NativeModel) {
+fn draw_kaoss_bpm_numpad(scene: &mut Scene, model: &NativeModel) {
     let layout = model.layout;
     let c = layout.content;
     scene.fill_rect(c, 0x111111);
@@ -1597,7 +1573,7 @@ fn kaoss::draw_kaoss_bpm_numpad(scene: &mut Scene, model: &NativeModel) {
     scene.text_centered(cancel, "CANCEL", 0xffffff, 2);
 }
 
-fn kaoss::draw_kaoss_settings(scene: &mut Scene, model: &NativeModel) {
+fn draw_kaoss_settings(scene: &mut Scene, model: &NativeModel) {
     let layout = model.layout;
     let scroll = model.kaoss_settings_scroll;
     let c = layout.content;
@@ -1794,7 +1770,7 @@ fn kaoss::draw_kaoss_settings(scene: &mut Scene, model: &NativeModel) {
     scene.clear_clip();
 }
 
-fn kaoss::draw_kaoss_color_picker(scene: &mut Scene, model: &NativeModel) {
+fn draw_kaoss_color_picker(scene: &mut Scene, model: &NativeModel) {
     let layout = model.layout;
     let c = layout.content;
     scene.fill_rect(c, 0x111111);
@@ -1823,7 +1799,7 @@ fn kaoss::draw_kaoss_color_picker(scene: &mut Scene, model: &NativeModel) {
     scene.text_centered(done, "DONE", 0xffffff, 2);
 }
 
-fn kaoss::draw_kaoss_glow(scene: &mut Scene, pad: crate::layout::Rect, model: &NativeModel) {
+fn draw_kaoss_glow(scene: &mut Scene, pad: crate::layout::Rect, model: &NativeModel) {
     let t = model.kaoss_viz_time();
     let pulse = kaoss_viz::viz_pulse(t, model.bpm, model.kaoss_gate_flash());
     let hold = model.kaoss_hold && model.kaoss_touching;
@@ -1862,10 +1838,10 @@ fn kaoss::draw_kaoss_glow(scene: &mut Scene, pad: crate::layout::Rect, model: &N
     }
 }
 
-fn kaoss::draw_kaoss_axes(scene: &mut Scene, pad: crate::layout::Rect, model: &NativeModel) {
+fn draw_kaoss_axes(scene: &mut Scene, pad: crate::layout::Rect, model: &NativeModel) {
     let prog = kaoss_ui::program(model.kaoss_program);
     if model.kaoss_show_grid_lines {
-        kaoss::draw_kaoss_grid(scene, pad, model, prog.note);
+        draw_kaoss_grid(scene, pad, model, prog.note);
     }
     if model.kaoss_show_axis_labels {
         let bend = prog.y_param == "pitch_bend";
@@ -1944,7 +1920,7 @@ fn kaoss::draw_kaoss_axes(scene: &mut Scene, pad: crate::layout::Rect, model: &N
 }
 
 /// Scale / Y play-grid overlay (Tk `_kaoss_draw_grid` parity).
-fn kaoss::draw_kaoss_grid(
+fn draw_kaoss_grid(
     scene: &mut Scene,
     pad: crate::layout::Rect,
     model: &NativeModel,
@@ -2014,7 +1990,7 @@ fn kaoss::draw_kaoss_grid(
 /// Fixed note HUD (chord-mode style) — never sits under the finger.
 /// `pad` should be [`Layout::kaoss_overlay_rect`] so a linked Punch strip
 /// (56px) does not cover the readout.
-fn kaoss::draw_kaoss_note_readout(scene: &mut Scene, pad: crate::layout::Rect, model: &NativeModel) {
+fn draw_kaoss_note_readout(scene: &mut Scene, pad: crate::layout::Rect, model: &NativeModel) {
     let Some(fx) = model.kaoss_sounding_x() else {
         return;
     };
@@ -2032,7 +2008,7 @@ fn kaoss::draw_kaoss_note_readout(scene: &mut Scene, pad: crate::layout::Rect, m
     scene.text_centered(r, &label, 0xfbf1c7, 3);
 }
 
-fn kaoss::draw_pad_name(scene: &mut Scene, model: &NativeModel) {
+fn draw_pad_name(scene: &mut Scene, model: &NativeModel) {
     let layout = model.layout;
     let index = model.pads_selected.min(15);
     scene.fill_rect(layout.content, 0x111111);
@@ -2063,9 +2039,9 @@ fn kaoss::draw_pad_name(scene: &mut Scene, model: &NativeModel) {
     scene.text_centered(layout.fm_name_cancel(), "CANCEL", 0xfbf1c7, 2);
 }
 
-fn pads::draw_pads(scene: &mut Scene, model: &NativeModel) {
+fn draw_pads(scene: &mut Scene, model: &NativeModel) {
     if model.pad_name_open {
-        kaoss::draw_pad_name(scene, model);
+        draw_pad_name(scene, model);
         return;
     }
 
@@ -2213,7 +2189,7 @@ fn pads::draw_pads(scene: &mut Scene, model: &NativeModel) {
     }
 }
 
-fn home::draw_home(scene: &mut Scene, model: &NativeModel) {
+fn draw_home(scene: &mut Scene, model: &NativeModel) {
     let layout = model.layout;
     let scroll = model.home_scroll;
     scene.set_clip(layout.content);
@@ -2252,7 +2228,7 @@ fn home::draw_home(scene: &mut Scene, model: &NativeModel) {
     scene.clear_clip();
 }
 
-fn chords::draw_chords(scene: &mut Scene, model: &NativeModel) {
+fn draw_chords(scene: &mut Scene, model: &NativeModel) {
     use crate::chords::{self, Overlay, QualityRow, KEY_NAMES, PALETTE_SLOTS, ROOT_NAMES};
 
     let layout = model.layout;
@@ -2432,7 +2408,7 @@ fn chords::draw_chords(scene: &mut Scene, model: &NativeModel) {
     }
 }
 
-fn arp::draw_arp(scene: &mut Scene, model: &NativeModel) {
+fn draw_arp(scene: &mut Scene, model: &NativeModel) {
     use jambox_core::ArpOrder;
 
     let layout = model.layout;
@@ -2564,7 +2540,7 @@ fn arp::draw_arp(scene: &mut Scene, model: &NativeModel) {
     }
 }
 
-fn helpers::draw_scroll_wave_grid(
+fn draw_scroll_wave_grid(
     scene: &mut Scene,
     layout: &Layout,
     model: &NativeModel,
@@ -2596,7 +2572,7 @@ fn helpers::draw_scroll_wave_grid(
     }
 }
 
-fn synth::draw_synth_vib(scene: &mut Scene, model: &NativeModel) {
+fn draw_synth_vib(scene: &mut Scene, model: &NativeModel) {
     let layout = model.layout;
     scene.fill_rect(layout.content, 0x111111);
     scene.text(24, HUD_H + 8, "VIBRATO", 0xfbf1c7);
@@ -2653,7 +2629,7 @@ fn synth::draw_synth_vib(scene: &mut Scene, model: &NativeModel) {
 
 /// Full-row horizontal slider: fill grows left→right (or bipolar from centre).
 /// Horizontal fill with a label drawn above the track (EFFECTS insert + edit sheets).
-fn helpers::draw_horizontal_labeled_slider(
+fn draw_horizontal_labeled_slider(
     scene: &mut Scene,
     track: Rect,
     label: &str,
@@ -2676,7 +2652,7 @@ fn helpers::draw_horizontal_labeled_slider(
     );
 }
 
-fn helpers::draw_row_slider(
+fn draw_row_slider(
     scene: &mut Scene,
     row: Rect,
     label: &str,
@@ -2689,7 +2665,7 @@ fn helpers::draw_row_slider(
 }
 
 /// Row slider with the name on the left and a live readout on the right.
-fn helpers::draw_value_row_slider(
+fn draw_value_row_slider(
     scene: &mut Scene,
     row: Rect,
     label: &str,
@@ -2775,7 +2751,7 @@ fn fill_row_slider(
 }
 
 /// Full-column vertical slider (FM / ENV / kit).
-fn helpers::draw_column_slider(
+fn draw_column_slider(
     scene: &mut Scene,
     col: Rect,
     label: &str,
@@ -2811,11 +2787,11 @@ fn helpers::draw_column_slider(
     scene.text_centered(label_band, label, 0xe8e8f0, label_scale);
 }
 
-fn synth::draw_synth(scene: &mut Scene, model: &NativeModel) {
+fn draw_synth(scene: &mut Scene, model: &NativeModel) {
     let layout = model.layout;
 
     if model.synth_vib_open {
-        synth::draw_synth_vib(scene, model);
+        draw_synth_vib(scene, model);
         return;
     }
 
@@ -2831,7 +2807,7 @@ fn synth::draw_synth(scene: &mut Scene, model: &NativeModel) {
             },
             0xfbf1c7,
         );
-        helpers::draw_scroll_wave_grid(
+        draw_scroll_wave_grid(
             scene,
             &layout,
             model,
@@ -2887,7 +2863,7 @@ fn synth::draw_synth(scene: &mut Scene, model: &NativeModel) {
         let octave = (midi as i32 / 12) - 1;
         format!("C{octave}")
     };
-    helpers::draw_synth_scope(scene, model);
+    draw_synth_scope(scene, model);
     scene.text_scaled(
         layout.synth_scope_rect().x + 6,
         layout.synth_scope_rect().y + 4,
@@ -2913,13 +2889,13 @@ fn synth::draw_synth(scene: &mut Scene, model: &NativeModel) {
             _ => 0x689d6a,
         };
         let bipolar = if index == 3 { Some(0.5) } else { None };
-        helpers::draw_row_slider(scene, row, LABELS[index], value, color, bipolar);
+        draw_row_slider(scene, row, LABELS[index], value, color, bipolar);
     }
 
-    helpers::draw_on_screen_keyboard(scene, &layout, model);
+    draw_on_screen_keyboard(scene, &layout, model);
 }
 
-fn helpers::draw_on_screen_keyboard(scene: &mut Scene, layout: &Layout, model: &NativeModel) {
+fn draw_on_screen_keyboard(scene: &mut Scene, layout: &Layout, model: &NativeModel) {
     if model.hardware_keybed_connected() {
         return;
     }
@@ -2944,11 +2920,11 @@ fn helpers::draw_on_screen_keyboard(scene: &mut Scene, layout: &Layout, model: &
     }
 }
 
-fn helpers::draw_synth_scope(scene: &mut Scene, model: &NativeModel) {
+fn draw_synth_scope(scene: &mut Scene, model: &NativeModel) {
     let rect = model.layout.synth_scope_rect();
     if model.scope_live {
         paint_scope_grid(scene, rect);
-        helpers::draw_live_stereo_scope(scene, rect, model, 0xb8bb26);
+        draw_live_stereo_scope(scene, rect, model, 0xb8bb26);
         return;
     }
     let table = model
@@ -2956,7 +2932,7 @@ fn helpers::draw_synth_scope(scene: &mut Scene, model: &NativeModel) {
         .as_ref()
         .map(|bank| bank.morph_table().as_slice())
         .unwrap_or(&[]);
-    helpers::draw_cycle_scope(scene, rect, table, 0xb8bb26);
+    draw_cycle_scope(scene, rect, table, 0xb8bb26);
 }
 
 fn paint_scope_grid(scene: &mut Scene, rect: Rect) {
@@ -2969,8 +2945,8 @@ fn paint_scope_grid(scene: &mut Scene, rect: Rect) {
 
 /// Master mix, one vertical span per column. `min`/`max` already include every
 /// sample in that column, so this is a fill, not a subsampled polyline.
-fn helpers::draw_live_scope(scene: &mut Scene, rect: Rect, model: &NativeModel, color: u32) {
-    helpers::draw_span_scope(scene, rect, &model.scope_min, &model.scope_max, color);
+fn draw_live_scope(scene: &mut Scene, rect: Rect, model: &NativeModel, color: u32) {
+    draw_span_scope(scene, rect, &model.scope_min, &model.scope_max, color);
 }
 
 const SCOPE_LEFT: u32 = 0x458588;
@@ -2978,15 +2954,15 @@ const SCOPE_RIGHT: u32 = 0xfe8019;
 
 /// LIVE synth/FM square: actual left and right mix as two traces. Falls back
 /// to the triggered min/max fill when those buffers are still empty.
-fn helpers::draw_live_stereo_scope(scene: &mut Scene, rect: Rect, model: &NativeModel, fallback: u32) {
-    if helpers::draw_dual_wave_traces(scene, rect, &model.wave_left, &model.wave_right) {
+fn draw_live_stereo_scope(scene: &mut Scene, rect: Rect, model: &NativeModel, fallback: u32) {
+    if draw_dual_wave_traces(scene, rect, &model.wave_left, &model.wave_right) {
         scene.text_scaled(rect.x + 6, rect.y + rect.h - 14, "L/R", 0x83a598, 1);
         return;
     }
-    helpers::draw_span_scope(scene, rect, &model.scope_min, &model.scope_max, fallback);
+    draw_span_scope(scene, rect, &model.scope_min, &model.scope_max, fallback);
 }
 
-fn helpers::draw_dual_wave_traces(scene: &mut Scene, rect: Rect, left: &[i16], right: &[i16]) -> bool {
+fn draw_dual_wave_traces(scene: &mut Scene, rect: Rect, left: &[i16], right: &[i16]) -> bool {
     if !wave_energy(left) && !wave_energy(right) {
         return false;
     }
@@ -3020,7 +2996,7 @@ fn scope_polyline(rect: Rect, samples: &[i16]) -> Vec<(f32, f32)> {
 }
 
 /// One calculated cycle, binned the same way as the live trace.
-fn helpers::draw_cycle_scope(scene: &mut Scene, rect: Rect, samples: &[f32], color: u32) {
+fn draw_cycle_scope(scene: &mut Scene, rect: Rect, samples: &[f32], color: u32) {
     paint_scope_grid(scene, rect);
     if samples.is_empty() || samples.iter().all(|s| *s == 0.0) {
         scene.text(rect.x + 24, rect.y + rect.h / 2 - 4, "NO WAVE", 0x504945);
@@ -3046,10 +3022,10 @@ fn helpers::draw_cycle_scope(scene: &mut Scene, rect: Rect, samples: &[f32], col
         min[col] = (lo.clamp(-1.0, 1.0) * 32767.0) as i16;
         max[col] = (hi.clamp(-1.0, 1.0) * 32767.0) as i16;
     }
-    helpers::draw_span_scope(scene, rect, &min, &max, color);
+    draw_span_scope(scene, rect, &min, &max, color);
 }
 
-fn helpers::draw_span_scope(scene: &mut Scene, rect: Rect, min: &[i16], max: &[i16], color: u32) {
+fn draw_span_scope(scene: &mut Scene, rect: Rect, min: &[i16], max: &[i16], color: u32) {
     let pad = 2i32;
     let inner_w = (rect.w - pad * 2).max(1) as f32;
     let mid = rect.y as f32 + rect.h as f32 * 0.5;
@@ -3080,7 +3056,7 @@ fn stroke_scope_seg(scene: &mut Scene, x0: f32, y0: f32, x1: f32, y1: f32, color
     }
 }
 
-fn fm::draw_fm_patches(scene: &mut Scene, model: &NativeModel) {
+fn draw_fm_patches(scene: &mut Scene, model: &NativeModel) {
     let layout = model.layout;
     scene.fill_rect(layout.content, 0x111111);
     scene.text(24, HUD_H + 8, "PATCHES", 0xfbf1c7);
@@ -3122,7 +3098,7 @@ fn fm::draw_fm_patches(scene: &mut Scene, model: &NativeModel) {
     scene.text_centered(layout.fm_patch_delete(), "DEL", 0xffffff, 2);
 }
 
-fn fm::draw_fm_name(scene: &mut Scene, model: &NativeModel) {
+fn draw_fm_name(scene: &mut Scene, model: &NativeModel) {
     let layout = model.layout;
     scene.fill_rect(layout.content, 0x111111);
     scene.text(24, HUD_H + 8, "NAME THIS PATCH", 0xfbf1c7);
@@ -3147,7 +3123,7 @@ fn fm::draw_fm_name(scene: &mut Scene, model: &NativeModel) {
     scene.text_centered(layout.fm_name_cancel(), "CANCEL", 0xfbf1c7, 2);
 }
 
-fn space::draw_space(scene: &mut Scene, model: &NativeModel) {
+fn draw_space(scene: &mut Scene, model: &NativeModel) {
     use jambox_core::{
         SPACE_SLIDER_LABELS, SPACE_UI_AZIM, SPACE_UI_DIST, SPACE_UI_DOPPLER, SPACE_UI_ELEV,
         SPACE_UI_LEVEL, SPACE_UI_RANGE, SPACE_UI_ROOM, SPACE_UI_SPREAD,
@@ -3158,7 +3134,7 @@ fn space::draw_space(scene: &mut Scene, model: &NativeModel) {
     scene.fill_rect(layout.synth_oct_up, 0x504945);
     scene.text_centered(layout.synth_oct_up, "OCT+", 0xffffff, 2);
 
-    space::draw_space_pad(scene, model);
+    draw_space_pad(scene, model);
 
     for index in 0..Layout::SPACE_SLIDER_COUNT {
         let (color, mid) = match index {
@@ -3168,7 +3144,7 @@ fn space::draw_space(scene: &mut Scene, model: &NativeModel) {
             SPACE_UI_LEVEL => (0x689d6a, None),
             _ => (0x504945, None),
         };
-        helpers::draw_value_row_slider(
+        draw_value_row_slider(
             scene,
             layout.space_slider(index),
             SPACE_SLIDER_LABELS[index],
@@ -3178,12 +3154,12 @@ fn space::draw_space(scene: &mut Scene, model: &NativeModel) {
             mid,
         );
     }
-    helpers::draw_on_screen_keyboard(scene, &layout, model);
+    draw_on_screen_keyboard(scene, &layout, model);
 }
 
 /// Top-down view: the listener's head in the middle (nose up = front), range
 /// rings out to the RANGE edge, and the source dot (bigger = higher).
-fn space::draw_space_pad(scene: &mut Scene, model: &NativeModel) {
+fn draw_space_pad(scene: &mut Scene, model: &NativeModel) {
     let layout = model.layout;
     let pad = layout.space_pad_rect();
     let (cx, cy, radius) = layout.space_pad_circle();
@@ -3283,7 +3259,7 @@ fn space::draw_space_pad(scene: &mut Scene, model: &NativeModel) {
     scene.fill_disc(sx, sy, dot_r, dot);
 }
 
-fn br::draw_br(scene: &mut Scene, model: &NativeModel) {
+fn draw_br(scene: &mut Scene, model: &NativeModel) {
     let layout = model.layout;
     for i in 0..jambox_core::BR_PRESET_COUNT {
         let btn = layout.br_preset_button(i);
@@ -3303,7 +3279,7 @@ fn br::draw_br(scene: &mut Scene, model: &NativeModel) {
     scene.fill_rect(layout.synth_oct_up, 0x504945);
     scene.text_centered(layout.synth_oct_up, "OCT+", 0xffffff, 2);
 
-    br::draw_br_scope(scene, model);
+    draw_br_scope(scene, model);
 
     let page = model.br_page % Layout::BR_PAGE_COUNT;
     let labels = jambox_core::BR_SLIDER_LABELS[page];
@@ -3343,7 +3319,7 @@ fn br::draw_br(scene: &mut Scene, model: &NativeModel) {
             None
         };
         if page == 1 && index == 0 {
-            helpers::draw_value_row_slider(
+            draw_value_row_slider(
                 scene,
                 row,
                 label,
@@ -3353,7 +3329,7 @@ fn br::draw_br(scene: &mut Scene, model: &NativeModel) {
                 bipolar,
             );
         } else if page == 1 && (index == 6 || index == 7) {
-            helpers::draw_value_row_slider(
+            draw_value_row_slider(
                 scene,
                 row,
                 label,
@@ -3363,13 +3339,13 @@ fn br::draw_br(scene: &mut Scene, model: &NativeModel) {
                 bipolar,
             );
         } else {
-            helpers::draw_row_slider(scene, row, label, value, color, bipolar);
+            draw_row_slider(scene, row, label, value, color, bipolar);
         }
     }
-    helpers::draw_on_screen_keyboard(scene, &layout, model);
+    draw_on_screen_keyboard(scene, &layout, model);
 }
 
-fn eng::draw_eng(scene: &mut Scene, model: &NativeModel) {
+fn draw_eng(scene: &mut Scene, model: &NativeModel) {
     let layout = model.layout;
     let id = jambox_core::ClipperEngineId::from_index(model.eng_engine);
     let meta = jambox_core::clipper_engine_meta(id);
@@ -3432,19 +3408,19 @@ fn eng::draw_eng(scene: &mut Scene, model: &NativeModel) {
         let row = layout.br_slider(index);
         let value = model.eng_slider_value(index);
         let color = if meta.ported { 0x6d2a8a } else { 0x4a5870 };
-        helpers::draw_row_slider(scene, row, label, value, color, None);
+        draw_row_slider(scene, row, label, value, color, None);
     }
-    helpers::draw_on_screen_keyboard(scene, &layout, model);
+    draw_on_screen_keyboard(scene, &layout, model);
 }
 
-fn fm::draw_fm(scene: &mut Scene, model: &NativeModel) {
+fn draw_fm(scene: &mut Scene, model: &NativeModel) {
     let layout = model.layout;
     if model.fm_name_open {
-        fm::draw_fm_name(scene, model);
+        draw_fm_name(scene, model);
         return;
     }
     if model.fm_patches_open {
-        fm::draw_fm_patches(scene, model);
+        draw_fm_patches(scene, model);
         return;
     }
 
@@ -3473,8 +3449,8 @@ fn fm::draw_fm(scene: &mut Scene, model: &NativeModel) {
         2,
     );
 
-    fm::draw_fm_graph(scene, model);
-    fm::draw_fm_scope(scene, model);
+    draw_fm_graph(scene, model);
+    draw_fm_scope(scene, model);
 
     const LABELS: [&str; Layout::FM_SLIDER_COUNT] = ["RATIO", "OUT", "FOLD", "ENV", "WIDE", "GLIDE"];
     for index in 0..Layout::FM_SLIDER_COUNT {
@@ -3490,7 +3466,7 @@ fn fm::draw_fm(scene: &mut Scene, model: &NativeModel) {
             5 => 0xd3869b,
             _ => 0x8ec07c,
         };
-        helpers::draw_column_slider(scene, col, LABELS[index], value, color, 1);
+        draw_column_slider(scene, col, LABELS[index], value, color, 1);
     }
     scene.text_centered(
         layout.fm_ratio_readout(),
@@ -3499,10 +3475,10 @@ fn fm::draw_fm(scene: &mut Scene, model: &NativeModel) {
         2,
     );
 
-    helpers::draw_on_screen_keyboard(scene, &layout, model);
+    draw_on_screen_keyboard(scene, &layout, model);
 }
 
-fn fm::draw_fm_graph(scene: &mut Scene, model: &NativeModel) {
+fn draw_fm_graph(scene: &mut Scene, model: &NativeModel) {
     let rect = model.layout.fm_graph();
     scene.fill_rect(rect, 0x1a1a12);
 
@@ -3615,14 +3591,14 @@ fn stroke_fm_link(
     scene.fill(ex - 3.0, ey - 3.0, 7.0, 7.0, color);
 }
 
-fn br::draw_br_scope(scene: &mut Scene, model: &NativeModel) {
+fn draw_br_scope(scene: &mut Scene, model: &NativeModel) {
     let rect = model.layout.br_scope_rect();
     if model.scope_live {
         paint_scope_grid(scene, rect);
-        helpers::draw_live_stereo_scope(scene, rect, model, 0xfe8019);
+        draw_live_stereo_scope(scene, rect, model, 0xfe8019);
     } else {
         paint_scope_grid(scene, rect);
-        helpers::draw_span_scope(
+        draw_span_scope(
             scene,
             rect,
             &model.scope_min,
@@ -3653,15 +3629,15 @@ fn br::draw_br_scope(scene: &mut Scene, model: &NativeModel) {
     }
 }
 
-fn fm::draw_fm_scope(scene: &mut Scene, model: &NativeModel) {
+fn draw_fm_scope(scene: &mut Scene, model: &NativeModel) {
     let rect = model.layout.fm_scope();
     if model.scope_live {
         paint_scope_grid(scene, rect);
-        helpers::draw_live_stereo_scope(scene, rect, model, 0x8ec07c);
+        draw_live_stereo_scope(scene, rect, model, 0x8ec07c);
     } else {
         let mut cycle = [0.0f32; 256];
         jambox_core::FmSynth::preview_cycle(model.fm_patch(), &mut cycle);
-        helpers::draw_cycle_scope(scene, rect, &cycle, 0x8ec07c);
+        draw_cycle_scope(scene, rect, &cycle, 0x8ec07c);
     }
     scene.text_scaled(
         rect.x + 6,
@@ -3672,14 +3648,14 @@ fn fm::draw_fm_scope(scene: &mut Scene, model: &NativeModel) {
     );
 }
 
-fn drums::draw_drums(scene: &mut Scene, model: &NativeModel) {
+fn draw_drums(scene: &mut Scene, model: &NativeModel) {
     let layout = model.layout;
     if model.kit_edit_open {
-        drums::draw_kit_edit(scene, model);
+        draw_kit_edit(scene, model);
         return;
     }
     if model.kit_repeat_open {
-        drums::draw_kit_repeat(scene, model);
+        draw_kit_repeat(scene, model);
         return;
     }
 
@@ -3816,7 +3792,7 @@ fn drums::draw_drums(scene: &mut Scene, model: &NativeModel) {
     scene.text_centered(layout.kit_all, "ALL DRUMS", 0xfbf1c7, 2);
 }
 
-fn drums::draw_kit_edit(scene: &mut Scene, model: &NativeModel) {
+fn draw_kit_edit(scene: &mut Scene, model: &NativeModel) {
     let layout = model.layout;
     let macros = model.edit_drum_macros();
     let title = if model.kit_all_drums {
@@ -3842,11 +3818,11 @@ fn drums::draw_kit_edit(scene: &mut Scene, model: &NativeModel) {
         2,
     );
 
-    helpers::draw_scope_wave(scene, layout.kit_edit_scope(), &model.kit_wave);
+    draw_scope_wave(scene, layout.kit_edit_scope(), &model.kit_wave);
 
     const LABELS: [&str; 5] = ["TONE", "SNAP", "PITCH", "DECAY", "LEVEL"];
     for index in 0..5 {
-        helpers::draw_column_slider(
+        draw_column_slider(
             scene,
             layout.kit_edit_slider(index),
             LABELS[index],
@@ -3866,7 +3842,7 @@ fn drums::draw_kit_edit(scene: &mut Scene, model: &NativeModel) {
     );
 }
 
-fn drums::draw_kit_repeat(scene: &mut Scene, model: &NativeModel) {
+fn draw_kit_repeat(scene: &mut Scene, model: &NativeModel) {
     let layout = model.layout;
     let title = if model.kit_all_drums {
         "ALL DRUMS".to_string()
@@ -3924,7 +3900,7 @@ fn drums::draw_kit_repeat(scene: &mut Scene, model: &NativeModel) {
     );
 }
 
-fn helpers::draw_scope_wave(scene: &mut Scene, rect: Rect, samples: &[f32]) {
+fn draw_scope_wave(scene: &mut Scene, rect: Rect, samples: &[f32]) {
     scene.fill_rect(rect, 0x1a1a12);
     for i in 1..4 {
         let y = rect.y + (rect.h * i) / 4;
@@ -3950,7 +3926,7 @@ fn helpers::draw_scope_wave(scene: &mut Scene, rect: Rect, samples: &[f32]) {
     }
 }
 
-fn seq::draw_seq(scene: &mut Scene, model: &NativeModel) {
+fn draw_seq(scene: &mut Scene, model: &NativeModel) {
     let layout = model.layout;
     let seq = &model.seq;
 
@@ -4072,7 +4048,7 @@ fn seq_drum_abbrev(model: DrumModel) -> &'static str {
     }
 }
 
-fn seq::draw_seq_backbone_grid_page(scene: &mut Scene, model: &NativeModel) {
+fn draw_seq_backbone_grid_page(scene: &mut Scene, model: &NativeModel) {
     let layout = model.layout;
     let page = layout.seq_backbone_grid_page();
     scene.fill_rect(page, 0x101010);
@@ -4159,7 +4135,7 @@ fn seq::draw_seq_backbone_grid_page(scene: &mut Scene, model: &NativeModel) {
     }
 }
 
-fn presets::draw_presets(scene: &mut Scene, model: &NativeModel) {
+fn draw_presets(scene: &mut Scene, model: &NativeModel) {
     for index in 0..8 {
         let cell = model.layout.preset_cell(index);
         let selected = index == model.preset_selected;
@@ -4302,7 +4278,7 @@ struct BrowserView<'a> {
 /// Shared list browser: title bar with `x/y`, column header, a full page of
 /// rows and chunky UP / DOWN buttons. `cells` gives each column's text and
 /// colour for an item; `fill` its row colour.
-fn helpers::draw_browser(
+fn draw_browser(
     scene: &mut Scene,
     view: &BrowserView,
     cells: impl Fn(usize) -> Vec<(String, u32)>,
@@ -4379,7 +4355,7 @@ fn browser_fill(selected: bool) -> u32 {
     }
 }
 
-fn library::draw_library(scene: &mut Scene, model: &NativeModel) {
+fn draw_library(scene: &mut Scene, model: &NativeModel) {
     use crate::browser::{ARTIST, LENGTH, STATUS, TITLE};
     let layout = model.layout;
     let lib = &model.library;
@@ -4409,7 +4385,7 @@ fn library::draw_library(scene: &mut Scene, model: &NativeModel) {
             "No tracks yet: plug in a USB stick and COPY"
         },
     };
-    helpers::draw_browser(
+    draw_browser(
         scene,
         &view,
         |idx| {
@@ -4425,7 +4401,7 @@ fn library::draw_library(scene: &mut Scene, model: &NativeModel) {
         |_, selected| browser_fill(selected),
     );
     if let Some(view) = transfer {
-        library::draw_library_transfer(scene, model, &view);
+        draw_library_transfer(scene, model, &view);
     }
     for index in 0..8 {
         let cell = layout.library_btn_cell(index);
@@ -4442,7 +4418,7 @@ fn library::draw_library(scene: &mut Scene, model: &NativeModel) {
 }
 
 /// Copy / eject progress in the browser's title bar.
-fn library::draw_library_transfer(
+fn draw_library_transfer(
     scene: &mut Scene,
     model: &NativeModel,
     view: &crate::library::TransferView,
@@ -4493,14 +4469,14 @@ fn text_right(scene: &mut Scene, rect: Rect, s: &str, color: u32, scale: i32) {
     scene.text_cell(rect, s, color, scale, TextAlign::Right);
 }
 
-fn dj::draw_dj(scene: &mut Scene, model: &NativeModel) {
+fn draw_dj(scene: &mut Scene, model: &NativeModel) {
     let layout = model.layout;
     let status = &model.status.dj;
     if let Some(deck) = model.dj.picker {
-        dj::draw_dj_picker(scene, model, deck as usize);
+        draw_dj_picker(scene, model, deck as usize);
     } else {
         for deck in 0..2 {
-            dj::draw_dj_deck(scene, model, deck);
+            draw_dj_deck(scene, model, deck);
         }
         for index in 0..Layout::DJ_SLIDER_COUNT {
             let value = model.dj.shown_slider(status, index);
@@ -4513,7 +4489,7 @@ fn dj::draw_dj(scene: &mut Scene, model: &NativeModel) {
                     (crate::dj::deck_color(d as usize), Some(0.5))
                 }
             };
-            helpers::draw_row_slider(
+            draw_row_slider(
                 scene,
                 layout.dj_slider(index),
                 &label,
@@ -4579,7 +4555,7 @@ fn dj::draw_dj(scene: &mut Scene, model: &NativeModel) {
 
 const DJ_SCRUB_NEEDLE: u32 = 0x8ec07c;
 
-fn dj::draw_dj_deck(scene: &mut Scene, model: &NativeModel, deck: usize) {
+fn draw_dj_deck(scene: &mut Scene, model: &NativeModel, deck: usize) {
     let layout = model.layout;
     let st = &model.status.dj.decks[deck];
     let info = model.dj.deck_info(deck);
@@ -4789,7 +4765,7 @@ const DJ_DECK_COL: crate::browser::Column = crate::browser::Column::new(
     crate::browser::Align::Right,
 );
 
-fn dj::draw_dj_picker(scene: &mut Scene, model: &NativeModel, deck: usize) {
+fn draw_dj_picker(scene: &mut Scene, model: &NativeModel, deck: usize) {
     use crate::browser::{ARTIST, LENGTH, TITLE};
     let lib = &model.library;
     let other = crate::dj::deck_letter(1 - deck.min(1));
@@ -4828,7 +4804,7 @@ fn dj::draw_dj_picker(scene: &mut Scene, model: &NativeModel, deck: usize) {
             _ => "A+B".into(),
         }
     };
-    helpers::draw_browser(
+    draw_browser(
         scene,
         &view,
         |idx| {
@@ -4855,7 +4831,7 @@ const SONG_BPM: crate::browser::Column = crate::browser::Column::new(
     crate::browser::Align::Right,
 );
 
-fn songs::draw_songs(scene: &mut Scene, model: &NativeModel) {
+fn draw_songs(scene: &mut Scene, model: &NativeModel) {
     let layout = model.layout;
     let view = BrowserView {
         layout: layout.song_browser(),
@@ -4866,7 +4842,7 @@ fn songs::draw_songs(scene: &mut Scene, model: &NativeModel) {
         selected: model.song_selected,
         empty: "No songs yet: SAVE SEQ or add .mid files",
     };
-    helpers::draw_browser(
+    draw_browser(
         scene,
         &view,
         |idx| {
@@ -4923,7 +4899,7 @@ fn songs::draw_songs(scene: &mut Scene, model: &NativeModel) {
     scene.text_centered(layout.song_out, model.song_out.short_label(), 0xffffff, 2);
 }
 
-fn songs::draw_song_viz(scene: &mut Scene, model: &NativeModel) {
+fn draw_song_viz(scene: &mut Scene, model: &NativeModel) {
     scene.clear = 0x07080f;
     scene.fill(0.0, 0.0, SCREEN_W as f32, SCREEN_H as f32, 0x07080f);
 
@@ -4953,8 +4929,8 @@ fn songs::draw_song_viz(scene: &mut Scene, model: &NativeModel) {
     let notes = model.song_viz_notes();
     let length = model.song_viz_length().max(1);
     let playhead = model.song_playhead_tick();
-    songs::draw_song_overview(scene, notes, length, playhead, model.song_loop);
-    songs::draw_song_fall(
+    draw_song_overview(scene, notes, length, playhead, model.song_loop);
+    draw_song_fall(
         scene,
         notes,
         length,
@@ -4964,7 +4940,7 @@ fn songs::draw_song_viz(scene: &mut Scene, model: &NativeModel) {
     );
 }
 
-fn songs::draw_song_overview(
+fn draw_song_overview(
     scene: &mut Scene,
     notes: &[song_viz::VizNote],
     length: u32,
@@ -5016,10 +4992,10 @@ fn songs::draw_song_overview(
             scene.fill(x0, y, (x1 - x0).max(1.0), 1.5, 0xd79921);
         }
     }
-    songs::draw_song_overview_window(scene, bar, playhead, length, looping);
+    draw_song_overview_window(scene, bar, playhead, length, looping);
 }
 
-fn songs::draw_song_overview_window(
+fn draw_song_overview_window(
     scene: &mut Scene,
     bar: crate::layout::Rect,
     playhead: u32,
@@ -5042,7 +5018,7 @@ fn songs::draw_song_overview_window(
     }
 }
 
-fn songs::draw_song_fall(
+fn draw_song_fall(
     scene: &mut Scene,
     notes: &[song_viz::VizNote],
     length: u32,
@@ -5350,7 +5326,7 @@ fn map_port_button_label(filter: &str, connected: &str, kind: &str) -> String {
     }
 }
 
-fn map::draw_map_port_rows(
+fn draw_map_port_rows(
     scene: &mut Scene,
     names: &[String],
     filter: &str,
@@ -5396,7 +5372,7 @@ fn map::draw_map_port_rows(
     }
 }
 
-fn map::draw_map(scene: &mut Scene, model: &NativeModel) {
+fn draw_map(scene: &mut Scene, model: &NativeModel) {
     let layout = model.layout;
     if let Some(input) = model.map_out_edit {
         scene.fill_rect(layout.map_channel_done(), 0x689d6a);
@@ -5458,7 +5434,7 @@ fn map::draw_map(scene: &mut Scene, model: &NativeModel) {
     }
 }
 
-fn map::draw_ports(scene: &mut Scene, model: &NativeModel) {
+fn draw_ports(scene: &mut Scene, model: &NativeModel) {
     let layout = model.layout;
     let c = layout.content;
     scene.text(c.x + 16, c.y + 8, "PORTS / MIDI", 0xfbf1c7);
@@ -5484,10 +5460,943 @@ fn map::draw_ports(scene: &mut Scene, model: &NativeModel) {
             )
         }
     } else {
+        model.last_midi_activity.clone()
+    };
+    scene.text_cell(
+        Rect {
+            x: c.x + 16,
+            y: c.y + 52,
+            w: c.w - 32,
+            h: 16,
+        },
+        &activity,
+        0xfabd2f,
+        2,
+        TextAlign::Left,
+    );
 
+    scene.fill_rect(
+        layout.map_in,
+        if model.midi_in_connected.is_empty() {
+            0x504945
+        } else {
+            0x689d6a
+        },
+    );
+    scene.text_centered(
+        layout.map_in,
+        &map_port_button_label(&model.midi_in_filter, &model.midi_in_connected, "IN"),
+        0xffffff,
+        2,
+    );
+    scene.fill_rect(
+        layout.map_out,
+        if model.midi_out_connected.is_empty() {
+            0x504945
+        } else {
+            0x458588
+        },
+    );
+    scene.text_centered(
+        layout.map_out,
+        &map_port_button_label(&model.midi_out_filter, &model.midi_out_connected, "OUT"),
+        0xffffff,
+        2,
+    );
+    scene.fill_rect(layout.map_test, 0xd79921);
+    scene.text_centered(layout.map_test, "TEST OUT", 0x1d2021, 2);
 
+    scene.text(c.x + 16, crate::layout::HUD_H + 170, "INPUTS", 0xa0a0b8);
+    scene.text(c.x + 408, crate::layout::HUD_H + 170, "OUTPUTS", 0xa0a0b8);
+    draw_map_port_rows(
+        scene,
+        &model.midi_inputs,
+        &model.midi_in_filter,
+        &model.midi_in_connected,
+        |i| layout.map_in_row(i),
+    );
+    draw_map_port_rows(
+        scene,
+        &model.midi_outputs,
+        &model.midi_out_filter,
+        &model.midi_out_connected,
+        |i| layout.map_out_row(i),
+    );
 
+    scene.fill_rect(layout.map_thru_on, 0x689d6a);
+    scene.text_centered(
+        layout.map_thru_on,
+        if model.host_busy() == Some(crate::host::HostTask::MapThruOn) {
+            "WAIT"
+        } else {
+            "THRU ON"
+        },
+        0xffffff,
+        2,
+    );
+    scene.fill_rect(layout.map_thru_off, 0x9d0006);
+    scene.text_centered(
+        layout.map_thru_off,
+        if model.host_busy() == Some(crate::host::HostTask::MapThruOff) {
+            "WAIT"
+        } else {
+            "THRU OFF"
+        },
+        0xffffff,
+        2,
+    );
+    scene.fill_rect(layout.map_refresh, 0x458588);
+    scene.text_centered(
+        layout.map_refresh,
+        if model.host_busy() == Some(crate::host::HostTask::MapList) {
+            "WAIT"
+        } else {
+            "REFRESH"
+        },
+        0xffffff,
+        2,
+    );
+}
 
+fn draw_wave(scene: &mut Scene, model: &NativeModel) {
+    let content = if model.wave_fullscreen {
+        crate::layout::Rect {
+            x: 0,
+            y: 0,
+            w: crate::layout::SCREEN_W,
+            h: crate::layout::SCREEN_H,
+        }
+    } else {
+        model.layout.content
+    };
+    scene.fill_rect(content, 0x0c0c10);
+    if model.wave_setup {
+        draw_wave_setup(scene, model);
+        return;
+    }
+    let traces = [
+        (model.wave_signals[0], model.wave_left.as_slice()),
+        (model.wave_signals[1], model.wave_right.as_slice()),
+        (model.wave_signals[2], model.wave_sub.as_slice()),
+    ];
+    for (signal, samples) in traces {
+        let pts = crate::wave_viz::trace(signal, samples, content);
+        scene.stroke(&pts, signal.color(), signal.thickness);
+    }
+    if model.wave_fullscreen {
+        return;
+    }
+    let chrome = crate::wave_viz::chrome(content);
+    scene.button(chrome.setup, 0x076678);
+    scene.text_centered(chrome.setup, "SETUP", 0xfbf1c7, 2);
+}
+
+fn draw_wave_setup(scene: &mut Scene, model: &NativeModel) {
+    let content = model.layout.content;
+    let chrome = crate::wave_viz::chrome(content);
+    const NAMES: [&str; 3] = ["LEFT", "RIGHT", "SUB"];
+    for (i, col) in chrome.cols.iter().enumerate() {
+        let signal = model.wave_signals[i];
+        scene.text(col.orient.x, content.y + 8, NAMES[i], 0xfbf1c7);
+        scene.button(col.orient, 0x3c3836);
+        scene.text_centered(col.orient, signal.orient.label(), 0xfbf1c7, 2);
+        let values = [
+            (signal.orient.offset_label(), signal.offset),
+            ("THICK", crate::wave_viz::thick_unit(signal.thickness)),
+            ("AMP", crate::wave_viz::amp_unit(signal.amplitude)),
+            ("R", signal.rgb[0] as f32 / 255.0),
+            ("G", signal.rgb[1] as f32 / 255.0),
+            ("B", signal.rgb[2] as f32 / 255.0),
+        ];
+        for (row, (label, unit)) in col.rows.iter().zip(values) {
+            draw_wave_slider(scene, *row, label, unit, signal.color());
+        }
+    }
+    draw_wave_slider(
+        scene,
+        chrome.cutoff,
+        "SPLIT",
+        crate::wave_viz::cutoff_unit(model.wave_sub_hz),
+        0xcc241d,
+    );
+    scene.button(
+        chrome.bypass,
+        if model.input_bypass { 0x689d6a } else { 0x3c3836 },
+    );
+    scene.text_centered(
+        chrome.bypass,
+        if model.input_bypass { "DRY" } else { "BYP" },
+        if model.input_bypass { 0x1d2021 } else { 0xfbf1c7 },
+        2,
+    );
+    scene.button(
+        chrome.history,
+        if model.punch_history { 0x689d6a } else { 0x3c3836 },
+    );
+    scene.text_centered(
+        chrome.history,
+        if model.punch_history { "HIST" } else { "HIST OFF" },
+        if model.punch_history { 0x1d2021 } else { 0xfbf1c7 },
+        2,
+    );
+    scene.button(chrome.done, 0x689d6a);
+    scene.text_centered(chrome.done, "DONE", 0x1d2021, 2);
+}
+
+fn draw_wave_slider(
+    scene: &mut Scene,
+    row: crate::layout::Rect,
+    label: &str,
+    unit: f32,
+    color: u32,
+) {
+    draw_row_slider(scene, row, label, unit, color, None);
+}
+
+fn draw_settings_picker(scene: &mut Scene, model: &NativeModel, kind: crate::model::SettingsPicker) {
+    let layout = model.layout;
+    let c = layout.content;
+    scene.fill_rect(c, 0x111111);
+    let title = NativeModel::settings_picker_title(kind);
+    let hint = NativeModel::settings_picker_hint(kind);
+    scene.text(c.x + 8, c.y + 12, title, 0xfbf1c7);
+    scene.text(c.x + 8, c.y + 32, hint, 0xa89984);
+    let n = model.settings_picker_count(kind);
+    let selected = model.settings_picker_selected(kind);
+    let grid = layout.settings_picker_grid(n);
+    for index in grid.visible_range(model.settings_picker_scroll) {
+        let cell = grid.cell_rect(index, model.settings_picker_scroll);
+        if cell.y + cell.h < grid.viewport.y || cell.y > grid.viewport.y + grid.viewport.h {
+            continue;
+        }
+        let on = index == selected;
+        scene.button(cell, if on { 0x458588 } else { 0x3c3836 });
+        let label = model.settings_picker_label(kind, index);
+        scene.text_centered(cell, &label, 0xffffff, 2);
+    }
+    let done = layout.settings_picker_done();
+    scene.button(done, 0x458588);
+    scene.text_centered(done, "DONE", 0xffffff, 2);
+}
+
+fn draw_settings(scene: &mut Scene, model: &NativeModel) {
+    let layout = model.layout;
+    scene.text_scaled(
+        layout.content.x + 12,
+        layout.content.y + 8,
+        "SETTINGS",
+        0xfbf1c7,
+        2,
+    );
+    scene.fill_rect(layout.settings_panic, 0x9d0006);
+    scene.text_centered(layout.settings_panic, "PANIC", 0xffffff, 2);
+    scene.fill_rect(layout.settings_all_off, 0x504945);
+    scene.text_centered(layout.settings_all_off, "NOTES OFF", 0xffffff, 2);
+    scene.fill_rect(layout.settings_audio, 0x458588);
+    scene.text_centered(
+        layout.settings_audio,
+        &model.audio_out_button_label(),
+        0xffffff,
+        2,
+    );
+    scene.fill_rect(layout.settings_audio_in, 0x689d6a);
+    scene.text_centered(
+        layout.settings_audio_in,
+        &model.audio_in_button_label(),
+        0xffffff,
+        2,
+    );
+    scene.fill_rect(
+        layout.settings_midi,
+        0x83a598,
+    );
+    scene.text_centered(layout.settings_midi, "MIDI", 0xffffff, 2);
+    scene.fill_rect(
+        layout.settings_full_vel,
+        if model.full_vel { 0x689d6a } else { 0x3c3836 },
+    );
+    scene.text_centered(
+        layout.settings_full_vel,
+        if model.full_vel {
+            "FULL VEL: ON"
+        } else {
+            "FULL VEL: OFF"
+        },
+        0xffffff,
+        2,
+    );
+    scene.fill_rect(
+        layout.settings_scale,
+        if model.scale_lock != 0 { 0x689d6a } else { 0x3c3836 },
+    );
+    scene.text_centered(layout.settings_scale, &model.scale_lock_label(), 0xffffff, 2);
+    scene.fill_rect(layout.settings_kaoss_y_bend, 0x504945);
+    scene.text_centered(layout.settings_kaoss_y_bend, &model.kaoss_y_bend_label(), 0xffffff, 2);
+    scene.fill_rect(layout.settings_kaoss_y_vel, 0x504945);
+    scene.text_centered(layout.settings_kaoss_y_vel, &model.kaoss_y_vel_label(), 0xffffff, 2);
+    scene.fill_rect(layout.settings_log, 0x504945);
+    scene.text_centered(layout.settings_log, "LOG", 0xffffff, 2);
+    scene.fill_rect(layout.settings_map, 0x83a598);
+    scene.text_centered(layout.settings_map, "PORTS", 0xffffff, 2);
+    scene.fill_rect(
+        layout.settings_probe,
+        if model.probe { 0x689d6a } else { 0x504945 },
+    );
+    scene.text_centered(
+        layout.settings_probe,
+        if model.probe { "PROBE ON" } else { "PROBE" },
+        0xffffff,
+        2,
+    );
+    scene.fill_rect(
+        layout.settings_power_warn,
+        if model.power_warn { 0xd79921 } else { 0x504945 },
+    );
+    scene.text_centered(
+        layout.settings_power_warn,
+        if model.power_warn { "PWR ON" } else { "PWR" },
+        if model.power_warn { 0x1d2021 } else { 0xffffff },
+        2,
+    );
+    let wifi_busy = model.host_busy() == Some(crate::host::HostTask::Wifi);
+    scene.fill_rect(
+        layout.settings_wifi,
+        if wifi_busy { 0x504945 } else { 0xd79921 },
+    );
+    scene.text_centered(
+        layout.settings_wifi,
+        if wifi_busy { "WAIT" } else { "WIFI" },
+        0xffffff,
+        2,
+    );
+    scene.fill_rect(
+        layout.settings_wifi_usb,
+        if model.wifi_usb_hold {
+            0x689d6a
+        } else {
+            0x3c3836
+        },
+    );
+    scene.text_centered(
+        layout.settings_wifi_usb,
+        if model.wifi_usb_hold { "NET ON" } else { "NET" },
+        0xffffff,
+        2,
+    );
+    scene.fill_rect(
+        layout.settings_font,
+        model.font_style.resolved().settings_color(),
+    );
+    scene.text_centered(
+        layout.settings_font,
+        &format!("FONT {}", model.font_style.label()),
+        0xffffff,
+        2,
+    );
+    let upd_busy = model.host_busy() == Some(crate::host::HostTask::UpdateCheck);
+    scene.fill_rect(
+        layout.settings_update,
+        if upd_busy { 0x504945 } else { 0x689d6a },
+    );
+    scene.text_centered(
+        layout.settings_update,
+        if upd_busy { "WAIT" } else { "UPDATE" },
+        0xffffff,
+        2,
+    );
+    // WIFI / UPDATE / MAP write status_line — show it here (chrome truncates >12 chars).
+    if !model.status_line.is_empty() && !model.update_panel_open && !model.wifi_panel_open {
+        let y = layout.settings_map.y + layout.settings_map.h + 4;
+        scene.text(layout.content.x + 16, y, &model.status_line, 0xfabd2f);
+    }
+}
+
+fn draw_fx(scene: &mut Scene, model: &NativeModel) {
+    let layout = model.layout;
+    let clear = layout.punch_clear();
+    let lock = layout.punch_lock();
+    let source = layout.punch_source();
+    let pads = layout.punch_pads();
+    let set = layout.punch_set();
+    let punch_live = model.punch_active();
+    let buf = jambox_core::PunchSource::from_u8(model.punch_source);
+    scene.fill_rect(
+        lock,
+        if model.punch_grabbing {
+            0xfe8019
+        } else if model.punch_locked {
+            0xb16286
+        } else {
+            0x3c3836
+        },
+    );
+    scene.text_centered(lock, "GRAB", 0xffffff, 2);
+    scene.fill_rect(
+        source,
+        match buf {
+            jambox_core::PunchSource::Keys => 0x689d6a,
+            jambox_core::PunchSource::Drums => 0xd79921,
+            jambox_core::PunchSource::Mic => 0x458588,
+            jambox_core::PunchSource::Seq => 0x689d6a,
+        },
+    );
+    scene.text_centered(source, buf.label(), 0xffffff, 2);
+    scene.fill_rect(
+        pads,
+        if model.punch_pads_fx {
+            0x689d6a
+        } else {
+            0x3c3836
+        },
+    );
+    scene.text_centered(
+        pads,
+        if model.punch_pads_fx {
+            "PAD FX"
+        } else {
+            "DRUMS"
+        },
+        0xffffff,
+        2,
+    );
+    scene.fill_rect(
+        set,
+        if model.fx_settings_open {
+            0x458588
+        } else {
+            0x3c3836
+        },
+    );
+    scene.text_centered(set, "SET", 0xffffff, 2);
+    scene.fill_rect(clear, if punch_live { 0xcc241d } else { 0x3c3836 });
+    scene.text_centered(clear, "CLEAR", 0xffffff, 2);
+    const PUNCH_COLOR: [u32; Layout::PUNCH_PAD_COUNT] = [
+        0xfb4934, 0xfe8019, 0xd79921, 0xb8bb26, 0x8ec07c, 0x458588, 0xb16286, 0xcc241d,
+    ];
+    for index in 0..Layout::PUNCH_PAD_COUNT {
+        let cell = layout.punch_pad_cell(index);
+        let amount = model.punch_amount[index];
+        let armed = model.punch_armed[index];
+        scene.fill_rect(cell, if armed { PUNCH_COLOR[index] } else { 0x1a1a22 });
+        scene.fill_rect(
+            Rect {
+                x: cell.x + 3,
+                y: cell.y + 3,
+                w: cell.w - 6,
+                h: cell.h - 6,
+            },
+            0x1d2021,
+        );
+        let track = layout.punch_pad_track(index);
+        let fill_top = layout.punch_y_for_amount(index, amount).round() as i32;
+        scene.fill_rect(
+            Rect {
+                x: track.x,
+                y: fill_top,
+                w: track.w,
+                h: track.y + track.h - fill_top,
+            },
+            if armed { PUNCH_COLOR[index] } else { 0x3c3836 },
+        );
+        if model.punch_grid_mode == jambox_core::PunchGridMode::Beat
+            && jambox_core::punch_slot_has_grid(index)
+        {
+            let line_color = if armed { 0xfbf1c7 } else { 0x7c6f64 };
+            let label_color = if armed { 0xfbf1c7 } else { 0xa89984 };
+            for tick in jambox_core::PUNCH_GRID_TICKS {
+                // Two pixels centered on the exact divider row.
+                let y = layout.punch_y_for_amount(index, tick).round() as i32 - 1;
+                scene.fill_rect(
+                    Rect {
+                        x: cell.x + 8,
+                        y,
+                        w: cell.w - 16,
+                        h: 2,
+                    },
+                    line_color,
+                );
+            }
+            for (band, label) in jambox_core::PUNCH_GRID_LABELS.iter().enumerate() {
+                let (low, high) = jambox_core::punch_grid_band(band);
+                let mid_y = layout.punch_y_for_amount(index, 0.5 * (low + high));
+                let y = (mid_y - 4.0).round() as i32;
+                scene.text_scaled(cell.x + 10, y, label, label_color, 1);
+            }
+        }
+        scene.text(
+            cell.x + 8,
+            cell.y + 6,
+            jambox_core::PUNCH_LABELS[index],
+            if armed { 0xfbf1c7 } else { 0xa89984 },
+        );
+    }
+}
+
+fn draw_effects(scene: &mut Scene, model: &NativeModel) {
+    let layout = model.layout;
+    scene.fill_rect(
+        layout.settings_fx_target,
+        match model.fx_target {
+            crate::model::FxEditTarget::Bus => 0x458588,
+            crate::model::FxEditTarget::Voice => 0xb16286,
+            crate::model::FxEditTarget::DrumGroup => 0xd79921,
+        },
+    );
+    scene.text_centered(
+        layout.settings_fx_target,
+        match model.fx_target {
+            crate::model::FxEditTarget::Bus => "BUS",
+            crate::model::FxEditTarget::Voice => "VOICE",
+            crate::model::FxEditTarget::DrumGroup => "DRUMS",
+        },
+        0xffffff,
+        2,
+    );
+    let scope_on = model.fx_target == crate::model::FxEditTarget::Voice;
+    scene.fill_rect(
+        layout.settings_fx_voice_scope,
+        if scope_on {
+            model.fx_voice_scope.color()
+        } else {
+            0x3c3836
+        },
+    );
+    scene.text_centered(
+        layout.settings_fx_voice_scope,
+        if scope_on {
+            model.fx_voice_scope.label()
+        } else {
+            "VOX"
+        },
+        0xffffff,
+        2,
+    );
+    let inserts = match model.fx_target {
+        crate::model::FxEditTarget::Bus => &model.fx_bus,
+        crate::model::FxEditTarget::Voice => model.voice_fx_sliders(),
+        crate::model::FxEditTarget::DrumGroup => &model.fx_drum,
+    };
+    let insert_color = match model.fx_target {
+        crate::model::FxEditTarget::Bus => 0x458588,
+        crate::model::FxEditTarget::Voice => 0xb16286,
+        crate::model::FxEditTarget::DrumGroup => 0xd79921,
+    };
+    for index in 0..Layout::FX_INSERT_COUNT {
+        let track = layout.settings_fx_slider(index);
+        draw_row_slider(
+            scene,
+            track,
+            NativeModel::FX_INSERT_LABELS[index],
+            inserts[index],
+            insert_color,
+            None,
+        );
+        let edit = layout.effects_edit_btn(index);
+        let open = model.effects_edit == Some(index);
+        scene.fill_rect(edit, if open { 0x458588 } else { 0x3c3836 });
+        scene.text_centered(edit, "EDIT", 0xffffff, 2);
+    }
+}
+
+fn draw_effects_edit(scene: &mut Scene, model: &NativeModel) {
+    let layout = model.layout;
+    let effect = model.effects_edit.unwrap_or(0);
+    let title = NativeModel::FX_INSERT_LABELS
+        .get(effect)
+        .copied()
+        .unwrap_or("FX");
+    scene.fill_rect(layout.content, 0x111111);
+    scene.text_scaled(panel_x(layout), HUD_H + 16, title, 0xfbf1c7, 2);
+    scene.text(
+        panel_x(layout) + 160,
+        HUD_H + 20,
+        &format!("{} · fine tune", model.fx_target.label()),
+        0xa89984,
+    );
+    let params = NativeModel::effect_detail_params(effect);
+    let color = match model.fx_target {
+        crate::model::FxEditTarget::Bus => 0x458588,
+        crate::model::FxEditTarget::Voice => 0xb16286,
+        crate::model::FxEditTarget::DrumGroup => 0xd79921,
+    };
+    for (i, (name, label)) in params.iter().enumerate() {
+        let track = layout.effects_detail_slider(i);
+        let value = model.effect_detail_value(name);
+        draw_row_slider(scene, track, label, value, color, None);
+    }
+    let close = layout.effects_edit_close();
+    scene.fill_rect(close, 0x458588);
+    scene.text_centered(close, "DONE", 0xffffff, 2);
+}
+
+fn panel_x(layout: Layout) -> i32 {
+    layout.content.x + 24
+}
+
+fn draw_fx_settings(scene: &mut Scene, model: &NativeModel) {
+    let layout = model.layout;
+    let panel = layout.content;
+    scene.fill_rect(panel, 0x111111);
+    scene.text_scaled(panel.x + 24, panel.y + 16, "FX SET", 0xfbf1c7, 2);
+    let prio = layout.punch_prio();
+    let rpt = layout.punch_rpt_mode();
+    let grid = layout.punch_grid_mode();
+    let after = layout.punch_aftertouch();
+    let dry = layout.punch_dry();
+    let close = layout.punch_settings_close();
+    scene.fill_rect(prio, 0x3c3836);
+    scene.text_centered(
+        prio,
+        &format!("PRIO {}", model.punch_buffer_prio.label()),
+        0xffffff,
+        2,
+    );
+    scene.fill_rect(
+        rpt,
+        if model.punch_rpt_mode == jambox_core::PunchRptMode::Hold {
+            0x689d6a
+        } else {
+            0x3c3836
+        },
+    );
+    scene.text_centered(rpt, model.punch_rpt_mode.label(), 0xffffff, 2);
+    scene.fill_rect(
+        grid,
+        if model.punch_grid_mode == jambox_core::PunchGridMode::Beat {
+            0x458588
+        } else {
+            0x3c3836
+        },
+    );
+    scene.text_centered(grid, model.punch_grid_mode.label(), 0xffffff, 2);
+    scene.fill_rect(
+        after,
+        if model.punch_aftertouch {
+            0x689d6a
+        } else {
+            0x3c3836
+        },
+    );
+    scene.text_centered(
+        after,
+        if model.punch_aftertouch {
+            "AFTERTOUCH"
+        } else {
+            "AT OFF"
+        },
+        0xffffff,
+        2,
+    );
+    scene.fill_rect(
+        dry,
+        if model.punch_dry {
+            0x689d6a
+        } else {
+            0x3c3836
+        },
+    );
+    scene.text_centered(
+        dry,
+        if model.punch_dry { "DRY" } else { "DRY OFF" },
+        0xffffff,
+        2,
+    );
+    scene.fill_rect(close, 0x504945);
+    scene.text_centered(close, "CLOSE", 0xffffff, 2);
+    scene.text_cell(
+        Rect {
+            x: panel.x + 24,
+            y: panel.y + panel.h - 36,
+            w: panel.w - 48,
+            h: 16,
+        },
+        "BEAT locks 1/4–1/32. SMOOTH loops the whole capture at the bottom.",
+        0xa89984,
+        2,
+        TextAlign::Left,
+    );
+}
+
+fn draw_env(scene: &mut Scene, model: &NativeModel) {
+    let layout = model.layout;
+    scene.text_scaled(
+        layout.content.x + 16,
+        layout.content.y + 10,
+        "ENVELOPE · all voices",
+        0xfbf1c7,
+        2,
+    );
+    const LABELS: [&str; Layout::ENV_SLIDER_COUNT] = ["ATTACK", "DECAY", "SUSTAIN", "RELEASE"];
+    const COLORS: [u32; Layout::ENV_SLIDER_COUNT] = [0x458588, 0xd79921, 0x689d6a, 0xb16286];
+    let values = [
+        model.synth_params[3],
+        model.env_decay,
+        model.env_sustain,
+        model.synth_params[4],
+    ];
+    draw_adsr_plot(scene, layout.env_plot(), values);
+    for index in 0..Layout::ENV_SLIDER_COUNT {
+        draw_column_slider(
+            scene,
+            layout.env_slider(index),
+            LABELS[index],
+            values[index],
+            COLORS[index],
+            2,
+        );
+    }
+}
+
+/// Normalized ADSR corner points in 0..1 plot space (x = time, y = level).
+/// Stage widths track the A/D/R knobs; S is a fixed hold so the plateau reads.
+fn adsr_curve_norm(attack: f32, decay: f32, sustain: f32, release: f32) -> [(f32, f32); 5] {
+    let a = attack.clamp(0.0, 1.0);
+    let d = decay.clamp(0.0, 1.0);
+    let s = sustain.clamp(0.0, 1.0);
+    let r = release.clamp(0.0, 1.0);
+    let aw = 0.06 + a * 0.30;
+    let dw = 0.06 + d * 0.30;
+    let sw = 0.22;
+    let rw = 0.06 + r * 0.30;
+    let sum = (aw + dw + sw + rw).max(1e-3);
+    let (aw, dw, sw, _rw) = (aw / sum, dw / sum, sw / sum, rw / sum);
+    let x1 = aw;
+    let x2 = x1 + dw;
+    let x3 = x2 + sw;
+    [
+        (0.0, 0.0),
+        (x1, 1.0),
+        (x2, s),
+        (x3, s),
+        (1.0, 0.0),
+    ]
+}
+
+fn draw_adsr_plot(scene: &mut Scene, plot: Rect, values: [f32; 4]) {
+    scene.fill_rect(plot, 0x1a1a22);
+    // Thin guides — two 1px lines, not a shaded body.
+    scene.fill(
+        plot.x as f32 + 8.0,
+        (plot.y + plot.h - 10) as f32,
+        (plot.w - 16) as f32,
+        1.0,
+        0x3c3836,
+    );
+    scene.fill(
+        plot.x as f32 + 8.0,
+        (plot.y + 12) as f32,
+        (plot.w - 16) as f32,
+        1.0,
+        0x3c3836,
+    );
+
+    let corners = adsr_curve_norm(values[0], values[1], values[2], values[3]);
+    let pad_x = 10.0;
+    let pad_y = 14.0;
+    let left = plot.x as f32 + pad_x;
+    let top = plot.y as f32 + pad_y;
+    let width = (plot.w as f32 - pad_x * 2.0).max(1.0);
+    let height = (plot.h as f32 - pad_y * 2.0).max(1.0);
+    let to_px = |nx: f32, ny: f32| -> (f32, f32) {
+        (left + nx * width, top + (1.0 - ny) * height)
+    };
+
+    // Outline only: five ADSR corners. No under-curve fill (that used to
+    // emit a tall quad per segment every frame and made ENV feel hung on
+    // the Pi when load was already high).
+    let pts: [(f32, f32); 5] = [
+        to_px(corners[0].0, corners[0].1),
+        to_px(corners[1].0, corners[1].1),
+        to_px(corners[2].0, corners[2].1),
+        to_px(corners[3].0, corners[3].1),
+        to_px(corners[4].0, corners[4].1),
+    ];
+    scene.stroke(&pts, 0xd3869b, 3.0);
+
+    const MARK: [u32; 4] = [0x458588, 0xd79921, 0x689d6a, 0xb16286];
+    for (i, &(nx, ny)) in corners[1..].iter().enumerate() {
+        let (px, py) = to_px(nx, ny);
+        scene.fill(px - 3.0, py - 3.0, 6.0, 6.0, MARK[i.min(3)]);
+    }
+    scene.text_scaled(plot.x + 12, plot.y + 4, "ADSR", 0x928374, 1);
+}
+
+fn draw_mix(scene: &mut Scene, model: &NativeModel) {
+    let layout = model.layout;
+    scene.text_scaled(
+        layout.content.x + 12,
+        layout.content.y + 8,
+        "MIX",
+        0xfbf1c7,
+        2,
+    );
+    const BUS: [(&str, u32); 6] = [
+        ("KEYS", 0x689d6a),
+        ("DRUMS", 0xd79921),
+        ("DRM", 0xfb4934),
+        ("KEY", 0xb16286),
+        ("KSS", 0x8ec07c),
+        ("MIC", 0x458588),
+    ];
+    let bus_values = [
+        model.synth_params[2],
+        model.drum_level,
+        (model.seq_drum_level / 2.0).clamp(0.0, 1.0),
+        (model.seq_level / 2.0).clamp(0.0, 1.0),
+        (model.seq_kaoss_level / 2.0).clamp(0.0, 1.0),
+        model.input_level,
+    ];
+    for index in 0..Layout::MIX_BUS_COUNT {
+        let track = layout.mix_bus_slider(index);
+        scene.fill_rect(track, 0x20202c);
+        scene.text_cell(
+            Rect {
+                x: track.x,
+                y: track.y - 18,
+                w: track.w,
+                h: 16,
+            },
+            BUS[index].0,
+            0xc0c0d0,
+            2,
+            TextAlign::Center,
+        );
+        let fill_h = (track.h as f32 * bus_values[index]) as i32;
+        let fill = Rect {
+            x: track.x + 4,
+            y: track.y + track.h - fill_h,
+            w: track.w - 8,
+            h: fill_h,
+        };
+        scene.fill_rect(fill, BUS[index].1);
+    }
+    scene.text_scaled(
+        layout.content.x + 340,
+        layout.content.y + 8,
+        "PADS",
+        0xfbf1c7,
+        2,
+    );
+    for index in 0..16 {
+        let cell = layout.mix_pad_cell(index);
+        let pad = &model.phrases[index];
+        let playing = !pad.empty && model.phrase_playing[index];
+        if playing {
+            scene.fill_rect(cell, 0x689d6a);
+            scene.fill_rect(
+                Rect {
+                    x: cell.x + 3,
+                    y: cell.y + 3,
+                    w: cell.w - 6,
+                    h: cell.h - 6,
+                },
+                0x1d2021,
+            );
+        } else {
+            scene.fill_rect(cell, if pad.empty { 0x1a1a22 } else { 0x20202c });
+        }
+        let label = phrases::pad_label(index);
+        let label_color = if pad.empty {
+            0x665c54
+        } else if playing {
+            0xb8bb26
+        } else {
+            0xc0c0d0
+        };
+        let label_rect = Rect {
+            x: cell.x + 4,
+            y: cell.y + 4,
+            w: if playing { cell.w - 30 } else { cell.w - 8 },
+            h: 16,
+        };
+        scene.text_cell(label_rect, &label, label_color, 2, TextAlign::Left);
+        if playing {
+            scene.text_cell(
+                Rect {
+                    x: cell.x + cell.w - 26,
+                    y: cell.y + 4,
+                    w: 22,
+                    h: 16,
+                },
+                "ON",
+                0xb8bb26,
+                2,
+                TextAlign::Right,
+            );
+        }
+        if pad.empty {
+            continue;
+        }
+        let fill_t = (pad.gain / 2.0).clamp(0.0, 1.0);
+        let fill_h = ((cell.h - 18) as f32 * fill_t) as i32;
+        let fill = Rect {
+            x: cell.x + 6,
+            y: cell.y + cell.h - fill_h - 4,
+            w: cell.w - 12,
+            h: fill_h,
+        };
+        scene.fill_rect(fill, if playing { 0x689d6a } else { 0xd79921 });
+    }
+}
+
+fn draw_log(scene: &mut Scene, model: &NativeModel) {
+    let c = model.layout.content;
+    scene.text(c.x + 16, c.y + 16, "ENGINE LOG", 0xfbf1c7);
+    scene.text(
+        c.x + 16,
+        c.y + 40,
+        &format!(
+            "cb {}/{}us  xrun {}  drop {}  rel {}  rpt {}{}",
+            model.status.callback_frames,
+            model.status.callback_micros,
+            model.status.xruns,
+            model.status.command_drops,
+            model.status.emergency_releases,
+            model.status.active_repeats,
+            if model.probe { "  PROBE" } else { "" },
+        ),
+        0xa0a0b8,
+    );
+    let log_y = c.y + 70;
+    if model.throttle.power_fault() {
+        scene.text(
+            c.x + 16,
+            c.y + 58,
+            &model.throttle.log_line(),
+            if model.throttle.power_fault_now() {
+                0xfb4934
+            } else {
+                0xfabd2f
+            },
+        );
+    }
+    for (i, line) in model
+        .log_lines
+        .iter()
+        .rev()
+        .skip(model.log_scroll)
+        .take(10)
+        .enumerate()
+    {
+        scene.text(c.x + 16, log_y + (i as i32) * 18, line, 0xd5c4a1);
+    }
+    scene.fill_rect(model.layout.log_clear, 0x504945);
+    scene.text(
+        model.layout.log_clear.x + 48,
+        model.layout.log_clear.y + 16,
+        "CLEAR",
+        0xffffff,
+    );
+    scene.fill_rect(model.layout.log_all_off, 0x9d0006);
+    scene.text(
+        model.layout.log_all_off.x + 40,
+        model.layout.log_all_off.y + 16,
+        "ALL OFF",
+        0xffffff,
+    );
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::client::Outbox;

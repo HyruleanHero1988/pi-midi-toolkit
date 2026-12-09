@@ -1,5 +1,4 @@
 use super::*;
-use crate::mode::UiMode;
 
 impl Layout {
     pub fn drum_cell(&self, index: usize) -> Rect {
@@ -84,7 +83,7 @@ impl Layout {
             h: gh - 6,
         }
     }
-    fn hit_drums(&self, px: i32, py: i32) -> Hit {
+    pub(super) fn hit_drums(&self, px: i32, py: i32) -> Hit {
         // Edit drilldown uses a different hit map (callers pass via layout.hit with mode).
         for index in 0..16 {
             if self.kit_pad_cell(index).contains(px, py) {

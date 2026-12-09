@@ -1,5 +1,4 @@
 use super::*;
-use crate::mode::UiMode;
 
 impl Layout {
     pub fn map_channel_done(&self) -> Rect {
@@ -39,7 +38,7 @@ impl Layout {
             h: gh - 8,
         }
     }
-    fn hit_map_channels(&self, px: i32, py: i32) -> Hit {
+    pub(super) fn hit_map_channels(&self, px: i32, py: i32) -> Hit {
         if self.map_channel_done().contains(px, py) {
             return Hit::MapChannelDone;
         }
@@ -69,7 +68,7 @@ impl Layout {
             h: 34,
         }
     }
-    fn hit_map(&self, px: i32, py: i32) -> Hit {
+    pub(super) fn hit_map(&self, px: i32, py: i32) -> Hit {
         if self.map_in.contains(px, py) {
             return Hit::MapIn;
         }

@@ -1,5 +1,4 @@
 use super::*;
-use crate::mode::UiMode;
 
 impl Layout {
     pub fn preset_cell(&self, index: usize) -> Rect {
@@ -14,7 +13,7 @@ impl Layout {
             h: gh - 8,
         }
     }
-    fn hit_presets(&self, px: i32, py: i32) -> Hit {
+    pub(super) fn hit_presets(&self, px: i32, py: i32) -> Hit {
         if self.preset_save.contains(px, py) {
             return Hit::PresetSave;
         }

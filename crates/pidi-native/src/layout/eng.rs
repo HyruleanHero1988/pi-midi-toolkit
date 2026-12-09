@@ -1,5 +1,4 @@
 use super::*;
-use crate::mode::UiMode;
 
 impl Layout {
     pub fn eng_mono(&self) -> Rect {
@@ -11,7 +10,7 @@ impl Layout {
             h: oct.h,
         }
     }
-    fn hit_eng(&self, px: i32, py: i32) -> Hit {
+    pub(super) fn hit_eng(&self, px: i32, py: i32) -> Hit {
         if self.br_preset_button(0).contains(px, py) {
             return Hit::EngPrev;
         }

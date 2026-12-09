@@ -1,5 +1,4 @@
 use super::*;
-use crate::mode::UiMode;
 
 impl Layout {
     pub fn home_grid(&self) -> crate::scroll::GridScroll {
@@ -43,7 +42,7 @@ impl Layout {
     pub fn home_title_y(&self, scroll_y: i32) -> i32 {
         self.content.y + 10 - scroll_y
     }
-    fn hit_home(&self, px: i32, py: i32, scroll_y: i32) -> Hit {
+    pub(super) fn hit_home(&self, px: i32, py: i32, scroll_y: i32) -> Hit {
         // Press is owned by the scroll engine (including over EDIT / tiles);
         // this path remains for layout.hit callers that pass scroll.
         if self.content.contains(px, py) {

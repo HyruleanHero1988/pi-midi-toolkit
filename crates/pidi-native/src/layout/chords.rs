@@ -1,5 +1,4 @@
 use super::*;
-use crate::mode::UiMode;
 
 impl Layout {
     pub fn chords_tool(&self, index: usize) -> Rect {
@@ -102,7 +101,7 @@ impl Layout {
             h: 40,
         }
     }
-    fn hit_chords(&self, px: i32, py: i32) -> Hit {
+    pub(super) fn hit_chords(&self, px: i32, py: i32) -> Hit {
         if self.chords_tool(0).contains(px, py) {
             return Hit::ChordsOut;
         }

@@ -1,5 +1,4 @@
 use super::*;
-use crate::mode::UiMode;
 
 impl Layout {
     pub fn arp_banner(&self) -> Rect {
@@ -120,7 +119,7 @@ impl Layout {
         const WHITE_NOTES: [u8; 7] = [60, 62, 64, 65, 67, 69, 71];
         Some(WHITE_NOTES[white])
     }
-    fn hit_arp(&self, px: i32, py: i32) -> Hit {
+    pub(super) fn hit_arp(&self, px: i32, py: i32) -> Hit {
         for i in 0..6 {
             if self.arp_order(i).contains(px, py) {
                 return Hit::ArpOrder(i);

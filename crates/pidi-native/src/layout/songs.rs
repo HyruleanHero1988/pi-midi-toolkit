@@ -1,5 +1,4 @@
 use super::*;
-use crate::mode::UiMode;
 
 impl Layout {
     pub fn song_viz_close() -> Rect {
@@ -123,7 +122,7 @@ impl Layout {
     pub fn song_browser(&self) -> BrowserLayout {
         BrowserLayout::new(self.song_list)
     }
-    fn hit_songs(&self, px: i32, py: i32) -> Hit {
+    pub(super) fn hit_songs(&self, px: i32, py: i32) -> Hit {
         if self.song_play.contains(px, py) {
             return Hit::SongPlay;
         }

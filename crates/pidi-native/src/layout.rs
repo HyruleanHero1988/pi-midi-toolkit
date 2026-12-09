@@ -1549,6 +1549,45 @@ impl Layout {
             pad_notes: midi_core::mpk_phrase_notes(),
         }
     }
+    pub const HOME_HEADER_H: i32 = 36;
+    pub const KAOSS_SET_WIPE_Y: i32 = 52;
+    pub const KAOSS_SET_FX_Y: i32 = 108;
+    pub const KAOSS_SET_SHOW_ALL_Y: i32 = 164;
+    pub const KAOSS_SET_AXES_Y: i32 = 220;
+    pub const KAOSS_SET_VIZ_Y: i32 = 288;
+    pub const KAOSS_SET_COLOR_Y: i32 = 344;
+    pub const KAOSS_SET_GRID_Y: i32 = 412;
+    pub const KAOSS_SET_OUT_Y: i32 = 480;
+    pub const KAOSS_SET_CHANNEL_Y: i32 = 552;
+    pub const SYNTH_SLIDER_COUNT: usize = 5;
+    pub const SPACE_SLIDER_COUNT: usize = jambox_core::SPACE_SLIDER_COUNT;
+    pub const FM_OP_RADIUS: i32 = 32;
+    pub const FM_SCOPE_W: i32 = 96;
+    const FM_SLIDER_AREA_X: i32 = 420 + Self::FM_SCOPE_W + 12;
+    const FM_SLIDER_AREA_W: i32 = SCREEN_W - 12 - Self::FM_SLIDER_AREA_X;
+    pub const FM_SLIDER_COUNT: usize = 6;
+    pub const BR_SLIDER_COUNT: usize = jambox_core::BR_SLIDERS_PER_PAGE;
+    pub const BR_PAGE_COUNT: usize = 3;
+    pub const ENG_SLIDER_COUNT: usize = jambox_core::CLIPPER_PARAM_COUNT;
+    pub const SPACE_CAPTION_H: i32 = 18;
+    const SPACE_ROW_GAP: i32 = 3;
+    pub const FX_INSERT_COUNT: usize = 6;
+    pub const FX_SLIDER_COUNT: usize = Self::FX_INSERT_COUNT;
+    pub const EFFECTS_EDIT_W: i32 = 72;
+    pub const PUNCH_PAD_COUNT: usize = 8;
+    pub const KAOSS_PUNCH_STRIP_W: i32 = 56;
+    pub const MIX_BUS_COUNT: usize = 6;
+    pub const MIX_LIVE: usize = 0;
+    pub const MIX_KIT: usize = 1;
+    pub const MIX_SEQ_DRUM: usize = 2;
+    pub const MIX_SEQ_KEY: usize = 3;
+    pub const MIX_SEQ_KAOSS: usize = 4;
+    pub const MIX_MIC: usize = 5;
+    pub const MIX_SEQ: usize = Self::MIX_SEQ_KEY;
+    pub const SYNTH_KEY_BASE: u8 = 60;
+    pub const SYNTH_WHITE_COUNT: usize = 7;
+    pub const SYNTH_OCTAVE_MIN: i8 = -3;
+    pub const SYNTH_OCTAVE_MAX: i8 = 3;
     pub fn hit(&self, mode: UiMode, px: i32, py: i32) -> Hit {
         if self.nav.contains(px, py) {
             if self.nav_back().contains(px, py) {
@@ -1599,6 +1638,23 @@ impl Layout {
             UiMode::Wave => Hit::None,
         }
     }
+    pub const KAOSS_PROG_FILTER_H: i32 = 36;
+    pub const KAOSS_PICKER_HINT_H: i32 = 18;
+    pub const LIBRARY_GRID_H: i32 = 112;
+    pub const DJ_SLIDER_COUNT: usize = 8;
+    pub const DJ_GRID_H: i32 = 112;
+    const DJ_TOP: i32 = HUD_H + 4;
+    const DJ_DECK_H: i32 = 84;
+    const DJ_LOAD_W: i32 = 84;
+    const DJ_SLIDER_H: i32 = 44;
+    const fn dj_bpm_w() -> i32 {
+        176
+    }
+
+    /// TEMPO % ("+12.1%"), between the title and the BPM.
+    const DJ_TEMPO_W: i32 = 92;
+    pub const MAP_PORT_ROWS: usize = 5;
+    pub const ENV_SLIDER_COUNT: usize = 4;
 }
 
 pub fn fm_name_key_labels() -> &'static [&'static [&'static str]] {

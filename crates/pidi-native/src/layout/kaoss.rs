@@ -1,5 +1,4 @@
 use super::*;
-use crate::mode::UiMode;
 
 impl Layout {
     pub fn apply_kaoss_prog_favs(&mut self, show: bool) {
@@ -534,7 +533,7 @@ impl Layout {
             h: self.kaoss_favs.h,
         }
     }
-    fn hit_kaoss(&self, px: i32, py: i32) -> Hit {
+    pub(super) fn hit_kaoss(&self, px: i32, py: i32) -> Hit {
         if self.kaoss_prog.contains(px, py) {
             return Hit::KaossProg;
         }

@@ -1,5 +1,4 @@
 use super::*;
-use crate::mode::UiMode;
 
 impl Layout {
     pub fn phrase_cell(&self, index: usize) -> Rect {
@@ -14,7 +13,7 @@ impl Layout {
             h: gh - 6,
         }
     }
-    fn hit_pads(&self, px: i32, py: i32) -> Hit {
+    pub(super) fn hit_pads(&self, px: i32, py: i32) -> Hit {
         if self.pads_play.contains(px, py) {
             return Hit::PadsPlayView;
         }

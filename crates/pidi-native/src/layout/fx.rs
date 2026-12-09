@@ -1,5 +1,4 @@
 use super::*;
-use crate::mode::UiMode;
 
 impl Layout {
     pub fn log_list_scroll(&self, item_count: usize) -> crate::scroll::ListScroll {
@@ -146,7 +145,7 @@ impl Layout {
         let t = (py as f32 + 0.5 - track.y as f32) / track.h.max(1) as f32;
         (1.0 - t).clamp(0.0, 1.0)
     }
-    fn hit_fx(&self, px: i32, py: i32) -> Hit {
+    pub(super) fn hit_fx(&self, px: i32, py: i32) -> Hit {
         if self.punch_lock().contains(px, py) {
             return Hit::PunchLock;
         }
@@ -169,7 +168,7 @@ impl Layout {
         }
         Hit::None
     }
-    fn hit_effects(&self, px: i32, py: i32) -> Hit {
+    pub(super) fn hit_effects(&self, px: i32, py: i32) -> Hit {
         if self.settings_fx_target.contains(px, py) {
             return Hit::FxTarget;
         }
@@ -249,7 +248,7 @@ impl Layout {
             h: rh - 8,
         }
     }
-    fn hit_mix(&self, px: i32, py: i32) -> Hit {
+    pub(super) fn hit_mix(&self, px: i32, py: i32) -> Hit {
         for index in 0..Self::MIX_BUS_COUNT {
             if self.mix_bus_slider(index).contains(px, py) {
                 return Hit::MixBus(index);
@@ -285,7 +284,7 @@ impl Layout {
             h: (self.content.y + self.content.h - 12 - top).max(80),
         }
     }
-    fn hit_env(&self, px: i32, py: i32) -> Hit {
+    pub(super) fn hit_env(&self, px: i32, py: i32) -> Hit {
         for index in 0..Self::ENV_SLIDER_COUNT {
             if self.env_slider(index).contains(px, py) {
                 return Hit::EnvSlider(index);
@@ -293,7 +292,7 @@ impl Layout {
         }
         Hit::None
     }
-    fn hit_log(&self, px: i32, py: i32) -> Hit {
+    pub(super) fn hit_log(&self, px: i32, py: i32) -> Hit {
         if self.log_clear.contains(px, py) {
             return Hit::LogClear;
         }

@@ -1,5 +1,4 @@
 use super::*;
-use crate::mode::UiMode;
 
 impl Layout {
     pub fn br_preset_button(&self, index: usize) -> Rect {
@@ -25,7 +24,7 @@ impl Layout {
     pub fn br_slider_area_top(&self) -> i32 {
         self.content.y + 56
     }
-    fn br_slider_cell(&self, index: usize) -> Rect {
+    pub(super) fn br_slider_cell(&self, index: usize) -> Rect {
         let index = (index % Self::BR_SLIDER_COUNT) as i32;
         let rows = Self::BR_SLIDER_COUNT as i32;
         let top = self.br_slider_area_top();
@@ -48,7 +47,7 @@ impl Layout {
         r.h = (self.synth_keys.y - top).max(120);
         r
     }
-    fn hit_br(&self, px: i32, py: i32) -> Hit {
+    pub(super) fn hit_br(&self, px: i32, py: i32) -> Hit {
         for i in 0..jambox_core::BR_PRESET_COUNT {
             if self.br_preset_button(i).contains(px, py) {
                 return Hit::BrPreset(i);

@@ -1,5 +1,4 @@
 use super::*;
-use crate::mode::UiMode;
 
 impl Layout {
     pub fn midi_close(&self) -> Rect {
@@ -309,10 +308,10 @@ impl Layout {
         }
         Hit::SettingsPickerDone
     }
-    fn settings_fx_insert_block_h(&self) -> i32 {
+    pub(in crate::layout) fn settings_fx_insert_block_h(&self) -> i32 {
         self.settings_fx.h - 8
     }
-    fn settings_fx_insert_cell(&self, index: usize) -> Rect {
+    pub(super) fn settings_fx_insert_cell(&self, index: usize) -> Rect {
         let index = (index % Self::FX_INSERT_COUNT) as i32;
         let area = self.settings_fx;
         let rows = Self::FX_INSERT_COUNT as i32;
@@ -334,7 +333,7 @@ impl Layout {
             h: (cell.h - 4).max(8),
         }
     }
-    fn hit_settings(&self, px: i32, py: i32) -> Hit {
+    pub(super) fn hit_settings(&self, px: i32, py: i32) -> Hit {
         if self.settings_panic.contains(px, py) {
             return Hit::SettingsPanic;
         }

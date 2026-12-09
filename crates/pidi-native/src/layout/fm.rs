@@ -1,5 +1,4 @@
 use super::*;
-use crate::mode::UiMode;
 
 impl Layout {
     pub fn fm_patch_button(&self) -> Rect {
@@ -10,7 +9,7 @@ impl Layout {
             h: 44,
         }
     }
-    fn fm_tool(&self, slot: i32, w: i32) -> Rect {
+    pub(in crate::layout) fn fm_tool(&self, slot: i32, w: i32) -> Rect {
         let gap = 8;
         let mut x = 316;
         let widths = [72, 72, 80, 64, 64, 64];
@@ -132,7 +131,7 @@ impl Layout {
             h: 0,
         }
     }
-    fn fm_expanded_h(&self, y: i32, compact: i32, bottom_pad: i32) -> i32 {
+    pub(in crate::layout) fn fm_expanded_h(&self, y: i32, compact: i32, bottom_pad: i32) -> i32 {
         if self.show_on_screen_keys {
             compact
         } else {
@@ -203,7 +202,7 @@ impl Layout {
             h: self.fm_expanded_h(y, 170, 0),
         }
     }
-    fn fm_slider_track(&self, index: usize) -> Rect {
+    pub(in crate::layout) fn fm_slider_track(&self, index: usize) -> Rect {
         let n = Self::FM_SLIDER_COUNT as i32;
         let w = Self::FM_SLIDER_AREA_W / n;
         let area_x = Self::FM_SLIDER_AREA_X;
@@ -239,7 +238,7 @@ impl Layout {
             h: 16,
         }
     }
-    fn hit_fm(&self, px: i32, py: i32) -> Hit {
+    pub(super) fn hit_fm(&self, px: i32, py: i32) -> Hit {
         if self.fm_patch_button().contains(px, py) {
             return Hit::FmPatches;
         }
@@ -339,7 +338,7 @@ impl Layout {
         }
         best
     }
-    fn fm_link_min_dist2(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32, radius: f32) -> f32 {
+    pub(in crate::layout) fn fm_link_min_dist2(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32, radius: f32) -> f32 {
         let dx = x1 - x0;
         let dy = y1 - y0;
         let len = dx.hypot(dy).max(1.0);
