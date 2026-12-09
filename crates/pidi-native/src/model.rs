@@ -7883,14 +7883,15 @@ impl NativeModel {
         };
         let kept_name = self.phrases[index].name.clone();
         let mut pad = phrases::from_wire(events, length_ticks, self.seq.bpm, true);
-        pad.tone = self
-            .seq
-            .baked_tone
-            .unwrap_or(self.synth_params[1].clamp(0.0, 1.0));
+        let (bake_tone, _) = self.pad_bake_tone_and_fx();
+        // Prefer SEQ take tone when present; otherwise spring-safe live tone so an
+        // in-flight Kaoss CRUSH/FILTER finger does not lock a dark/downsampled pad.
+        pad.tone = self.seq.baked_tone.unwrap_or(bake_tone);
         self.apply_live_voice_snapshot(&mut pad);
         // Prefer the SEQ take's baked engine when present (FM basslines, etc.).
         pad.fm = self.seq.baked_fm.unwrap_or(self.melody_fm);
         pad.name = kept_name;
+        self.log_pad_voice_bake("seq→pad", index, &pad);
         self.phrases[index] = pad;
         let dir = phrases::phrases_dir_from_env();
         let _ = phrases::save_pad(&dir, index, &self.phrases[index], self.bpm);
@@ -7965,9 +7966,11 @@ impl NativeModel {
             .collect();
         let kept_name = self.phrases[index].name.clone();
         let mut pad = phrases::from_wire(wire, length_ticks.max(1), self.bpm, false);
-        pad.tone = self.synth_params[1].clamp(0.0, 1.0);
+        let (bake_tone, _) = self.pad_bake_tone_and_fx();
+        pad.tone = bake_tone;
         self.apply_live_voice_snapshot(&mut pad);
         pad.name = kept_name;
+        self.log_pad_voice_bake("pad-rec", index, &pad);
         self.phrases[index] = pad;
         let dir = phrases::phrases_dir_from_env();
         let _ = phrases::save_pad(&dir, index, &self.phrases[index], self.bpm);
@@ -8043,18 +8046,78 @@ impl NativeModel {
         outbox.clip_gain(index as u8, pad.gain);
     }
 
+    /// Tone + voice-insert FX to lock into a pad.
+    ///
+    /// While a Kaoss FX finger is down (or soft-releasing), live `fx_voice` /
+    /// tone carry momentary CRUSH drive, FILTER darkness, wet-engage bumps,
+    /// etc. Baking those into a LOCKED pad makes the take sound permanently
+    /// "downsampled". Prefer the pre-touch spring (or soft-release target)
+    /// unless HOLD FX has intentionally latched the performance values.
+    fn pad_bake_tone_and_fx(&self) -> (f32, [f32; 6]) {
+        let clamp6 = |v: [f32; 6]| {
+            [
+                v[0].clamp(0.0, 1.0),
+                v[1].clamp(0.0, 1.0),
+                v[2].clamp(0.0, 1.0),
+                v[3].clamp(0.0, 1.0),
+                v[4].clamp(0.0, 1.0),
+                v[5].clamp(0.0, 1.0),
+            ]
+        };
+        if let Some(snap) = self.kaoss_fx_spring {
+            if self.kaoss_touching && !self.kaoss_fx_hold {
+                return (
+                    snap.synth_params[1].clamp(0.0, 1.0),
+                    clamp6(snap.fx_voice),
+                );
+            }
+        }
+        if let Some(tail) = self.kaoss_fx_release {
+            // Soft release already hard-restored tone; mixes still easing — lock
+            // the spring target, not a mid-ramp crush/drive value.
+            return (
+                self.synth_params[1].clamp(0.0, 1.0),
+                clamp6(tail.voice_to),
+            );
+        }
+        (
+            self.synth_params[1].clamp(0.0, 1.0),
+            clamp6(self.fx_voice),
+        )
+    }
+
+    fn log_pad_voice_bake(&mut self, path: &str, index: usize, pad: &PhrasePad) {
+        let prog = kaoss_ui::program(self.kaoss_program);
+        let spring = self.kaoss_fx_spring.is_some();
+        let releasing = self.kaoss_fx_release.is_some();
+        self.push_log(format!(
+            "pad-bake {path} {} prog={} note={} touch={} hold_fx={} spring={} rel={} live_drv={:.2} bake_drv={:.2} tone={:.2}",
+            phrases::pad_label(index),
+            prog.id,
+            prog.note,
+            self.kaoss_touching,
+            self.kaoss_fx_hold,
+            spring,
+            releasing,
+            self.fx_voice[0],
+            pad.fx_drive,
+            pad.tone,
+        ));
+    }
+
     fn apply_live_voice_snapshot(&self, pad: &mut PhrasePad) {
+        let (_tone, fx) = self.pad_bake_tone_and_fx();
         pad.voice_locked = true;
         pad.fm = self.melody_fm;
         pad.morph_a = self.morph_a;
         pad.morph_b = self.morph_b;
         pad.morph = self.synth_params[0].clamp(0.0, 1.0);
-        pad.fx_drive = self.fx_voice[0].clamp(0.0, 1.0);
-        pad.fx_delay_mix = self.fx_voice[1].clamp(0.0, 1.0);
-        pad.fx_reverb_mix = self.fx_voice[2].clamp(0.0, 1.0);
-        pad.fx_flanger_mix = self.fx_voice[3].clamp(0.0, 1.0);
-        pad.fx_chorus_mix = self.fx_voice[4].clamp(0.0, 1.0);
-        pad.fx_phaser_mix = self.fx_voice[5].clamp(0.0, 1.0);
+        pad.fx_drive = fx[0];
+        pad.fx_delay_mix = fx[1];
+        pad.fx_reverb_mix = fx[2];
+        pad.fx_flanger_mix = fx[3];
+        pad.fx_chorus_mix = fx[4];
+        pad.fx_phaser_mix = fx[5];
         pad.release_drift = Some(self.release_drift.clamp(0.0, 1.0));
     }
 
@@ -8063,20 +8126,14 @@ impl NativeModel {
         let morph_b = self.morph_b;
         let morph = self.synth_params[0].clamp(0.0, 1.0);
         let fm = self.melody_fm;
-        let fx = [
-            self.fx_voice[0].clamp(0.0, 1.0),
-            self.fx_voice[1].clamp(0.0, 1.0),
-            self.fx_voice[2].clamp(0.0, 1.0),
-            self.fx_voice[3].clamp(0.0, 1.0),
-            self.fx_voice[4].clamp(0.0, 1.0),
-            self.fx_voice[5].clamp(0.0, 1.0),
-        ];
+        let (tone, fx) = self.pad_bake_tone_and_fx();
         let pad = &mut self.phrases[index];
         pad.voice_locked = true;
         pad.fm = fm;
         pad.morph_a = morph_a;
         pad.morph_b = morph_b;
         pad.morph = morph;
+        pad.tone = tone;
         pad.fx_drive = fx[0];
         pad.fx_delay_mix = fx[1];
         pad.fx_reverb_mix = fx[2];
@@ -14714,6 +14771,102 @@ mod tests {
             )),
             "recorded pad should upload a locked voice snapshot: {batch:?}"
         );
+    }
+
+    #[test]
+    fn pad_bake_skips_inflight_kaoss_crush_drive() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        // Resting voice: mild delay, no drive.
+        model.synth_params[1] = 0.7;
+        model.fx_voice = [0.0, 0.2, 0.0, 0.0, 0.0, 0.0];
+        model.kaoss_program = kaoss_ui::KAOSS_PROGRAMS
+            .iter()
+            .position(|p| p.id == "crush")
+            .expect("crush program");
+        model.kaoss_fx_spring = Some(model.capture_kaoss_fx_spring());
+        // Finger still down on CRUSH: live drive/tone look "downsampled".
+        model.kaoss_touching = true;
+        model.kaoss_fx_hold = false;
+        model.synth_params[1] = 0.15;
+        model.fx_voice[0] = 0.95;
+        model.pads_edit = true;
+        model.pads_selected = 0;
+        model.pads_recording = Some(0);
+        model.pad_rec_started = Some(Instant::now());
+        model.push_pad_rec_at(true, 0, 60, 100, 0.0);
+        model.push_pad_rec_at(false, 0, 60, 0, 0.4);
+        model.finish_pad_record(0, &mut out);
+        let pad = &model.phrases[0];
+        assert!(
+            (pad.fx_drive - 0.0).abs() < 1e-6,
+            "must bake spring drive, not in-flight CRUSH: {}",
+            pad.fx_drive
+        );
+        assert!(
+            (pad.tone - 0.7).abs() < 1e-6,
+            "must bake spring tone, not dark CRUSH Y: {}",
+            pad.tone
+        );
+        assert!(
+            (pad.fx_delay_mix - 0.2).abs() < 1e-6,
+            "spring delay mix should survive: {}",
+            pad.fx_delay_mix
+        );
+        assert!(
+            model
+                .log_lines
+                .iter()
+                .any(|l| l.contains("pad-bake") && l.contains("crush")),
+            "probe line missing: {:?}",
+            model.log_lines
+        );
+    }
+
+    #[test]
+    fn pad_bake_keeps_hold_fx_latched_drive() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        model.synth_params[1] = 0.5;
+        model.fx_voice = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        model.kaoss_fx_spring = Some(model.capture_kaoss_fx_spring());
+        // HOLD FX latched after lift: intentional performance FX stays.
+        model.kaoss_touching = false;
+        model.kaoss_fx_hold = true;
+        model.fx_voice[0] = 0.8;
+        model.synth_params[1] = 0.3;
+        model.pads_edit = true;
+        model.pads_selected = 1;
+        model.pads_recording = Some(1);
+        model.pad_rec_started = Some(Instant::now());
+        model.push_pad_rec_at(true, 0, 64, 100, 0.0);
+        model.push_pad_rec_at(false, 0, 64, 0, 0.3);
+        model.finish_pad_record(1, &mut out);
+        let pad = &model.phrases[1];
+        assert!((pad.fx_drive - 0.8).abs() < 1e-6);
+        assert!((pad.tone - 0.3).abs() < 1e-6);
+    }
+
+    #[test]
+    fn pad_bake_uses_soft_release_fx_target() {
+        let mut model = NativeModel::new();
+        model.synth_params[1] = 0.6;
+        model.fx_voice = [0.7, 0.4, 0.0, 0.0, 0.0, 0.0];
+        model.kaoss_fx_release = Some(KaossFxReleaseTail {
+            voice_from: [0.7, 0.4, 0.0, 0.0, 0.0, 0.0],
+            voice_to: [0.05, 0.15, 0.0, 0.0, 0.0, 0.0],
+            drum_from: [0.0; 6],
+            drum_to: [0.0; 6],
+            elapsed: 0.05,
+        });
+        let (tone, fx) = model.pad_bake_tone_and_fx();
+        assert!((tone - 0.6).abs() < 1e-6);
+        assert!(
+            (fx[0] - 0.05).abs() < 1e-6,
+            "soft-release must bake spring target drive, got {}",
+            fx[0]
+        );
+        assert!((fx[1] - 0.15).abs() < 1e-6);
     }
 
     #[test]
