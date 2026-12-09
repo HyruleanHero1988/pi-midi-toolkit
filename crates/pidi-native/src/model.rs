@@ -1114,8 +1114,8 @@ impl NativeModel {
             chords_combo_grace: 0.0,
             font_style: FontStyle::Retro,
             power_menu_open: false,
-            master_level: 0.35,
-            master_muted: true,
+            master_level: 0.30,
+            master_muted: false,
             master_vol_open: false,
             update_panel_open: false,
             update_status: String::new(),
@@ -6231,7 +6231,7 @@ impl NativeModel {
                 self.tap_ui(slot, id, gesture, px, py);
                 self.master_muted = !self.master_muted;
                 if !self.master_muted && self.master_level < 0.001 {
-                    self.master_level = 0.35;
+                    self.master_level = 0.30;
                 }
                 self.push_master_vol(outbox);
                 self.status_line = if self.master_muted {
@@ -15556,10 +15556,10 @@ mod tests {
     }
 
     #[test]
-    fn master_vol_chrome_opens_panel_and_unmutes() {
+    fn master_vol_chrome_opens_panel_and_toggles_mute() {
         let mut model = NativeModel::new();
-        assert!(model.master_muted);
-        assert!((model.master_level - 0.35).abs() < 1e-5);
+        assert!(!model.master_muted, "boot default is unmuted at 30%");
+        assert!((model.master_level - 0.30).abs() < 1e-5);
         let mut out = Outbox::new();
         let vol = model.layout.nav_master_vol();
         model.finger_down(1, vol.x + 4, vol.y + 4, &mut out);
@@ -15569,25 +15569,38 @@ mod tests {
         let mute = model.layout.master_vol_mute();
         model.finger_down(2, mute.x + 4, mute.y + 4, &mut out);
         model.finger_up(2, &mut out);
-        assert!(!model.master_muted);
-        let batch = out.take();
+        assert!(model.master_muted);
+        let muted_batch = out.take();
         assert!(
-            batch.iter().any(|r| matches!(
+            muted_batch.iter().any(|r| matches!(
+                r,
+                Request::Synth { param, value, .. }
+                    if param == "master_mute" && *value >= 0.5
+            )),
+            "mute must push master_mute 1, got {muted_batch:?}"
+        );
+
+        model.finger_down(3, mute.x + 4, mute.y + 4, &mut out);
+        model.finger_up(3, &mut out);
+        assert!(!model.master_muted);
+        let unmuted_batch = out.take();
+        assert!(
+            unmuted_batch.iter().any(|r| matches!(
                 r,
                 Request::Synth { param, value, .. }
                     if param == "master_mute" && *value < 0.5
             )),
-            "unmute must push master_mute 0, got {batch:?}"
+            "unmute must push master_mute 0, got {unmuted_batch:?}"
         );
 
         let snap = model.capture_session();
         assert!(!snap.master_muted);
-        assert!((snap.master_level - 0.35).abs() < 1e-5);
+        assert!((snap.master_level - 0.30).abs() < 1e-5);
         let mut loaded = NativeModel::new();
         let mut out2 = Outbox::new();
         loaded.apply_session(&snap, &mut out2);
         assert!(!loaded.master_muted);
-        assert!((loaded.master_level - 0.35).abs() < 1e-5);
+        assert!((loaded.master_level - 0.30).abs() < 1e-5);
     }
 
     #[test]
