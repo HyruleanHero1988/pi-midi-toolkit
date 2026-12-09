@@ -2,6 +2,7 @@
 //!
 //! The callback body is deliberately boring — every expensive thing (allocating a
 //! clip, sending MIDI bytes, writing a log line) happens on another thread.
+//! See [`crate::bus`] for the UI/MIDI → audio SPSC audit (`rtrb` + atomics).
 //!
 //! The stream stays up once opened. Mixer unmute is re-applied for a few
 //! seconds after open (jack-detect races the first `amixer`). A reopen happens
