@@ -3,6 +3,12 @@
 //! Backbone locks loop length; later takes become a pending layer (KEEP/DROP).
 //! Flattened layers tile across the cycle. Playback is uploaded as one looping
 //! clip so jambox-engine owns musical time.
+//!
+//! ## Wrap rule (PiDI SEQ)
+//!
+//! A single recorded take never folds onto its own start. WRAP overdubs map
+//! hits into the locked backbone length (`t % cycle`); EXTEND grows the loop
+//! and tiles the backbone across every new cycle alongside the new notes.
 
 use jambox_core::{drum_model_for_note, DrumModel, DRUM_CHANNEL, DRUM_MODEL_COUNT};
 use jambox_protocol::WireClipEvent;
@@ -168,7 +174,7 @@ impl Sequence {
         if self.cycle_len <= 0.0 {
             0.0
         } else {
-            self.cycle_len * self.cycles.max(1) as f64
+            self.cycle_len * self.effective_cycles() as f64
         }
     }
 
@@ -178,6 +184,12 @@ impl Sequence {
             spans.push(p.span.max(1));
         }
         spans.into_iter().max().unwrap_or(1)
+    }
+
+    /// Loop length in cycles, including a pending EXTEND take so REVIEW
+    /// already tiles the backbone before KEEP commits `self.cycles`.
+    fn effective_cycles(&self) -> usize {
+        self.cycles.max(self.max_span()).clamp(1, MAX_CYCLES)
     }
 
     fn set_backbone(&mut self, events: Vec<RecEvent>, gestures: Vec<RecGesture>, length: f64) {
@@ -268,13 +280,14 @@ impl Sequence {
         if self.cycle_len <= 0.0 {
             return Vec::new();
         }
+        let cycles = self.effective_cycles();
         let mut out = Vec::new();
         for layer in &self.layers {
-            out.extend(tile_layer(layer, self.cycle_len, self.cycles));
+            out.extend(tile_layer(layer, self.cycle_len, cycles));
         }
         if include_pending {
             if let Some(p) = &self.pending {
-                out.extend(tile_layer(p, self.cycle_len, self.cycles));
+                out.extend(tile_layer(p, self.cycle_len, cycles));
             }
         }
         out.sort_by(|a, b| match a.t.partial_cmp(&b.t) {
@@ -288,13 +301,14 @@ impl Sequence {
         if self.cycle_len <= 0.0 {
             return Vec::new();
         }
+        let cycles = self.effective_cycles();
         let mut out = Vec::new();
         for layer in &self.layers {
-            out.extend(tile_gestures(layer, self.cycle_len, self.cycles));
+            out.extend(tile_gestures(layer, self.cycle_len, cycles));
         }
         if include_pending {
             if let Some(p) = &self.pending {
-                out.extend(tile_gestures(p, self.cycle_len, self.cycles));
+                out.extend(tile_gestures(p, self.cycle_len, cycles));
             }
         }
         out.sort_by(|a, b| a.t.partial_cmp(&b.t).unwrap_or(std::cmp::Ordering::Equal));
@@ -984,11 +998,21 @@ impl SeqModel {
         };
         let closed = close_open_notes(raw, span_secs);
         let closed_g = close_open_gestures(raw_g, span_secs);
+        // WRAP: fold into the locked backbone length. EXTEND: keep absolute
+        // times and grow span — never fold a take onto its own start.
         let wrap = |t: f64| {
             if self.extend_mode {
                 t
             } else {
-                t % self.sequence.cycle_len.max(1e-6)
+                let c = self.sequence.cycle_len.max(1e-6);
+                let mut w = t % c;
+                // Exact cycle boundaries would modulo to the downbeat — keep
+                // them just inside the end of this cycle so one take does not
+                // also fire on its own start.
+                if w < 1e-9 && t > 1e-9 {
+                    w = (c - 1e-6).max(0.0);
+                }
+                w
             }
         };
         let events = closed
@@ -1011,6 +1035,11 @@ impl SeqModel {
             span,
             label: "pending".into(),
         });
+        // Grow the committed cycle count as soon as EXTEND review starts so
+        // length nudges / undo see the longer loop even before KEEP.
+        if span > self.sequence.cycles {
+            self.sequence.cycles = span;
+        }
         self.state = SeqState::Review;
         self.refresh_lines();
         let (wire, length_ticks) = self.playback_wire(true);
@@ -1183,9 +1212,9 @@ impl SeqModel {
     pub fn toggle_extend(&mut self) {
         self.extend_mode = !self.extend_mode;
         self.status = if self.extend_mode {
-            "OVERDUB: EXTEND".into()
+            "EXTEND grows loop · backbone tiles".into()
         } else {
-            "OVERDUB: WRAP".into()
+            "WRAP folds into backbone length".into()
         };
     }
 
@@ -2091,6 +2120,52 @@ mod tests {
             vec![480],
             "a 2-cycle take plays once per 2-cycle pass, not once per cycle"
         );
+        assert_eq!(
+            on_ticks(&events, 36),
+            vec![0, 3840],
+            "EXTEND keeps the backbone tiling across the longer loop"
+        );
+    }
+
+    #[test]
+    fn extend_review_tiles_backbone_before_keep() {
+        let mut seq = seeded_backbone();
+        seq.toggle_extend();
+        let _ = seq.toggle_record();
+        for ev in hit(0.25, 38) {
+            seq.push_note_at(ev.on, ev.channel, ev.note, ev.velocity, ev.t);
+        }
+        for ev in hit(2.5, 42) {
+            seq.push_note_at(ev.on, ev.channel, ev.note, ev.velocity, ev.t);
+        }
+        let (events, length_ticks, _) = expect_upload(seq.toggle_record());
+        assert_eq!(length_ticks, 7680, "REVIEW already spans two cycles");
+        assert_eq!(on_ticks(&events, 36), vec![0, 3840]);
+        assert_eq!(on_ticks(&events, 38), vec![480]);
+        assert_eq!(on_ticks(&events, 42), vec![4800]);
+    }
+
+    #[test]
+    fn wrap_mode_fold_does_not_also_fire_on_take_start() {
+        let mut seq = seeded_backbone();
+        assert!(!seq.extend_mode);
+        let _ = seq.toggle_record();
+        // Hit exactly one cycle after the take start — must stay at the end
+        // of the backbone cycle, not also land on the downbeat.
+        for ev in hit(2.0, 38) {
+            seq.push_note_at(ev.on, ev.channel, ev.note, ev.velocity, ev.t);
+        }
+        let _ = seq.toggle_record();
+        let (events, length_ticks, _) = expect_upload(seq.keep());
+        assert_eq!(length_ticks, 3840, "WRAP keeps the original backbone length");
+        assert_eq!(on_ticks(&events, 36), vec![0]);
+        let snare = on_ticks(&events, 38);
+        assert_eq!(snare.len(), 1, "one take → one hit, got {snare:?}");
+        assert!(
+            snare[0] > 3000,
+            "cycle-boundary hit must not fold onto the downbeat, got {}",
+            snare[0]
+        );
     }
 
     #[test]
@@ -2362,4 +2437,5 @@ mod tests {
         assert_eq!(seq.recorded_on_notes(), vec![37]);
         assert_eq!(seq.recorded_gesture_count(), 0);
     }
+
 }
