@@ -6,7 +6,7 @@ use crate::clip::MAX_CLIPS;
 
 use super::acid::{acid_note_on, acid_render_block};
 use super::analog::{analog_note_on, analog_render_block};
-use super::lofi::{lofi_note_on, lofi_render_block, lofi_step_amp_scale};
+use super::lofi::{lofi_note_on, lofi_render_block, lofi_spread, lofi_step_amp_scale};
 use super::noise::{noise_note_on, noise_render_block};
 use super::strings::{
     strings_block, strings_note_on, strings_render_block, strings_spread, StringsLfoState,
@@ -138,14 +138,15 @@ pub fn unpack_clipper_param(value: f32) -> (usize, f32) {
 pub struct LofiVoiceState {
     pub ph0: u32,
     pub ph1: u32,
-    pub held: f32,
+    pub held: i32,
     pub hold_cnt: i32,
-    pub lfsr: u16,
-    pub sweep: f32,
-    pub lp: f32,
+    pub lfsr: u32,
+    pub sweep: i32,
+    pub lp: i32,
     pub arp_cnt: u32,
     pub step_env: u32,
-    pub step_frame: f32,
+    /// Q16 240 Hz frame clock (`v->s[7]` in eng_lofi.c).
+    pub step_frame: i32,
 }
 
 impl Default for LofiVoiceState {
@@ -153,14 +154,14 @@ impl Default for LofiVoiceState {
         Self {
             ph0: 0,
             ph1: 0,
-            held: 0.0,
+            held: 0,
             hold_cnt: 0,
             lfsr: 0x7FFF,
-            sweep: 0.0,
-            lp: 0.0,
+            sweep: 0,
+            lp: 0,
             arp_cnt: 0,
             step_env: 15,
-            step_frame: 0.0,
+            step_frame: 0,
         }
     }
 }
@@ -304,14 +305,14 @@ impl ClipperVoice {
             lofi: LofiVoiceState {
                 ph0: 0,
                 ph1: 0,
-                held: 0.0,
+                held: 0,
                 hold_cnt: 0,
                 lfsr: 0x7FFF,
-                sweep: 0.0,
-                lp: 0.0,
+                sweep: 0,
+                lp: 0,
                 arp_cnt: 0,
                 step_env: 15,
-                step_frame: 0.0,
+                step_frame: 0,
             },
             noise: NoiseVoiceState {
                 ic1: 0.0,
@@ -499,7 +500,10 @@ impl ClipperSynth {
             v.pedal = false;
             return;
         }
-        let nv = if self.engine == ClipperEngineId::Strings {
+        let nv = if matches!(
+            self.engine,
+            ClipperEngineId::Strings | ClipperEngineId::Lofi
+        ) {
             self.unison_n.max(1)
         } else {
             1
@@ -523,7 +527,17 @@ impl ClipperSynth {
             v.target = voice_target;
             v.amp = 0.0;
             match self.engine {
-                ClipperEngineId::Lofi => lofi_note_on(&mut v.lofi, self.params[3]),
+                ClipperEngineId::Lofi => {
+                    lofi_note_on(&mut v.lofi, self.params[3]);
+                    if ui > 0 {
+                        self.unison_seed = self
+                            .unison_seed
+                            .wrapping_mul(1_664_525)
+                            .wrapping_add(1_013_904_223);
+                        let seed = self.unison_seed;
+                        lofi_spread(&mut v.lofi, seed);
+                    }
+                }
                 ClipperEngineId::Noise => noise_note_on(&mut v.noise, note),
                 ClipperEngineId::Acid => {
                     let from_silence = v.amp < 1e-4;
@@ -642,6 +656,7 @@ impl ClipperSynth {
                     self.params[3],
                     adsr,
                     v.releasing,
+                    n,
                 );
                 if self.params[0] == 4 {
                     adsr = step_amp * gain;
