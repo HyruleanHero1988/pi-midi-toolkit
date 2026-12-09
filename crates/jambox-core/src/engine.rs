@@ -1197,6 +1197,62 @@ impl JamboxEngine {
                 n,
             );
         }
+        // FM before clip-FX flush so SEQ-recorded FM can share the SEQ clip
+        // insert (same wet path as wavetable SEQ) instead of dumping dry into
+        // the live key bus.
+        if *fm_enabled || fm.active_count() > 0 {
+            group_buf[..n].iter_mut().for_each(|s| *s = 0.0);
+            group_buf_r[..n].iter_mut().for_each(|s| *s = 0.0);
+            // drum_bus is still empty (drums render later) — borrow as mono
+            // scratch for recorded FM voices.
+            drum_bus[..n].iter_mut().for_each(|s| *s = 0.0);
+            fm.render_split_stereo(
+                &mut group_buf[..n],
+                &mut group_buf_r[..n],
+                &mut drum_bus[..n],
+                ctx,
+            );
+            for i in 0..n {
+                key_bus[i] += group_buf[i];
+                key_bus_r[i] += group_buf_r[i];
+            }
+            let mut rec_peak = 0.0f32;
+            for i in 0..n {
+                rec_peak = rec_peak.max(drum_bus[i].abs());
+            }
+            if rec_peak > 1e-8 {
+                let seq_slot = SEQ_CLIP_SLOT as usize;
+                let already = used_clip_fx[..used_clip_fx_n]
+                    .iter()
+                    .any(|s| *s == seq_slot);
+                for i in 0..n {
+                    group_buf[i] = drum_bus[i];
+                    group_buf_r[i] = drum_bus[i];
+                    drum_bus[i] = 0.0;
+                }
+                if already {
+                    // Wavetable SEQ already ran this insert this block — add dry.
+                    for i in 0..n {
+                        seq_key_bus[i] += group_buf[i];
+                        seq_key_bus_r[i] += group_buf_r[i];
+                    }
+                } else {
+                    used_clip_fx[used_clip_fx_n] = seq_slot;
+                    used_clip_fx_n += 1;
+                    mix_group_fx(
+                        clip_fx.get_mut(seq_slot),
+                        &mut group_buf[..n],
+                        &mut group_buf_r[..n],
+                        seq_key_bus,
+                        seq_key_bus_r,
+                        n,
+                    );
+                }
+            } else {
+                drum_bus[..n].iter_mut().for_each(|s| *s = 0.0);
+            }
+        }
+
         flush_fx_tails(
             voice_fx,
             &groups,
@@ -1218,16 +1274,6 @@ impl JamboxEngine {
             seq_key_bus_r,
             n,
         );
-
-        if *fm_enabled || fm.active_count() > 0 {
-            group_buf[..n].iter_mut().for_each(|s| *s = 0.0);
-            group_buf_r[..n].iter_mut().for_each(|s| *s = 0.0);
-            fm.render_split_stereo(&mut group_buf[..n], &mut group_buf_r[..n], &mut [], ctx);
-            for i in 0..n {
-                key_bus[i] += group_buf[i];
-                key_bus_r[i] += group_buf_r[i];
-            }
-        }
 
         if self.br_enabled || self.br.active_count() > 0 {
             group_buf[..n].iter_mut().for_each(|s| *s = 0.0);
@@ -3004,6 +3050,75 @@ mod tests {
             &mut midi,
         );
         assert_eq!(peak(&out), 0.0, "clip gain 0 must silence that clip");
+    }
+
+    #[test]
+    fn seq_fm_clip_gain_zero_silences_recorded_fm() {
+        let mut e = engine();
+        let clip = Clip::new(
+            vec![ClipEvent {
+                tick: 0,
+                kind: ClipEventKind::NoteOn {
+                    channel: 0,
+                    note: 69,
+                    velocity: 120,
+                },
+            }],
+            PPQ * 4,
+        );
+        e.apply_clip_update(
+            SEQ_CLIP_SLOT as usize,
+            Some(Box::new(clip)),
+            Some(LaunchMode::Loop),
+            Some(1.0),
+            Some(ClipVoice {
+                fm: true,
+                ..ClipVoice::default()
+            }),
+        );
+        let mut out = vec![0.0f32; 512];
+        let mut midi = MidiOutSink::new();
+        e.render(
+            &mut out,
+            &[ScheduledCommand::now(Command::ClipNoteOn {
+                slot: SEQ_CLIP_SLOT,
+                channel: 0,
+                note: 69,
+                velocity: 120,
+            })],
+            &mut midi,
+        );
+        assert!(peak(&out) > 0.01, "SEQ FM must speak at unity KEY");
+        e.render(
+            &mut out,
+            &[ScheduledCommand::now(Command::SetClipGain {
+                slot: SEQ_CLIP_SLOT,
+                value: 0.0,
+            })],
+            &mut midi,
+        );
+        // Re-trigger after gain 0 — MixSource::seq_family uses KEY slot.
+        e.render(
+            &mut out,
+            &[
+                ScheduledCommand::now(Command::ClipNoteOff {
+                    channel: 0,
+                    note: 69,
+                }),
+                ScheduledCommand::now(Command::ClipNoteOn {
+                    slot: SEQ_CLIP_SLOT,
+                    channel: 0,
+                    note: 69,
+                    velocity: 120,
+                }),
+            ],
+            &mut midi,
+        );
+        assert_eq!(
+            peak(&out),
+            0.0,
+            "MIX KEY 0 must silence SEQ-recorded FM (routed via seq bus)"
+        );
     }
 
     #[test]

@@ -10275,6 +10275,40 @@ impl NativeModel {
         }
     }
 
+    /// Live performance uses `fx_voice` (VOICE scope LIVE by default). SEQ
+    /// playback uses `fx_seq` + the clip insert — which stayed dry, so a take
+    /// immediately sounded thinner than what was just played. Copy live FX
+    /// into the SEQ bus when SEQ FX were never sculpted.
+    fn bake_live_fx_into_seq_if_untouched(&mut self) -> bool {
+        const EPS: f32 = 1e-4;
+        let seq_untouched = self.fx_seq.iter().all(|v| v.abs() < EPS);
+        let live_has_fx = self.fx_voice.iter().any(|v| v.abs() >= EPS);
+        if seq_untouched && live_has_fx {
+            self.fx_seq = self.fx_voice;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Probe line for Ray: name the live-vs-recorded difference (tone / level / FX / voice).
+    fn seq_live_vs_recorded_probe(&self, melody: bool, fx_baked: bool) -> String {
+        let live_fx: f32 = self.fx_voice.iter().sum();
+        let seq_fx: f32 = self.fx_seq.iter().sum();
+        format!(
+            "SEQ probe tone={:.2}/{:.2} KEY={:.2} LIVE={:.2} fxL={:.2} fxS={:.2} fm={} baked_fx={} scope={}",
+            self.synth_params[1],
+            self.seq.baked_tone.unwrap_or(1.0),
+            self.seq_level,
+            self.synth_params[2],
+            live_fx,
+            seq_fx,
+            melody && self.seq.clip_melody_fm(),
+            fx_baked,
+            self.fx_voice_scope.label(),
+        )
+    }
+
     fn sync_punch_bank(&mut self) {
         let s = (self.punch_source as usize).min(2);
         self.punch_bank[s] = self.punch_amount;
@@ -11996,6 +12030,14 @@ impl NativeModel {
                 } else if self.seq.baked_tone.is_none() && self.seq.layer_count() >= 1 {
                     self.seq.baked_tone = Some(self.synth_params[1].clamp(0.0, 1.0));
                 }
+                // Diagnose-first: inherit live insert FX so the loop matches
+                // the take; probe names tone/level/FX/voice if anything remains.
+                let fx_baked = if voice_commit || self.seq.layer_count() >= 1 {
+                    self.bake_live_fx_into_seq_if_untouched()
+                } else {
+                    false
+                };
+                self.push_log(self.seq_live_vs_recorded_probe(melody, fx_baked));
                 outbox.clip_load_voice(
                     SEQ_CLIP_SLOT,
                     length_ticks,
@@ -20515,6 +20557,67 @@ mod tests {
             "FM backbone must bake fm=true on the SEQ clip"
         );
         assert!(model.seq.baked_fm == Some(true));
+    }
+
+    #[test]
+    fn seq_take_inherits_live_fx_when_seq_fx_untouched() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        model.fx_voice = [0.0, 0.55, 0.4, 0.0, 0.0, 0.0];
+        model.fx_seq = [0.0; 6];
+        model.seq.bpm = 120.0;
+        assert!(matches!(
+            model.seq.toggle_record(),
+            crate::seq::SeqAction::Stop
+        ));
+        model.seq.push_note_at(true, 0, 60, 100, 0.0);
+        model.seq.push_note_at(false, 0, 60, 0, 0.2);
+        let action = model.seq.toggle_record();
+        model.apply_seq_action(action, &mut out);
+        assert!(
+            (model.fx_seq[1] - 0.55).abs() < 1e-5 && (model.fx_seq[2] - 0.4).abs() < 1e-5,
+            "SEQ insert must inherit the live delay/reverb heard on the take, got {:?}",
+            model.fx_seq
+        );
+        let batch = out.take();
+        assert!(
+            batch.iter().any(|r| matches!(
+                r,
+                Request::Fx { target: jambox_protocol::FxTargetSpec::Clip { slot }, param, value, .. }
+                    if *slot == SEQ_CLIP_SLOT && param == "delay_mix" && (*value - 0.55).abs() < 1e-5
+            )),
+            "clip insert must be pushed wet, got {batch:?}"
+        );
+        assert!(
+            model
+                .log_lines
+                .iter()
+                .any(|l| l.contains("SEQ probe") && l.contains("baked_fx=true")),
+            "probe must name the FX bake, logs={:?}",
+            model.log_lines
+        );
+    }
+
+    #[test]
+    fn seq_take_does_not_overwrite_custom_seq_fx() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        model.fx_voice = [0.0, 0.8, 0.0, 0.0, 0.0, 0.0];
+        model.fx_seq = [0.0, 0.1, 0.0, 0.0, 0.0, 0.0];
+        model.seq.bpm = 120.0;
+        assert!(matches!(
+            model.seq.toggle_record(),
+            crate::seq::SeqAction::Stop
+        ));
+        model.seq.push_note_at(true, 0, 60, 100, 0.0);
+        model.seq.push_note_at(false, 0, 60, 0, 0.2);
+        let action = model.seq.toggle_record();
+        model.apply_seq_action(action, &mut out);
+        assert!(
+            (model.fx_seq[1] - 0.1).abs() < 1e-5,
+            "intentional SEQ FX must stay, got {:?}",
+            model.fx_seq
+        );
     }
 
     #[test]
