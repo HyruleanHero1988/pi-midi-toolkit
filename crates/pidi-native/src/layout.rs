@@ -150,6 +150,7 @@ pub enum Hit {
     PadsSynth,
     PadsOut,
     ClipQuantize,
+    ClipSwing,
     HomeTile(UiMode),
     /// Toggle home-tile layout editor (EDIT / DONE).
     HomeEdit,
@@ -515,6 +516,7 @@ pub struct Layout {
     pub pads_channel: Rect,
     pub pads_synth: Rect,
     pub pads_qnt: Rect,
+    pub pads_swing: Rect,
     pub synth_sliders: Rect,
     pub synth_keys: Rect,
     pub synth_scope: Rect,
@@ -592,6 +594,7 @@ pub struct Layout {
     pub seq_bpm_down: Rect,
     pub seq_drums: Rect,
     pub seq_qnt: Rect,
+    pub seq_swing: Rect,
     pub seq_grid_mode: Rect,
     /// Three-segment DRUMS | VOICE | BOTH capture filter (full bar).
     pub seq_rec_source: Rect,
@@ -974,6 +977,12 @@ impl Layout {
                 w: 112,
                 h: 40,
             },
+            pads_swing: Rect {
+                x: 136,
+                y: HUD_H + 8,
+                w: 96,
+                h: 40,
+            },
             synth_sliders: Rect {
                 x: 24,
                 y: HUD_H + 72,
@@ -1248,19 +1257,25 @@ impl Layout {
             seq_qnt: Rect {
                 x: 12,
                 y: HUD_H + 306,
-                w: 160,
-                h: 44,
-            },
-            seq_grid_mode: Rect {
-                x: 180,
-                y: HUD_H + 306,
                 w: 120,
                 h: 44,
             },
-            seq_rec_source: Rect {
-                x: 308,
+            seq_swing: Rect {
+                x: 140,
                 y: HUD_H + 306,
-                w: 480,
+                w: 100,
+                h: 44,
+            },
+            seq_grid_mode: Rect {
+                x: 248,
+                y: HUD_H + 306,
+                w: 100,
+                h: 44,
+            },
+            seq_rec_source: Rect {
+                x: 356,
+                y: HUD_H + 306,
+                w: 432,
                 h: 44,
             },
             preset_grid: Rect {
@@ -3808,6 +3823,9 @@ impl Layout {
         if self.pads_qnt.contains(px, py) {
             return Hit::ClipQuantize;
         }
+        if self.pads_swing.contains(px, py) {
+            return Hit::ClipSwing;
+        }
         if self.stop_all.contains(px, py) {
             return Hit::StopAllClips;
         }
@@ -5404,6 +5422,9 @@ impl Layout {
         }
         if self.seq_qnt.contains(px, py) {
             return Hit::ClipQuantize;
+        }
+        if self.seq_swing.contains(px, py) {
+            return Hit::ClipSwing;
         }
         if grid_offer && self.seq_grid_mode.contains(px, py) {
             return Hit::SeqBackboneGridMode;

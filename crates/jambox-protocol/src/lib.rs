@@ -143,6 +143,10 @@ pub enum Request {
     BeatsPerBar {
         beats: u8,
     },
+    /// Phrase/SEQ playback swing 0..100 (odd sixteenth delay). Missing → 0.
+    ClipSwing {
+        amount: u8,
+    },
     ClipLoad {
         slot: u8,
         #[serde(default)]
@@ -767,6 +771,14 @@ pub struct DjStatusReply {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clip_swing_round_trips() {
+        let json = serde_json::to_string(&Request::ClipSwing { amount: 50 }).unwrap();
+        assert_eq!(json, r#"{"cmd":"clip_swing","amount":50}"#);
+        let decoded: Request = serde_json::from_str(&json).unwrap();
+        assert!(matches!(decoded, Request::ClipSwing { amount: 50 }));
+    }
 
     #[test]
     fn dj_requests_round_trip() {

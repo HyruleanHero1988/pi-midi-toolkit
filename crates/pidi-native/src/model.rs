@@ -17,7 +17,7 @@ use crate::scroll::{
     self, ScrollCoast, ScrollEnd, ScrollGesture, ScrollKind, ScrollPhase, TOUCH_SCROLL_THRESH_PX,
 };
 use crate::seq::{SeqAction, SeqModel, SEQ_CLIP_SLOT, SEQ_DRUM_MIX_SLOT, SEQ_KAOSS_MIX_SLOT};
-use crate::session::{self, ClipQuantize, OutMode, SessionState};
+use crate::session::{self, ClipQuantize, ClipSwing, OutMode, SessionState};
 use crate::song_viz::{self, VizNote};
 use crate::songs::{self, SONG_CLIP_SLOT};
 use crate::voice_bake;
@@ -643,6 +643,7 @@ pub struct NativeModel {
     pub map_out_edit: Option<u8>,
     pub pads_out: OutMode,
     pub clip_quantize: ClipQuantize,
+    pub clip_swing: ClipSwing,
     pub song_out: OutMode,
     pub kaoss_out: OutMode,
     pub chords_out: OutMode,
@@ -1091,6 +1092,7 @@ impl NativeModel {
             map_out_edit: None,
             pads_out: OutMode::Both,
             clip_quantize: ClipQuantize::Bar,
+            clip_swing: ClipSwing::default(),
             song_out: OutMode::Both,
             kaoss_out: OutMode::Local,
             chords_out: OutMode::Both,
@@ -3783,6 +3785,7 @@ impl NativeModel {
         self.fx_detail[FxEditTarget::Voice.index()].flanger_rate = self.fx_flanger_rate;
         self.pads_out = s.pads_out;
         self.clip_quantize = s.clip_quantize;
+        self.clip_swing = ClipSwing(s.clip_swing.amount());
         self.song_out = s.song_out;
         self.kaoss_out = s.kaoss_out;
         self.chords_out = s.chords_out;
@@ -3912,6 +3915,7 @@ impl NativeModel {
         outbox.emit_mode("clips", self.pads_out.wire());
         outbox.emit_mode("kaoss", self.kaoss_out.wire());
         outbox.tempo(self.bpm);
+        outbox.clip_swing(self.clip_swing.amount());
         outbox.morph_pair(self.morph_a, self.morph_b);
         outbox.synth("morph", self.synth_params[0]);
         outbox.synth("tone", self.synth_params[1]);
@@ -4037,6 +4041,7 @@ impl NativeModel {
             mode: self.mode.label().to_ascii_lowercase(),
             pads_out: self.pads_out,
             clip_quantize: self.clip_quantize,
+            clip_swing: self.clip_swing,
             song_out: self.song_out,
             kaoss_out: self.kaoss_out,
             chords_out: self.chords_out,
@@ -5477,6 +5482,17 @@ impl NativeModel {
                         ClipQuantize::Bar => "the next bar",
                     }
                 );
+                self.mark_dirty();
+            }
+            Hit::ClipSwing => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.clip_swing = self.clip_swing.cycle();
+                outbox.clip_swing(self.clip_swing.amount());
+                self.status_line = if self.clip_swing.amount() == 0 {
+                    "swing off".into()
+                } else {
+                    format!("swing {}%", self.clip_swing.amount())
+                };
                 self.mark_dirty();
             }
             Hit::PadsOut => {
@@ -14673,6 +14689,35 @@ mod tests {
             model.layout.hit(UiMode::Seq, seq_qnt.x + 4, seq_qnt.y + 4),
             Hit::ClipQuantize
         );
+    }
+
+    #[test]
+    fn clip_swing_button_cycles_and_wires_engine() {
+        let mut model = NativeModel::new();
+        model.set_mode(UiMode::Pads);
+        let mut out = Outbox::new();
+        assert_eq!(model.clip_swing, ClipSwing(0));
+        let sw = model.layout.pads_swing;
+        assert_eq!(
+            model.layout.hit(UiMode::Pads, sw.x + 4, sw.y + 4),
+            Hit::ClipSwing
+        );
+        model.finger_down(1, sw.x + 4, sw.y + 4, &mut out);
+        model.finger_up(1, &mut out);
+        assert_eq!(model.clip_swing, ClipSwing(25));
+        assert!(out.take().iter().any(|r| matches!(
+            r,
+            Request::ClipSwing { amount: 25 }
+        )));
+        let seq_sw = model.layout.seq_swing;
+        assert_eq!(
+            model.layout.hit(UiMode::Seq, seq_sw.x + 4, seq_sw.y + 4),
+            Hit::ClipSwing
+        );
+        model.set_mode(UiMode::Seq);
+        model.finger_down(2, seq_sw.x + 4, seq_sw.y + 4, &mut out);
+        model.finger_up(2, &mut out);
+        assert_eq!(model.clip_swing, ClipSwing(50));
     }
 
     #[test]

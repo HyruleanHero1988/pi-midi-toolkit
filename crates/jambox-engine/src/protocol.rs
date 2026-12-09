@@ -977,6 +977,9 @@ pub fn decode(request: Request) -> Result<Decoded, String> {
         Request::MorphPair { a, b } => Decoded::Command(Command::SetMorphPair { a, b }),
         Request::Tempo { bpm } => Decoded::Command(Command::SetTempo { bpm }),
         Request::BeatsPerBar { beats } => Decoded::Command(Command::SetBeatsPerBar { beats }),
+        Request::ClipSwing { amount } => Decoded::Command(Command::SetClipSwing {
+            amount: amount.min(100),
+        }),
         Request::ClipLoad {
             slot,
             length_ticks,

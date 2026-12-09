@@ -6,7 +6,28 @@
 //! timing of notes already playing.
 
 use crate::fx::FxParams;
-use crate::transport::{Quantize, Transport};
+use crate::transport::{Quantize, Transport, PPQ};
+
+/// Delay odd sixteenth-note ticks by `amount` percent of one sixteenth.
+///
+/// `0` leaves timing unchanged. `100` pushes each off-16th all the way to the
+/// next even sixteenth (full shuffle). Even sixteenths never move.
+pub fn swing_tick(tick: u32, amount: u8) -> u32 {
+    if amount == 0 {
+        return tick;
+    }
+    let sixteenth = PPQ / 4;
+    if sixteenth == 0 {
+        return tick;
+    }
+    let cell = tick / sixteenth;
+    if cell % 2 == 1 {
+        let delay = (sixteenth as u64 * amount as u64) / 100;
+        tick.saturating_add(delay as u32)
+    } else {
+        tick
+    }
+}
 
 /// Phrase pads 0..15, SEQ clip on [`SEQ_CLIP_SLOT`], then SEQ mix buses.
 pub const MAX_CLIPS: usize = 19;
@@ -338,6 +359,8 @@ pub struct SeqLoopCue {
 /// The phrase-pad grid.
 pub struct Sequencer {
     slots: Vec<ClipSlot>,
+    /// Phrase/SEQ playback swing 0..100. Does not change launch/stop QNT.
+    swing: u8,
 }
 
 impl Default for Sequencer {
@@ -350,7 +373,16 @@ impl Sequencer {
     pub fn new() -> Self {
         Self {
             slots: (0..MAX_CLIPS).map(|_| ClipSlot::default()).collect(),
+            swing: 0,
         }
+    }
+
+    pub fn swing(&self) -> u8 {
+        self.swing
+    }
+
+    pub fn set_swing(&mut self, amount: u8) {
+        self.swing = amount.min(100);
     }
 
     pub fn slot(&self, index: usize) -> Option<&ClipSlot> {
@@ -559,7 +591,8 @@ impl Sequencer {
                     .as_ref()
                     .map(|c| c.events()[next_index])
                     .expect("clip present");
-                let event_frame = origin + (event.tick as f64 * spt).round() as u64;
+                let tick = swing_tick(event.tick, self.swing);
+                let event_frame = origin + (tick as f64 * spt).round() as u64;
 
                 if let Some(at) = stop_at {
                     if event_frame >= at {
@@ -655,6 +688,111 @@ mod tests {
             pos += frames as u64;
         }
         hits
+    }
+
+    #[test]
+    fn swing_zero_matches_straight_timing() {
+        let t = transport();
+        let sixteenth = PPQ / 4;
+        let clip = Clip::new(
+            vec![
+                ClipEvent {
+                    tick: 0,
+                    kind: ClipEventKind::NoteOn {
+                        channel: 0,
+                        note: 60,
+                        velocity: 100,
+                    },
+                },
+                ClipEvent {
+                    tick: sixteenth,
+                    kind: ClipEventKind::NoteOn {
+                        channel: 0,
+                        note: 61,
+                        velocity: 100,
+                    },
+                },
+                ClipEvent {
+                    tick: sixteenth * 2,
+                    kind: ClipEventKind::NoteOn {
+                        channel: 0,
+                        note: 62,
+                        velocity: 100,
+                    },
+                },
+            ],
+            PPQ,
+        );
+        let mut straight = Sequencer::new();
+        straight.slot_mut(0).unwrap().set_clip(Some(clip.clone()));
+        straight.slot_mut(0).unwrap().set_mode(LaunchMode::OneShot);
+        straight.launch(0, 0, Quantize::Off, &t);
+        let mut swung = Sequencer::new();
+        swung.set_swing(0);
+        swung.slot_mut(0).unwrap().set_clip(Some(clip));
+        swung.slot_mut(0).unwrap().set_mode(LaunchMode::OneShot);
+        swung.launch(0, 0, Quantize::Off, &t);
+        let spt = t.samples_per_tick();
+        let end = (PPQ as f64 * spt).round() as u64;
+        assert_eq!(run(&mut straight, &t, end, 128), run(&mut swung, &t, end, 128));
+    }
+
+    #[test]
+    fn swing_delays_odd_sixteenths_only() {
+        let t = transport();
+        let sixteenth = PPQ / 4;
+        let clip = Clip::new(
+            vec![
+                ClipEvent {
+                    tick: 0,
+                    kind: ClipEventKind::NoteOn {
+                        channel: 0,
+                        note: 60,
+                        velocity: 100,
+                    },
+                },
+                ClipEvent {
+                    tick: sixteenth,
+                    kind: ClipEventKind::NoteOn {
+                        channel: 0,
+                        note: 61,
+                        velocity: 100,
+                    },
+                },
+                ClipEvent {
+                    tick: sixteenth * 2,
+                    kind: ClipEventKind::NoteOn {
+                        channel: 0,
+                        note: 62,
+                        velocity: 100,
+                    },
+                },
+            ],
+            PPQ,
+        );
+        let mut seq = Sequencer::new();
+        seq.set_swing(50);
+        seq.slot_mut(0).unwrap().set_clip(Some(clip));
+        seq.slot_mut(0).unwrap().set_mode(LaunchMode::OneShot);
+        seq.launch(0, 0, Quantize::Off, &t);
+        let spt = t.samples_per_tick();
+        let end = (PPQ as f64 * spt).round() as u64;
+        let hits = run(&mut seq, &t, end, 64);
+        let delay = (sixteenth as f64 * 0.5 * spt).round() as u64;
+        assert_eq!(hits.len(), 3);
+        assert_eq!(hits[0], 0);
+        assert_eq!(hits[1], (sixteenth as f64 * spt).round() as u64 + delay);
+        assert_eq!(hits[2], (sixteenth as f64 * 2.0 * spt).round() as u64);
+    }
+
+    #[test]
+    fn swing_tick_helper_leaves_even_cells_alone() {
+        let sixteenth = PPQ / 4;
+        assert_eq!(swing_tick(0, 75), 0);
+        assert_eq!(swing_tick(sixteenth, 0), sixteenth);
+        assert_eq!(swing_tick(sixteenth, 100), sixteenth * 2);
+        assert_eq!(swing_tick(sixteenth * 2, 100), sixteenth * 2);
+        assert_eq!(swing_tick(sixteenth + 10, 50), sixteenth + 10 + sixteenth / 2);
     }
 
     #[test]
