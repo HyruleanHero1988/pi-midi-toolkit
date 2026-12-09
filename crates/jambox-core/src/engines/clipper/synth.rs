@@ -1,39 +1,41 @@
 //! Voice pool + enum-dispatched Clipper engines (no `dyn` in `render`).
 
+mod dispatch;
+mod voice_state;
+
+pub use voice_state::*;
+
 use crate::mix::MixSource;
 use crate::voice::VoiceContext;
 use crate::clip::MAX_CLIPS;
 
-use super::acid::{acid_note_on, acid_render_block};
-use super::analog::{analog_note_on, analog_render_block_model, analog_spread};
-use super::digital::{digital_note_on, digital_render_block, digital_spread};
+use super::acid::acid_note_on;
+use super::analog::{analog_note_on, analog_spread};
+use super::digital::{digital_note_on, digital_spread};
 use super::drawbar::{
-    drawbar_block, drawbar_note_off_click, drawbar_note_on, drawbar_render_block, DrawbarTrkState,
-    DrawbarVoiceState,
+    drawbar_block, drawbar_note_off_click, drawbar_note_on, DrawbarTrkState, DrawbarVoiceState,
 };
 use super::q15::CLIPPER_CTL;
-use super::formant::{formant_note_on, formant_render_block};
-use super::lofi::{lofi_note_on, lofi_render_block, lofi_spread, lofi_step_amp_scale};
-use super::trio::{trio_note_on, trio_render_block, trio_spread};
+use super::formant::formant_note_on;
+use super::lofi::{lofi_note_on, lofi_spread, lofi_step_amp_scale};
+use super::trio::{trio_note_on, trio_spread};
 use super::q15::{fm_model_clamp, FM_SVF};
-use super::wave::{wave_note_on, wave_render_block_model, wave_spread};
-use super::juno::{juno_note_on, juno_render_block, juno_spread};
-use super::vps::{vps_note_on, vps_render_block, vps_spread};
-use super::terrain::{terrain_note_on, terrain_render_block, terrain_spread};
-use super::macro_osc::{macro_block, macro_note_on, macro_render_block, macro_spread};
-use super::vector::{vector_note_on, vector_render_block_model, vector_spread};
-use super::wseq::{wseq_note_on, wseq_render_block, wseq_spread};
-use super::phys::{phys_note_on, phys_render_block, PhysArena};
-use super::sample::{sample_note_on, sample_render_block, sample_spread};
-use super::grain::{grain_block, grain_note_on, grain_render_block, GrainArena};
-use super::hybrid::{hybrid_note_on, hybrid_render_block, hybrid_spread};
-use super::fm6::{fm6_block, fm6_note_on, fm6_render_block, fm6_spread, Fm6PartState};
-use super::fmx::{fmx_note_on, fmx_render_block, fmx_spread};
-use super::noise::{noise_note_on, noise_render_block, noise_spread};
-use super::phase::{phase_note_on, phase_render_block, phase_spread};
-use super::strings::{
-    strings_block, strings_note_on, strings_render_block, strings_spread, StringsLfoState,
-};
+use super::wave::{wave_note_on, wave_spread};
+use super::juno::{juno_note_on, juno_spread};
+use super::vps::{vps_note_on, vps_spread};
+use super::terrain::{terrain_note_on, terrain_spread};
+use super::macro_osc::{macro_block, macro_note_on, macro_spread};
+use super::vector::{vector_note_on, vector_spread};
+use super::wseq::{wseq_note_on, wseq_spread};
+use super::phys::{phys_note_on, PhysArena};
+use super::sample::{sample_note_on, sample_spread};
+use super::grain::{grain_block, grain_note_on, GrainArena};
+use super::hybrid::{hybrid_note_on, hybrid_spread};
+use super::fm6::{fm6_block, fm6_note_on, fm6_spread, Fm6PartState};
+use super::fmx::{fmx_note_on, fmx_spread};
+use super::noise::{noise_note_on, noise_spread};
+use super::phase::{phase_note_on, phase_spread};
+use super::strings::{strings_block, strings_note_on, strings_spread, StringsLfoState};
 use crate::engines::catalog::{
     CLIPPER_ACID_PARAM_LABELS, CLIPPER_ANALOG_PARAM_LABELS, CLIPPER_DIGITAL_PARAM_LABELS,
     CLIPPER_DRAWBAR_PARAM_LABELS, CLIPPER_FORMANT_PARAM_LABELS, CLIPPER_JUNO_PARAM_LABELS,
@@ -235,531 +237,6 @@ pub fn unpack_clipper_param(value: f32) -> (usize, f32) {
     let index = v.floor() as usize;
     let unit = ((v - index as f32) / 0.0099).clamp(0.0, 1.0);
     (index.min(CLIPPER_PARAM_COUNT - 1), unit)
-}
-
-#[derive(Clone, Copy)]
-pub struct LofiVoiceState {
-    pub ph0: u32,
-    pub ph1: u32,
-    pub held: i32,
-    pub hold_cnt: i32,
-    pub lfsr: u32,
-    pub sweep: i32,
-    pub lp: i32,
-    pub arp_cnt: u32,
-    pub step_env: u32,
-    /// Q16 240 Hz frame clock (`v->s[7]` in eng_lofi.c).
-    pub step_frame: i32,
-}
-
-impl Default for LofiVoiceState {
-    fn default() -> Self {
-        Self {
-            ph0: 0,
-            ph1: 0,
-            held: 0,
-            hold_cnt: 0,
-            lfsr: 0x7FFF,
-            sweep: 0,
-            lp: 0,
-            arp_cnt: 0,
-            step_env: 15,
-            step_frame: 0,
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-pub struct NoiseVoiceState {
-    /// Trapezoidal SVF states (Clipper `v->s[0..1]`).
-    pub ic1: i32,
-    pub ic2: i32,
-    /// xorshift seed (Clipper `v->s[2]`).
-    pub rng: i32,
-    /// Drift target<<16 | countdown (Clipper `v->s[3]`).
-    pub drift_pack: i32,
-    /// Pink poles (Clipper `v->s[4..6]`).
-    pub b0: i32,
-    pub b1: i32,
-    pub b2: i32,
-    /// Brown pole (Clipper `v->s[7]`).
-    pub br: i32,
-    /// Clock phase / CRSH hold count (Clipper `v->ph[0]`).
-    pub ph: u32,
-    /// LFSR / held sample / META DC blocker (Clipper `v->ph[1]`).
-    pub reg: u32,
-    /// Drift follower Q19 (Clipper `v->ph[2]` as i32).
-    pub drift: i32,
-}
-
-impl Default for NoiseVoiceState {
-    fn default() -> Self {
-        Self {
-            ic1: 0,
-            ic2: 0,
-            rng: 1,
-            drift_pack: 0,
-            b0: 0,
-            b1: 0,
-            b2: 0,
-            br: 0,
-            ph: 0,
-            reg: 0,
-            drift: 0,
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-pub struct AcidVoiceState {
-    pub ph: u32,
-    pub ladder: [i32; 4],
-    pub hp: i32,
-    pub fenv: i32,
-    pub aenv: i32,
-    pub sweep: i32,
-    /// Latched at `acid_note_on` for aenv start; render uses live `velocity >= 120`.
-    pub accent: bool,
-    pub velocity: u8,
-    /// Clipper `pitch_cur` in 1/16 semitone (glide source).
-    pub pitch_cur: i32,
-    /// Clipper `pitch_frac` (1/256 of a 1/16-semitone step).
-    pub pitch_frac: u8,
-    /// Clipper `gstep` (TIME glide); 0 → RATE path.
-    pub gstep: i32,
-    /// Clipper `gate`: key held on the mono lead.
-    pub gate: bool,
-}
-
-impl Default for AcidVoiceState {
-    fn default() -> Self {
-        Self {
-            ph: 0,
-            ladder: [0; 4],
-            hp: 0,
-            fenv: 32767,
-            aenv: 0,
-            sweep: 0,
-            accent: false,
-            velocity: 0,
-            pitch_cur: 0,
-            pitch_frac: 0,
-            gstep: 0,
-            gate: false,
-        }
-    }
-}
-
-/// Clipper voice mode for ACID (engine `poly=1`; factory presets map mono→`V_LEGATO`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AcidVoiceMode {
-    /// Overlapping notes: pitch change, no `acid_note_on` (Clipper default).
-    Legato,
-    /// Overlapping notes: always retrigger filter envs (`V_MONO`).
-    Mono,
-}
-
-#[derive(Clone, Copy)]
-pub struct AnalogVoiceState {
-    /// Q32 phase accumulators (`v->ph[0]`, `v->ph[1]`).
-    pub ph0: u32,
-    pub ph1: u32,
-    /// Trapezoidal SVF states (`v->s[0]`, `v->s[1]`).
-    pub ic1: i32,
-    pub ic2: i32,
-    /// Noise LFSR (`v->s[2]`).
-    pub rng: i32,
-    /// Moog ladder stages Q12 (`v->s[3..6]`).
-    pub ladder: [i32; 4],
-}
-
-impl Default for AnalogVoiceState {
-    fn default() -> Self {
-        Self {
-            ph0: 0,
-            ph1: 0x4000_0000,
-            ic1: 0,
-            ic2: 0,
-            rng: 0x0123_4567,
-            ladder: [0; 4],
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-pub struct StringsVoiceState {
-    /// Q32 phase accumulators for the three ensemble taps (16' pitch).
-    pub ph: [u32; 3],
-    /// Trapezoidal SVF states (Clipper `v->s[0..1]`).
-    pub ic1: i32,
-    pub ic2: i32,
-}
-
-impl Default for StringsVoiceState {
-    fn default() -> Self {
-        Self {
-            ph: [0; 3],
-            ic1: 0,
-            ic2: 0,
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-pub struct PhaseVoiceState {
-    pub ph0: u32,
-    pub ph1: u32,
-    pub ph2: u32,
-    pub tg0: i32,
-    pub tg1: i32,
-}
-
-impl Default for PhaseVoiceState {
-    fn default() -> Self {
-        Self {
-            ph0: 0,
-            ph1: 0,
-            ph2: 0,
-            tg0: 0,
-            tg1: 0,
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-pub struct DigitalVoiceState {
-    /// Carrier + ops 2/3 phases (Q32). Op4 phase lives in `ph4`.
-    pub ph: [u32; 3],
-    pub ph4: u32,
-    /// Modulator envelope Q24 (`v->s[4]`).
-    pub mod_env_q24: i32,
-    /// Feedback history (`v->s[5]`, `v->s[6]`).
-    pub fb1: i32,
-    pub fb2: i32,
-    /// Previous block INDEX (`v->s[3]`); -1 = none.
-    pub prev_idx: i32,
-    pub velocity: u8,
-}
-
-impl Default for DigitalVoiceState {
-    fn default() -> Self {
-        Self {
-            ph: [0; 3],
-            ph4: 0,
-            mod_env_q24: 1 << 24,
-            fb1: 0,
-            fb2: 0,
-            prev_idx: -1,
-            velocity: 100,
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-pub struct FormantVoiceState {
-    /// Glottal phase Q32 (`v->ph[0]`).
-    pub ph: u32,
-    /// F4 resonator states stored in `ph[1]`/`ph[2]` on Clipper.
-    pub y7: i32,
-    pub y8: i32,
-    /// F1..F3 y1/y2 (`v->s[0..5]`).
-    pub y: [i32; 6],
-    /// Spectral tilt LP (`v->s[6]`).
-    pub lp: i32,
-    /// TALK progress Q24 in low 25 bits + random vowel in bits 25..31 (`v->s[7]`).
-    pub s7: i32,
-    pub velocity: u8,
-}
-
-impl Default for FormantVoiceState {
-    fn default() -> Self {
-        Self {
-            ph: 0,
-            y7: 0,
-            y8: 0,
-            y: [0; 6],
-            lp: 0,
-            s7: 0,
-            velocity: 100,
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-pub struct TrioVoiceState {
-    pub ph: [u32; 3],
-    pub ic1: i32,
-    pub ic2: i32,
-    pub nst: i32,
-    pub nz: i32,
-    pub prev: i32,
-    pub drift: i32,
-}
-
-impl Default for TrioVoiceState {
-    fn default() -> Self {
-        Self {
-            ph: [0; 3],
-            ic1: 0,
-            ic2: 0,
-            nst: 0x0246_8ACE,
-            nz: 0,
-            prev: 0,
-            drift: 0,
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-pub struct WaveVoiceState {
-    pub ph: [u32; 3],
-    pub ic1: i32,
-    pub ic2: i32,
-    /// Ladder / ZDF stages (`v->s[3..6]`) for non-SVF `fmod_tick` MODELs.
-    pub ladder: [i32; 4],
-    pub pos: i32,
-}
-
-impl Default for WaveVoiceState {
-    fn default() -> Self {
-        Self {
-            ph: [0; 3],
-            ic1: 0,
-            ic2: 0,
-            ladder: [0; 4],
-            pos: -1,
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-pub struct JunoVoiceState {
-    pub ph: [u32; 2],
-    pub nz: u32,
-    pub ladder: [i32; 4],
-    pub hp: i32,
-    pub bb: i32,
-}
-
-impl Default for JunoVoiceState {
-    fn default() -> Self {
-        Self {
-            ph: [0; 2],
-            nz: 0,
-            ladder: [0; 4],
-            hp: 0,
-            bb: 0,
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-pub struct VpsVoiceState {
-    pub ph: [u32; 3],
-    pub ic1: i32,
-    pub ic2: i32,
-    pub dc: i32,
-}
-
-impl Default for VpsVoiceState {
-    fn default() -> Self {
-        Self {
-            ph: [0, 0x4000_0000, 0],
-            ic1: 0,
-            ic2: 0,
-            dc: 0,
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-pub struct TerrainVoiceState {
-    pub ph: [u32; 2],
-    pub ic1: i32,
-    pub ic2: i32,
-    pub dc: i32,
-}
-
-impl Default for TerrainVoiceState {
-    fn default() -> Self {
-        Self {
-            ph: [0; 2],
-            ic1: 0,
-            ic2: 0,
-            dc: 0,
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-pub struct MacroVoiceState {
-    pub ph: [u32; 3],
-    pub s: [i32; 8],
-}
-
-impl Default for MacroVoiceState {
-    fn default() -> Self {
-        Self {
-            ph: [0; 3],
-            s: [0; 8],
-        }
-    }
-}
-
-#[derive(Clone, Copy, Default)]
-pub struct MacroSharedState {
-    pub tick: u32,
-}
-
-#[derive(Clone, Copy)]
-pub struct VectorVoiceState {
-    pub ph: [u32; 3],
-    pub s: [i32; 8],
-}
-
-impl Default for VectorVoiceState {
-    fn default() -> Self {
-        Self {
-            ph: [0; 3],
-            s: [0, 0, 0, 0, 0, 0, -1, 0],
-        }
-    }
-}
-
-#[derive(Clone, Copy, Default)]
-pub struct GrainVoiceState {
-    pub zone: i32,
-    pub countdown: i32,
-    pub lp: i32,
-    pub voice_idx: u8,
-}
-
-#[derive(Clone, Copy)]
-pub struct HybridVoiceState {
-    pub ph: [u32; 3],
-    pub sph: [[u32; 6]; 3],
-    pub fb: [i32; 3],
-    pub nlp: [i32; 3],
-    pub ic1: i32,
-    pub ic2: i32,
-    pub nz: i32,
-    pub env2: i32,
-    pub env2_st: u8,
-    pub drift: i32,
-    pub dtgt: i32,
-    pub rs: u32,
-}
-
-impl Default for HybridVoiceState {
-    fn default() -> Self {
-        Self {
-            ph: [0; 3],
-            sph: [[0; 6]; 3],
-            fb: [0; 3],
-            nlp: [0; 3],
-            ic1: 0,
-            ic2: 0,
-            nz: 0x51FEED,
-            env2: 1 << 24,
-            env2_st: 0,
-            drift: 0,
-            dtgt: 0,
-            rs: 1,
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-pub struct Fm6VoiceState {
-    pub note: [u8; 320],
-    pub dc: i32,
-    pub midi: u8,
-    pub live: bool,
-}
-
-impl Default for Fm6VoiceState {
-    fn default() -> Self {
-        Self {
-            note: [0; 320],
-            dc: 0,
-            midi: 0,
-            live: false,
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-pub struct FmxVoiceState {
-    pub ph: [u32; 6],
-    pub y1: [i16; 6],
-    pub y2: [i16; 6],
-    pub g: [i32; 6],
-    pub env: [i32; 6],
-    pub est: [u8; 6],
-    pub peg: i32,
-    pub rnd: u32,
-}
-
-impl Default for FmxVoiceState {
-    fn default() -> Self {
-        Self {
-            ph: [0; 6],
-            y1: [0; 6],
-            y2: [0; 6],
-            g: [0; 6],
-            env: [1 << 24; 6],
-            est: [0; 6],
-            peg: 0,
-            rnd: 1,
-        }
-    }
-}
-
-
-
-#[derive(Clone, Copy, Default)]
-pub struct SampleVoiceState {
-    pub zone: u16,
-    pub note: u8,
-    pub ph0: u32,
-    pub ph1: u32,
-    pub s0: i32,
-    pub s1: i32,
-    pub s2: i32,
-    pub s3: i32,
-    pub s5: i32,
-    pub s6: i32,
-    pub s7: i32,
-}
-
-#[derive(Clone, Copy)]
-pub struct PhysVoiceState {
-    pub slot: u8,
-    pub model: u8,
-}
-
-impl Default for PhysVoiceState {
-    fn default() -> Self {
-        Self {
-            slot: 0xFF,
-            model: 0xFF,
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-pub struct WseqVoiceState {
-    pub ph: [u32; 3],
-    pub s: [i32; 8],
-}
-
-impl Default for WseqVoiceState {
-    fn default() -> Self {
-        Self {
-            ph: [0; 3],
-            s: [0; 8],
-        }
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -1835,144 +1312,25 @@ impl ClipperSynth {
                             let note = v.note as f32 + 12.0 * (pitch_mul.log2());
                             let adsr = v.amp * gain;
                             let vel = ((v.target * 127.0).round() as u8).max(1);
-                            scratch[..chunk].fill(0.0);
-                            match engine {
-                                ClipperEngineId::Drawbar => drawbar_render_block(
-                                    &mut v.drawbar,
-                                    drawbar,
-                                    note,
-                                    sr,
-                                    adsr,
-                                    &mut drawbar_acc[..chunk],
-                                    &mut scratch[..chunk],
-                                ),
-                                ClipperEngineId::Trio => trio_render_block(
-                                    &mut v.trio,
-                                    &params,
-                                    note,
-                                    sr,
-                                    adsr,
-                                    &mut scratch[..chunk],
-                                ),
-                                ClipperEngineId::Wave => wave_render_block_model(
-                                    &mut v.wave,
-                                    &params,
-                                    note,
-                                    sr,
-                                    adsr,
-                                    filter_model,
-                                    &mut scratch[..chunk],
-                                ),
-                                ClipperEngineId::Juno => juno_render_block(
-                                    &mut v.juno,
-                                    &params,
-                                    note,
-                                    sr,
-                                    adsr,
-                                    &mut scratch[..chunk],
-                                ),
-                                ClipperEngineId::Vps => vps_render_block(
-                                    &mut v.vps,
-                                    &params,
-                                    note,
-                                    sr,
-                                    adsr,
-                                    &mut scratch[..chunk],
-                                ),
-                                ClipperEngineId::Terrain => terrain_render_block(
-                                    &mut v.terrain,
-                                    &params,
-                                    note,
-                                    sr,
-                                    adsr,
-                                    &mut scratch[..chunk],
-                                ),
-                                ClipperEngineId::Macro => macro_render_block(
-                                    &mut v.macro_osc,
-                                    macro_shared,
-                                    &params,
-                                    note,
-                                    sr,
-                                    adsr,
-                                    &mut scratch[..chunk],
-                                ),
-                                ClipperEngineId::Vector => vector_render_block_model(
-                                    &mut v.vector,
-                                    &params,
-                                    note,
-                                    sr,
-                                    adsr,
-                                    filter_model,
-                                    &mut scratch[..chunk],
-                                ),
-                                ClipperEngineId::Wseq => wseq_render_block(
-                                    &mut v.wseq,
-                                    &params,
-                                    note,
-                                    sr,
-                                    adsr,
-                                    &mut scratch[..chunk],
-                                ),
-                                ClipperEngineId::Phys => phys_render_block(
-                                    phys_arena,
-                                    &mut v.phys,
-                                    &params,
-                                    note,
-                                    vel,
-                                    sr,
-                                    adsr,
-                                    0,
-                                    &mut scratch[..chunk],
-                                ),
-                                ClipperEngineId::Sample => sample_render_block(
-                                    &mut v.sample,
-                                    &params,
-                                    note,
-                                    sr,
-                                    adsr,
-                                    &mut scratch[..chunk],
-                                ),
-                                ClipperEngineId::Grain => grain_render_block(
-                                    grain_arena,
-                                    &mut v.grain,
-                                    &params,
-                                    note,
-                                    sr,
-                                    adsr,
-                                    1,
-                                    !v.releasing,
-                                    &mut scratch[..chunk],
-                                ),
-                                ClipperEngineId::Hybrid => hybrid_render_block(
-                                    &mut v.hybrid,
-                                    &params,
-                                    note,
-                                    sr,
-                                    adsr,
-                                    !v.releasing,
-                                    &mut scratch[..chunk],
-                                ),
-                                ClipperEngineId::Fm6 => fm6_render_block(
-                                    fm6_part,
-                                    &mut v.fm6,
-                                    &params,
-                                    note,
-                                    sr,
-                                    adsr,
-                                    !v.releasing,
-                                    &mut scratch[..chunk],
-                                ),
-                                ClipperEngineId::Fmx => fmx_render_block(
-                                    &mut v.fmx,
-                                    &params,
-                                    note,
-                                    sr,
-                                    adsr,
-                                    !v.releasing,
-                                    &mut scratch[..chunk],
-                                ),
-                                _ => {}
-                            }
+                            dispatch::dispatch_render_ctl_voice(
+                                engine,
+                                v,
+                                &params,
+                                note,
+                                sr,
+                                adsr,
+                                vel,
+                                v.releasing,
+                                filter_model,
+                                chunk,
+                                phys_arena,
+                                grain_arena,
+                                fm6_part,
+                                drawbar,
+                                drawbar_acc,
+                                macro_shared,
+                                scratch,
+                            );
                             for i in 0..chunk {
                                 left[off + i] += scratch[i];
                                 right[off + i] += scratch[i];
@@ -2037,90 +1395,21 @@ impl ClipperSynth {
                 if n > MAX_CLIPPER_BLOCK {
                     continue;
                 }
-                self.scratch[..n].fill(0.0);
-                match self.engine {
-                    ClipperEngineId::Lofi => lofi_render_block(
-                        &mut v.lofi,
-                        &self.params,
-                        note,
-                        ctx.pitch_mul,
-                        sr,
-                        adsr,
-                        &mut self.scratch[..n],
-                    ),
-                    ClipperEngineId::Noise => noise_render_block(
-                        &mut v.noise,
-                        &self.params,
-                        note,
-                        sr,
-                        adsr,
-                        &mut self.scratch[..n],
-                    ),
-                    ClipperEngineId::Acid => acid_render_block(
-                        &mut v.acid,
-                        &self.params,
-                        note,
-                        sr,
-                        adsr,
-                        &mut self.scratch[..n],
-                    ),
-                    ClipperEngineId::Analog => analog_render_block_model(
-                        &mut v.analog,
-                        &self.params,
-                        note,
-                        sr,
-                        adsr,
-                        self.filter_model,
-                        &mut self.scratch[..n],
-                    ),
-                    ClipperEngineId::Strings => strings_render_block(
-                        &mut v.strings,
-                        &self.strings_lfo,
-                        &self.params,
-                        note,
-                        sr,
-                        adsr,
-                        &mut self.scratch[..n],
-                    ),
-                    ClipperEngineId::Phase => phase_render_block(
-                        &mut v.phase,
-                        &self.params,
-                        note,
-                        sr,
-                        adsr,
-                        v.amp,
-                        &mut self.scratch[..n],
-                    ),
-                    ClipperEngineId::Digital => digital_render_block(
-                        &mut v.digital,
-                        &self.params,
-                        note,
-                        sr,
-                        adsr,
-                        &mut self.scratch[..n],
-                    ),
-                    ClipperEngineId::Formant => formant_render_block(
-                        &mut v.formant,
-                        &mut self.formant_nz,
-                        &self.params,
-                        note,
-                        sr,
-                        adsr,
-                        &mut self.scratch[..n],
-                    ),
-                    ClipperEngineId::Drawbar
-                    | ClipperEngineId::Trio
-                    | ClipperEngineId::Wave
-                    | ClipperEngineId::Juno
-                    | ClipperEngineId::Vps
-                    | ClipperEngineId::Terrain
-                    | ClipperEngineId::Macro
-                    | ClipperEngineId::Vector
-                    | ClipperEngineId::Wseq
-                    | ClipperEngineId::Phys
-                    | ClipperEngineId::Sample | ClipperEngineId::Grain | ClipperEngineId::Hybrid | ClipperEngineId::Fm6 | ClipperEngineId::Fmx => {}
-                    _ => {}
-                }
+                dispatch::dispatch_render_block_voice(
+                    self.engine,
+                    v,
+                    &self.params,
+                    note,
+                    ctx.pitch_mul,
+                    sr,
+                    adsr,
+                    v.amp,
+                    self.filter_model,
+                    &self.strings_lfo,
+                    &mut self.formant_nz,
+                    n,
+                    &mut self.scratch,
+                );
                 for i in 0..n {
                     left[i] += self.scratch[i];
                     right[i] += self.scratch[i];
