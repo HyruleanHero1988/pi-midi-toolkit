@@ -383,6 +383,10 @@ pub struct NativeModel {
     pub env_decay: f32,
     /// Global ADSR sustain level (0..1). 1.0 = classic attack/release hold.
     pub env_sustain: f32,
+    /// Per-stage pitch drifts (0..1, center 0.5 = unison, ±12 st at ends).
+    pub attack_drift: f32,
+    pub decay_drift: f32,
+    pub sustain_drift: f32,
     /// Release pitch glide. 0.5 is no drift; above rises, below falls (±12 st).
     pub release_drift: f32,
     /// Wavetable stereo width. 0 = dual-mono, 1 = A/B split plus keyboard pan.
@@ -898,6 +902,9 @@ impl NativeModel {
             synth_params: [0.5, 0.5, 0.8, 0.05, 0.3],
             env_decay: 0.35,
             env_sustain: 1.0,
+            attack_drift: 0.5,
+            decay_drift: 0.5,
+            sustain_drift: 0.5,
             release_drift: 0.5,
             synth_width: 0.6,
             synth_slider_tap: None,
@@ -3702,6 +3709,9 @@ impl NativeModel {
         self.synth_params = [s.morph, s.tone, s.level, s.attack, s.release];
         self.env_decay = s.env_decay.clamp(0.0, 1.0);
         self.env_sustain = s.env_sustain.clamp(0.0, 1.0);
+        self.attack_drift = s.attack_drift.clamp(0.0, 1.0);
+        self.decay_drift = s.decay_drift.clamp(0.0, 1.0);
+        self.sustain_drift = s.sustain_drift.clamp(0.0, 1.0);
         self.release_drift = s.release_drift.clamp(0.0, 1.0);
         self.synth_width = s.synth_width.clamp(0.0, 1.0);
         self.drum_level = s.drum_level.clamp(0.0, 1.0);
@@ -3935,6 +3945,9 @@ impl NativeModel {
         outbox.synth("decay", self.env_decay);
         outbox.synth("sustain_level", self.env_sustain);
         outbox.synth("release", self.synth_params[4]);
+        outbox.synth("attack_drift", self.attack_drift);
+        outbox.synth("decay_drift", self.decay_drift);
+        outbox.synth("sustain_drift", self.sustain_drift);
         outbox.synth("release_drift", self.release_drift);
         outbox.synth("vibrato_always", self.vibrato_always);
         outbox.synth("vibrato_depth", self.vibrato_depth / 2.0);
@@ -3983,6 +3996,9 @@ impl NativeModel {
             env_decay: self.env_decay,
             env_sustain: self.env_sustain,
             release: self.synth_params[4],
+            attack_drift: self.attack_drift,
+            decay_drift: self.decay_drift,
+            sustain_drift: self.sustain_drift,
             release_drift: self.release_drift,
             synth_width: self.synth_width,
             morph_a: self.morph_a,
@@ -8127,14 +8143,14 @@ impl NativeModel {
             0 => self.synth_params[0],
             1 => self.synth_params[1],
             2 => self.synth_params[2],
-            3 => self.release_drift,
-            4 => self.synth_width,
+            3 => self.synth_width,
             _ => 0.0,
         }
     }
 
     fn synth_slider_neutral(index: usize) -> f32 {
-        if index == 3 { 0.5 } else { 0.0 }
+        let _ = index;
+        0.0
     }
 
     fn fm_slider_value(&self, index: usize) -> f32 {
@@ -8149,17 +8165,22 @@ impl NativeModel {
     fn env_slider_value(&self, index: usize) -> f32 {
         match index % Layout::ENV_SLIDER_COUNT {
             0 => self.synth_params[3],
-            1 => self.env_decay,
-            2 => self.env_sustain,
-            _ => self.synth_params[4],
+            1 => self.attack_drift,
+            2 => self.env_decay,
+            3 => self.decay_drift,
+            4 => self.env_sustain,
+            5 => self.sustain_drift,
+            6 => self.synth_params[4],
+            _ => self.release_drift,
         }
     }
 
     fn env_slider_neutral(index: usize) -> f32 {
         match index % Layout::ENV_SLIDER_COUNT {
             0 => 0.05,
-            1 => 0.0,
-            2 => 1.0,
+            1 | 3 | 5 | 7 => 0.5,
+            2 => 0.0,
+            4 => 1.0,
             _ => 0.3,
         }
     }
@@ -8295,15 +8316,6 @@ impl NativeModel {
                 self.status_line = format!("{} {:.2}", Self::SYNTH_PARAM_NAMES[index], value);
             }
             3 => {
-                if !Self::accept_slider_value(self.release_drift, value, moving) {
-                    return;
-                }
-                self.release_drift = value;
-                outbox.synth("release_drift", value);
-                let semis = jambox_core::release_drift_semis(value);
-                self.status_line = format!("release drift {semis:+.1} st");
-            }
-            4 => {
                 if !Self::accept_slider_value(self.synth_width, value, moving) {
                     return;
                 }
@@ -10337,19 +10349,43 @@ impl NativeModel {
                 self.status_line = format!("ATTACK {:.2}", t);
             }
             1 => {
+                self.attack_drift = t;
+                outbox.synth("attack_drift", t);
+                let semis = jambox_core::pitch_drift_semis(t);
+                self.status_line = format!("A DRIFT {semis:+.1} st");
+            }
+            2 => {
                 self.env_decay = t;
                 outbox.synth("decay", t);
                 self.status_line = format!("DECAY {:.2}", t);
             }
-            2 => {
+            3 => {
+                self.decay_drift = t;
+                outbox.synth("decay_drift", t);
+                let semis = jambox_core::pitch_drift_semis(t);
+                self.status_line = format!("D DRIFT {semis:+.1} st");
+            }
+            4 => {
                 self.env_sustain = t;
                 outbox.synth("sustain_level", t);
                 self.status_line = format!("SUSTAIN {:.2}", t);
             }
-            _ => {
+            5 => {
+                self.sustain_drift = t;
+                outbox.synth("sustain_drift", t);
+                let semis = jambox_core::pitch_drift_semis(t);
+                self.status_line = format!("S DRIFT {semis:+.1} st");
+            }
+            6 => {
                 self.synth_params[4] = t;
                 outbox.synth("release", t);
                 self.status_line = format!("RELEASE {:.2}", t);
+            }
+            _ => {
+                self.release_drift = t;
+                outbox.synth("release_drift", t);
+                let semis = jambox_core::pitch_drift_semis(t);
+                self.status_line = format!("R DRIFT {semis:+.1} st");
             }
         }
         self.mark_dirty();
@@ -12599,6 +12635,13 @@ impl NativeModel {
         outbox.synth("decay", self.env_decay);
         outbox.synth("sustain_level", self.env_sustain);
         outbox.synth("release", self.synth_params[4]);
+        self.attack_drift = 0.5;
+        self.decay_drift = 0.5;
+        self.sustain_drift = 0.5;
+        self.release_drift = 0.5;
+        outbox.synth("attack_drift", self.attack_drift);
+        outbox.synth("decay_drift", self.decay_drift);
+        outbox.synth("sustain_drift", self.sustain_drift);
         outbox.synth("release_drift", self.release_drift);
         self.push_vibrato_params(outbox);
         self.sync_wave_bank();

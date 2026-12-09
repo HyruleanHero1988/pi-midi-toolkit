@@ -41,6 +41,10 @@ struct Voice {
     bend_target_semis: f32,
     /// Seconds since note-off. Drives the release pitch glide.
     release_age: f32,
+    /// Seconds into attack (while gated and not peaked).
+    attack_age: f32,
+    /// Seconds since envelope peak (decay → sustain while gated).
+    decay_age: f32,
     /// Baked release glide for a pad / SEQ take. `None` follows the live slider.
     release_drift_semis: Option<f32>,
     /// Held by CC64 after note-off until the pedal lifts.
@@ -70,6 +74,8 @@ impl Voice {
             bend_semis: 0.0,
             bend_target_semis: 0.0,
             release_age: 0.0,
+            attack_age: 0.0,
+            decay_age: 0.0,
             release_drift_semis: None,
             pedal: false,
         }
@@ -93,6 +99,12 @@ pub struct VoiceContext {
     pub wheel_mul: f32,
     /// Signed semitones reached at the end of the release (0 = no glide).
     pub release_drift_semis: f32,
+    /// Attack: start offset semis, glides to 0 over attack_sec.
+    pub attack_drift_semis: f32,
+    /// Decay: glides 0 → this over decay_sec after peak.
+    pub decay_drift_semis: f32,
+    /// Sustain: steady detune while gated past decay.
+    pub sustain_drift_semis: f32,
     /// Seconds in this render span — used to slew per-voice Kaoss bend.
     pub bend_slew_dt: f32,
     pub attack_sec: f32,
@@ -241,6 +253,8 @@ impl VoicePool {
             v.bend_semis = 0.0;
             v.bend_target_semis = 0.0;
             v.release_age = 0.0;
+            v.attack_age = 0.0;
+            v.decay_age = 0.0;
             v.release_drift_semis = drift_semis;
             v.pedal = false;
             return;
@@ -268,6 +282,8 @@ impl VoicePool {
             bend_semis: 0.0,
             bend_target_semis: 0.0,
             release_age: 0.0,
+            attack_age: 0.0,
+            decay_age: 0.0,
             release_drift_semis: drift_semis,
             pedal: false,
         };
@@ -522,16 +538,21 @@ impl VoicePool {
             audible = true;
             v.bend_semis =
                 crate::kaoss::slew_bend(v.bend_semis, v.bend_target_semis, ctx.bend_slew_dt);
-            let (mut phase_inc, inc_step, release_age) = phase_inc_span(
+            let (mut phase_inc, inc_step, attack_age, decay_age, release_age) = phase_inc_span(
                 v.note,
                 v.bend_semis,
                 v.releasing,
+                v.env_peaked,
                 v.recorded,
+                v.attack_age,
+                v.decay_age,
                 v.release_age,
                 v.release_drift_semis,
                 &ctx,
                 n,
             );
+            v.attack_age = attack_age;
+            v.decay_age = decay_age;
             v.release_age = release_age;
             let use_lfo = !v.recorded && ctx.tone_lfo_amount > 0.01;
             // Recorded takes keep their baked tone; only live hits get velocity→timbre.
@@ -649,16 +670,21 @@ impl VoicePool {
             };
             audible = true;
             v.bend_semis = crate::kaoss::slew_bend(v.bend_semis, v.bend_target_semis, ctx.bend_slew_dt);
-            let (mut phase_inc, inc_step, release_age) = phase_inc_span(
+            let (mut phase_inc, inc_step, attack_age, decay_age, release_age) = phase_inc_span(
                 v.note,
                 v.bend_semis,
                 v.releasing,
+                v.env_peaked,
                 v.recorded,
+                v.attack_age,
+                v.decay_age,
                 v.release_age,
                 v.release_drift_semis,
                 &ctx,
                 n,
             );
+            v.attack_age = attack_age;
+            v.decay_age = decay_age;
             v.release_age = release_age;
             let use_lfo = !v.recorded && ctx.tone_lfo_amount > 0.01;
             let static_tone = if v.recorded {
@@ -776,16 +802,21 @@ impl VoicePool {
             };
             audible = true;
             v.bend_semis = crate::kaoss::slew_bend(v.bend_semis, v.bend_target_semis, ctx.bend_slew_dt);
-            let (mut phase_inc, inc_step, release_age) = phase_inc_span(
+            let (mut phase_inc, inc_step, attack_age, decay_age, release_age) = phase_inc_span(
                 v.note,
                 v.bend_semis,
                 v.releasing,
+                v.env_peaked,
                 v.recorded,
+                v.attack_age,
+                v.decay_age,
                 v.release_age,
                 v.release_drift_semis,
                 &ctx,
                 n,
             );
+            v.attack_age = attack_age;
+            v.decay_age = decay_age;
             v.release_age = release_age;
             let use_lfo = !v.recorded && ctx.tone_lfo_amount > 0.01;
             let static_tone = if v.recorded {
@@ -950,46 +981,95 @@ pub fn drift_ratio(age: f32, release_sec: f32, drift_semis: f32) -> f32 {
     semis_to_ratio(drift_semis * t)
 }
 
-/// Map a DRIFT slider (0..1, center 0.5) to ±12 semitones.
+/// Map a bipolar DRIFT slider (0..1, center 0.5) to ±12 semitones.
 pub fn release_drift_semis(unit: f32) -> f32 {
+    pitch_drift_semis(unit)
+}
+
+/// Map a bipolar drift slider (0..1, center 0.5) to ±12 semitones.
+pub fn pitch_drift_semis(unit: f32) -> f32 {
     (unit.clamp(0.0, 1.0) - 0.5) * 24.0
+}
+
+/// Per-stage pitch ratio for ADSR pitch drifts (mutually exclusive by stage).
+pub fn stage_pitch_ratio(
+    releasing: bool,
+    env_peaked: bool,
+    attack_age: f32,
+    decay_age: f32,
+    release_age: f32,
+    release_drift_semis: f32,
+    ctx: &VoiceContext,
+) -> f32 {
+    if releasing {
+        return drift_ratio(release_age, ctx.release_sec, release_drift_semis);
+    }
+    if !env_peaked {
+        let a = ctx.attack_drift_semis;
+        if a.abs() < 0.001 {
+            return 1.0;
+        }
+        let t = (attack_age / ctx.attack_sec.max(0.02)).clamp(0.0, 1.0);
+        return semis_to_ratio(a * (1.0 - t));
+    }
+    if decay_age < ctx.decay_sec.max(0.02) {
+        let d = ctx.decay_drift_semis;
+        if d.abs() < 0.001 {
+            return 1.0;
+        }
+        let t = (decay_age / ctx.decay_sec.max(0.02)).clamp(0.0, 1.0);
+        return semis_to_ratio(d * t);
+    }
+    semis_to_ratio(ctx.sustain_drift_semis)
 }
 
 /// Phase increment at the start of the block, and how much it changes per sample.
 ///
 /// A releasing live note uses its latched bend instead of the channel wheel, then
-/// adds the release glide. Held notes keep wheel × vibrato × per-voice bend.
+/// adds the release glide. Held notes keep wheel × vibrato × per-voice bend and
+/// optional A/D/S stage pitch drifts.
 fn phase_inc_span(
     note: u8,
     bend_semis: f32,
     releasing: bool,
+    env_peaked: bool,
     recorded: bool,
+    attack_age: f32,
+    decay_age: f32,
     release_age: f32,
     baked_drift_semis: Option<f32>,
     ctx: &VoiceContext,
     n: usize,
-) -> (f64, f64, f32) {
+) -> (f64, f64, f32, f32, f32) {
     let sr = ctx.sample_rate.max(8000.0);
     let n = n.max(1);
     let dt = n as f32 / sr;
     let base = midi_to_hz(note) * TABLE_SIZE as f64 / sr as f64;
     let voice = semis_to_ratio(bend_semis);
     let wheel = ctx.wheel_mul.max(0.05);
-    let drift_semis = if recorded {
+    let release_semis = if recorded {
         baked_drift_semis.unwrap_or(ctx.release_drift_semis)
     } else {
         ctx.release_drift_semis
     };
-    let drift0 = if releasing {
-        drift_ratio(release_age, ctx.release_sec, drift_semis)
-    } else {
-        1.0
-    };
-    let drift1 = if releasing {
-        drift_ratio(release_age + dt, ctx.release_sec, drift_semis)
-    } else {
-        1.0
-    };
+    let drift0 = stage_pitch_ratio(
+        releasing,
+        env_peaked,
+        attack_age,
+        decay_age,
+        release_age,
+        release_semis,
+        ctx,
+    );
+    let drift1 = stage_pitch_ratio(
+        releasing,
+        env_peaked,
+        attack_age + dt,
+        decay_age + dt,
+        release_age + dt,
+        release_semis,
+        ctx,
+    );
     let body = if releasing && !recorded {
         ctx.pitch_mul / wheel
     } else {
@@ -1002,8 +1082,14 @@ fn phase_inc_span(
     } else {
         0.0
     };
-    let age = if releasing { release_age + dt } else { release_age };
-    (inc0, step, age)
+    let (aa, da, ra) = if releasing {
+        (attack_age, decay_age, release_age + dt)
+    } else if !env_peaked {
+        (attack_age + dt, 0.0, release_age)
+    } else {
+        (attack_age, decay_age + dt, release_age)
+    };
+    (inc0, step, aa, da, ra)
 }
 
 #[inline]
@@ -1028,6 +1114,9 @@ mod tests {
             pitch_mul: 1.0,
             wheel_mul: 1.0,
             release_drift_semis: 0.0,
+            attack_drift_semis: 0.0,
+            decay_drift_semis: 0.0,
+            sustain_drift_semis: 0.0,
             bend_slew_dt: 0.0,
             attack_sec: 0.002,
             decay_sec: 0.050,
@@ -1233,6 +1322,19 @@ mod tests {
             (ratio - 2.0).abs() < 0.25,
             "octave bend should survive note-off, crossings {za} vs {zb}"
         );
+    }
+
+    #[test]
+    fn attack_drift_glides_into_unison() {
+        let mut ctx = ctx();
+        ctx.attack_sec = 0.1;
+        ctx.attack_drift_semis = 12.0;
+        let start = stage_pitch_ratio(false, false, 0.0, 0.0, 0.0, 0.0, &ctx);
+        let mid = stage_pitch_ratio(false, false, 0.05, 0.0, 0.0, 0.0, &ctx);
+        let end = stage_pitch_ratio(false, false, 0.1, 0.0, 0.0, 0.0, &ctx);
+        assert!((start - 2.0).abs() < 1e-3, "attack start +12 st, got {start}");
+        assert!(mid > 1.2 && mid < 1.8, "mid glide, got {mid}");
+        assert!((end - 1.0).abs() < 1e-3, "attack end unison, got {end}");
     }
 
     #[test]

@@ -384,6 +384,8 @@ struct FmVoice {
     /// Wheel semitones captured at note-off so the tail does not spring home.
     bend_semis: f32,
     release_age: f32,
+    attack_age: f32,
+    decay_age: f32,
     pedal: bool,
     /// Current sounding pitch (MIDI note float) while gliding in mono mode.
     glide_note: f32,
@@ -410,6 +412,8 @@ impl FmVoice {
             age: 0,
             bend_semis: 0.0,
             release_age: 0.0,
+            attack_age: 0.0,
+            decay_age: 0.0,
             pedal: false,
             glide_note: 0.0,
         }
@@ -650,6 +654,8 @@ impl FmSynth {
             v.age = self.serial;
             v.bend_semis = 0.0;
             v.release_age = 0.0;
+            v.attack_age = 0.0;
+            v.decay_age = 0.0;
             v.pedal = false;
             v.glide_note = note as f32;
             return;
@@ -675,6 +681,8 @@ impl FmSynth {
             age: self.serial,
             bend_semis: 0.0,
             release_age: 0.0,
+            attack_age: 0.0,
+            decay_age: 0.0,
             pedal: false,
             glide_note: note as f32,
         };
@@ -818,6 +826,9 @@ impl FmSynth {
             pitch_mul,
             wheel_mul: 1.0,
             release_drift_semis: 0.0,
+            attack_drift_semis: 0.0,
+            decay_drift_semis: 0.0,
+            sustain_drift_semis: 0.0,
             bend_slew_dt: 0.0,
             attack_sec: 0.0,
             decay_sec: 0.0,
@@ -915,23 +926,33 @@ impl FmSynth {
             } else {
                 pitch_mul
             };
-            let drift0 = if v.releasing {
-                crate::voice::drift_ratio(v.release_age, ctx.release_sec, ctx.release_drift_semis)
-            } else {
-                1.0
-            };
+            let env_peaked = v.peaked.iter().any(|&p| p);
             let block_dt = n as f32 / sr;
-            let drift1 = if v.releasing {
-                crate::voice::drift_ratio(
-                    v.release_age + block_dt,
-                    ctx.release_sec,
-                    ctx.release_drift_semis,
-                )
-            } else {
-                1.0
-            };
+            let drift0 = crate::voice::stage_pitch_ratio(
+                v.releasing,
+                env_peaked,
+                v.attack_age,
+                v.decay_age,
+                v.release_age,
+                ctx.release_drift_semis,
+                &ctx,
+            );
+            let drift1 = crate::voice::stage_pitch_ratio(
+                v.releasing,
+                env_peaked,
+                v.attack_age + block_dt,
+                v.decay_age + block_dt,
+                v.release_age + block_dt,
+                ctx.release_drift_semis,
+                &ctx,
+            );
             if v.releasing {
                 v.release_age += block_dt;
+            } else if !env_peaked {
+                v.attack_age += block_dt;
+                v.decay_age = 0.0;
+            } else {
+                v.decay_age += block_dt;
             }
             let mut scale = (body * voice * drift0).max(0.01);
             let scale_end = (body * voice * drift1).max(0.01);
@@ -1224,6 +1245,9 @@ mod tests {
             pitch_mul: 1.0,
             wheel_mul: 1.0,
             release_drift_semis: 0.0,
+            attack_drift_semis: 0.0,
+            decay_drift_semis: 0.0,
+            sustain_drift_semis: 0.0,
             bend_slew_dt: 0.0,
             attack_sec: 0.0,
             decay_sec: 0.0,

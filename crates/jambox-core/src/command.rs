@@ -60,6 +60,12 @@ pub enum SynthParam {
     /// 0..1 sustain *level* after decay (not the sustain pedal — see [`Self::Sustain`]).
     SustainLevel,
     Release,
+    /// 0..1, center 0.5. Attack starts this far (semitones) and glides to unison.
+    AttackDrift,
+    /// 0..1, center 0.5. Glides 0 → this during decay after envelope peak.
+    DecayDrift,
+    /// 0..1, center 0.5. Steady detune while sustaining.
+    SustainDrift,
     /// 0..1, center 0.5. Each note glides this far in semitones across its release.
     /// 0 = −12 st, 0.5 = none, 1 = +12 st.
     ReleaseDrift,

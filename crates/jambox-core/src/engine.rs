@@ -313,6 +313,9 @@ pub struct JamboxEngine {
     bend_target_semis: f32,
     /// Signed semitones a note glides across its release. 0 keeps the pitch.
     release_drift_semis: f32,
+    attack_drift_semis: f32,
+    decay_drift_semis: f32,
+    sustain_drift_semis: f32,
     clip_emit: EmitMode,
     kaoss_emit: EmitMode,
     arp_emit: EmitMode,
@@ -532,6 +535,9 @@ impl JamboxEngine {
             bend_semis: 0.0,
             bend_target_semis: 0.0,
             release_drift_semis: 0.0,
+            attack_drift_semis: 0.0,
+            decay_drift_semis: 0.0,
+            sustain_drift_semis: 0.0,
             clip_emit: EmitMode::Both,
             kaoss_emit: EmitMode::Local,
             arp_emit: EmitMode::Both,
@@ -1058,6 +1064,9 @@ impl JamboxEngine {
             bend_semis,
             bend_target_semis,
             release_drift_semis,
+            attack_drift_semis,
+            decay_drift_semis,
+            sustain_drift_semis,
             ..
         } = self;
 
@@ -1089,6 +1098,9 @@ impl JamboxEngine {
             pitch_mul,
             wheel_mul,
             release_drift_semis: *release_drift_semis,
+            attack_drift_semis: *attack_drift_semis,
+            decay_drift_semis: *decay_drift_semis,
+            sustain_drift_semis: *sustain_drift_semis,
             bend_slew_dt: dt,
             attack_sec: *attack_sec,
             decay_sec: *decay_sec,
@@ -2108,8 +2120,17 @@ impl JamboxEngine {
             SynthParam::Release => {
                 self.release_sec = map_exp_time(unit, RELEASE_SEC_MIN, RELEASE_SEC_MAX)
             }
+            SynthParam::AttackDrift => {
+                self.attack_drift_semis = crate::voice::pitch_drift_semis(unit);
+            }
+            SynthParam::DecayDrift => {
+                self.decay_drift_semis = crate::voice::pitch_drift_semis(unit);
+            }
+            SynthParam::SustainDrift => {
+                self.sustain_drift_semis = crate::voice::pitch_drift_semis(unit);
+            }
             SynthParam::ReleaseDrift => {
-                self.release_drift_semis = crate::voice::release_drift_semis(unit);
+                self.release_drift_semis = crate::voice::pitch_drift_semis(unit);
             }
             SynthParam::VibratoDepth => self.vib_depth_semis = unit * 2.0,
             SynthParam::VibratoRate => self.vib_rate_hz = 1.0 + unit * 8.0,
