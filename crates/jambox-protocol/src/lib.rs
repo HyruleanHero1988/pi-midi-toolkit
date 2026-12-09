@@ -187,6 +187,14 @@ pub enum Request {
         max_secs: f32,
     },
     TrackPreviewStop,
+    /// Bounce the post-master stereo mix to a WAV on the library path.
+    /// Control thread opens the file; audio only fills a lock-free ring.
+    RecordStart {
+        path: String,
+        #[serde(default = "default_record_max_secs")]
+        max_secs: f32,
+    },
+    RecordStop,
     /// Decode a library track into a DJ deck's RAM (engine worker thread).
     /// An empty `path` ejects the deck.
     DjLoad {
@@ -419,6 +427,10 @@ pub enum Request {
 
 fn default_preview_secs() -> f32 {
     30.0
+}
+
+fn default_record_max_secs() -> f32 {
+    30.0 * 60.0
 }
 
 const fn default_velocity() -> u8 {
@@ -672,6 +684,12 @@ pub struct StatusReply {
     /// A Library track preview is playing (PREVIEW shows STOP).
     #[serde(default)]
     pub preview_playing: bool,
+    /// LIBRARY bounce is armed / writing a WAV.
+    #[serde(default)]
+    pub recording: bool,
+    /// Seconds written so far for the active (or just-finished) bounce.
+    #[serde(default)]
+    pub record_secs: f32,
 }
 
 /// Slow-changing per-deck facts. Re-fetch when [`DjStatusReply::info_gen`] moves.

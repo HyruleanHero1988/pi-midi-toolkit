@@ -25,6 +25,7 @@ use tracing::{info, warn};
 
 use crate::bus::{AudioSide, StatusPacket};
 use crate::capture::CaptureRing;
+use crate::record::RecordTap;
 use crate::scope::ScopeTap;
 
 /// Conservative first explicit period; architecture primary target is 512.
@@ -210,6 +211,7 @@ struct RenderState {
     input_r: Vec<f32>,
     capture: Arc<CaptureRing>,
     scope: Arc<ScopeTap>,
+    record: Arc<RecordTap>,
     touch_scratch: [LatestTouch; MAX_TOUCH_VOICES + 3],
     peak_micros: u32,
     xruns: u64,
@@ -240,6 +242,7 @@ impl RenderState {
         channels: u16,
         capture: Arc<CaptureRing>,
         scope: Arc<ScopeTap>,
+        record: Arc<RecordTap>,
     ) -> Self {
         let mut engine = JamboxEngine::with_bank(sample_rate as f64, bank);
         engine.sync_fx_slots();
@@ -254,6 +257,7 @@ impl RenderState {
             input_r: vec![0.0; SCRATCH_FRAMES],
             capture,
             scope,
+            record,
             touch_scratch: [LatestTouch {
                 owner: 0,
                 x: 0.0,
@@ -413,6 +417,7 @@ pub fn spawn_output(
     health: Arc<AudioHealth>,
     capture: Arc<CaptureRing>,
     scope: Arc<ScopeTap>,
+    record: Arc<RecordTap>,
     running: Arc<AtomicBool>,
 ) {
     health.set_output_filter(&filter);
@@ -426,6 +431,7 @@ pub fn spawn_output(
                 health,
                 capture,
                 scope,
+                record,
                 running,
             )
         });
@@ -438,6 +444,7 @@ fn supervisor(
     health: Arc<AudioHealth>,
     capture: Arc<CaptureRing>,
     scope: Arc<ScopeTap>,
+    record: Arc<RecordTap>,
     running: Arc<AtomicBool>,
 ) {
     let mut pending_audio = Some(audio);
@@ -496,6 +503,7 @@ fn supervisor(
                     channels,
                     Arc::clone(&capture),
                     Arc::clone(&scope),
+                    Arc::clone(&record),
                 )));
                 state.as_mut().expect("state just inserted")
             }
@@ -874,6 +882,7 @@ fn callback_body<S: Copy>(
             input_r[i] = (input_r[i] * gain).clamp(-1.0, 1.0);
         }
         state.scope.push_channels(input_l, input_r);
+        state.record.push_channels(input_l, input_r);
         for (i, frame_out) in data.chunks_mut(channels).enumerate() {
             let l = block_sample(input_l, i);
             let r = block_sample(input_r, i);
@@ -930,6 +939,7 @@ fn callback_body<S: Copy>(
 
     let (left, right) = state.engine.last_stereo();
     state.scope.push_channels(left, right);
+    state.record.push_channels(left, right);
     for (i, frame_out) in data.chunks_mut(channels).enumerate() {
         let l = block_sample(left, i);
         let r = block_sample(right, i);

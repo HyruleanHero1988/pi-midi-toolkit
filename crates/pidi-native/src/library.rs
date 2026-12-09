@@ -100,12 +100,22 @@ pub struct LibraryState {
     pub ram: TrackRamLoader,
     pub delete_armed: bool,
     local_root: PathBuf,
-    /// USB → library copy running on its own thread.
+    /// USB → library (or library → USB) copy running on its own thread.
     copy_job: Option<CopyJob>,
-    /// The running job is COPY ALL (vs. a single COPY).
+    /// The running job is COPY/EXPORT ALL (vs. a single file).
     copy_all_job: bool,
+    /// True when the job is library → USB (EXPORT).
+    export_job: bool,
     /// Engine reports a preview playing.
     engine_previewing: bool,
+    /// Engine reports LIBRARY bounce recording.
+    engine_recording: bool,
+    /// Last engine recording flag (edge-detect finish).
+    last_engine_recording: bool,
+    /// REC tapped; STOP shows before status catches up.
+    record_requested: Option<Instant>,
+    /// STOP tapped; ignore a stale "recording" from status briefly.
+    record_stopped: Option<Instant>,
     /// PREVIEW tapped; STOP shows before the engine has decoded and started.
     preview_requested: Option<Instant>,
     /// STOP tapped; ignore a stale "playing" from status for a moment.
@@ -127,6 +137,10 @@ const PREVIEW_SECS: f32 = 25.0;
 const PREVIEW_START_GRACE: Duration = Duration::from_secs(3);
 /// Status can lag a STOP by a frame or two.
 const PREVIEW_STOP_GRACE: Duration = Duration::from_millis(600);
+const RECORD_START_GRACE: Duration = Duration::from_secs(2);
+const RECORD_STOP_GRACE: Duration = Duration::from_millis(600);
+/// Audio-only bounce cap (matches engine default).
+const RECORD_MAX_SECS: f32 = 30.0 * 60.0;
 const MB: u64 = 1024 * 1024;
 
 impl LibraryState {
@@ -148,7 +162,12 @@ impl LibraryState {
             local_root,
             copy_job: None,
             copy_all_job: false,
+            export_job: false,
             engine_previewing: false,
+            engine_recording: false,
+            last_engine_recording: false,
+            record_requested: None,
+            record_stopped: None,
             preview_requested: None,
             preview_stopped: None,
             lib_index: HashMap::new(),
@@ -438,6 +457,8 @@ impl LibraryState {
             1 => {
                 if self.copy_job.is_some() {
                     self.cancel_copy();
+                } else if self.source == LibrarySource::Local {
+                    self.export_all();
                 } else {
                     self.copy_all();
                 }
@@ -445,8 +466,20 @@ impl LibraryState {
             2 => self.cycle_sort(),
             3 => self.eject_pressed(),
             4 => self.toggle_source(),
-            5 => self.copy_selected(),
-            6 => self.load_selected_to_ram(),
+            5 => {
+                if self.source == LibrarySource::Local {
+                    self.export_selected();
+                } else {
+                    self.copy_selected();
+                }
+            }
+            6 => {
+                if self.recording() {
+                    self.stop_record(outbox);
+                } else {
+                    self.start_record(outbox);
+                }
+            }
             7 => {
                 if self.source != LibrarySource::Local {
                     self.delete_armed = false;
@@ -517,8 +550,80 @@ impl LibraryState {
                 .is_some_and(|at| at.elapsed() < PREVIEW_START_GRACE)
     }
 
+    /// Returns true when a bounce just finished (status falling edge).
+    pub fn set_engine_recording(&mut self, recording: bool) -> bool {
+        let finished = self.last_engine_recording && !recording;
+        self.engine_recording = recording;
+        self.last_engine_recording = recording;
+        if recording {
+            self.record_requested = None;
+        }
+        if finished {
+            self.record_stopped = None;
+            self.on_record_finished();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Slot 6 shows STOP while bouncing the master mix.
+    pub fn recording(&self) -> bool {
+        if self
+            .record_stopped
+            .is_some_and(|at| at.elapsed() < RECORD_STOP_GRACE)
+        {
+            return false;
+        }
+        self.engine_recording
+            || self
+                .record_requested
+                .is_some_and(|at| at.elapsed() < RECORD_START_GRACE)
+    }
+
+    pub fn start_record(&mut self, outbox: &mut Outbox) {
+        if self.recording() {
+            return;
+        }
+        if self.copy_job.is_some() || self.ejecting() {
+            self.status_line = "finish copy/eject first".into();
+            return;
+        }
+        let _ = fs::create_dir_all(&self.local_root);
+        let name = format!("rec-{}.wav", record_stamp());
+        let path = self.local_root.join(&name);
+        outbox.record_start(&path, RECORD_MAX_SECS);
+        self.status_line = format!("REC {name}");
+        self.record_requested = Some(Instant::now());
+        self.record_stopped = None;
+        if self.source == LibrarySource::Local {
+            // New file appears after stop; keep status clear for now.
+        }
+    }
+
+    pub fn stop_record(&mut self, outbox: &mut Outbox) {
+        outbox.record_stop();
+        self.status_line = "REC stop — writing…".into();
+        self.record_requested = None;
+        self.record_stopped = Some(Instant::now());
+    }
+
+    /// After engine status clears recording, rescan so the new WAV is listed.
+    pub fn on_record_finished(&mut self) {
+        self.status_line = "REC saved to library — EJECT before removing USB".into();
+        if self.source == LibrarySource::Local {
+            self.rescan();
+        } else {
+            self.refresh_lib_index();
+        }
+    }
+
     pub fn copy_running(&self) -> bool {
         self.copy_job.is_some()
+    }
+
+    pub fn exporting(&self) -> bool {
+        self.export_job && self.copy_job.is_some()
     }
 
     pub fn copy_cancelling(&self) -> bool {
@@ -575,6 +680,7 @@ impl LibraryState {
             return;
         }
         self.copy_all_job = false;
+        self.export_job = false;
         self.copy_job = Some(CopyJob::spawn(vec![src], self.local_root.clone()));
         self.status_line = format!("COPYING {name}");
     }
@@ -606,13 +712,105 @@ impl LibraryState {
         }
         self.status_line = format!("COPYING 0/{}", sources.len());
         self.copy_all_job = true;
+        self.export_job = false;
         self.copy_job = Some(CopyJob::spawn(sources, self.local_root.clone()));
+    }
+
+    /// Selected local library track → mounted USB (reverse of COPY).
+    pub fn export_selected(&mut self) {
+        if self.ejecting() {
+            self.status_line = "ejecting USB".into();
+            return;
+        }
+        if self.source != LibrarySource::Local {
+            self.status_line = "EXPORT needs LIB".into();
+            return;
+        }
+        if self.copy_job.is_some() {
+            self.status_line = "transfer already running".into();
+            return;
+        }
+        if self.recording() {
+            self.status_line = "stop REC first".into();
+            return;
+        }
+        let UsbVolumeState::Present { mount, read_only, .. } = self.usb.clone() else {
+            self.status_line = "EXPORT needs a USB stick".into();
+            return;
+        };
+        if read_only {
+            self.status_line = "USB is read-only".into();
+            return;
+        }
+        let Some(entry) = self.selected_track() else {
+            self.status_line = "select a track".into();
+            return;
+        };
+        let src = entry.path.clone();
+        let name = entry.name.clone();
+        let size = fs::metadata(&src).map(|m| m.len()).unwrap_or(0);
+        if let Err(e) = check_space(size, &mount, &CopyOptions::default()) {
+            self.status_line = format!(
+                "NO SPACE on USB: needs {} MB, {} MB free",
+                e.needed.div_ceil(MB),
+                e.available / MB
+            );
+            return;
+        }
+        self.copy_all_job = false;
+        self.export_job = true;
+        self.copy_job = Some(CopyJob::spawn(vec![src], mount));
+        self.status_line = format!("EXPORTING {name}");
+    }
+
+    /// Every local library track → mounted USB.
+    pub fn export_all(&mut self) {
+        if self.copy_job.is_some() {
+            return;
+        }
+        if self.ejecting() {
+            self.status_line = "ejecting USB".into();
+            return;
+        }
+        if self.recording() {
+            self.status_line = "stop REC first".into();
+            return;
+        }
+        let UsbVolumeState::Present { mount, read_only, .. } = self.usb.clone() else {
+            self.status_line = "EXPORT ALL needs a USB stick".into();
+            return;
+        };
+        if read_only {
+            self.status_line = "USB is read-only".into();
+            return;
+        }
+        let sources: Vec<PathBuf> = if self.source == LibrarySource::Local {
+            self.entries
+                .iter()
+                .filter(|e| e.kind == BrowseKind::Track)
+                .map(|e| e.path.clone())
+                .collect()
+        } else {
+            list_audio_files(&self.local_root)
+        };
+        if sources.is_empty() {
+            self.status_line = "library: no tracks to export".into();
+            return;
+        }
+        self.status_line = format!("EXPORTING 0/{}", sources.len());
+        self.copy_all_job = true;
+        self.export_job = true;
+        self.copy_job = Some(CopyJob::spawn(sources, mount));
     }
 
     pub fn cancel_copy(&mut self) {
         if let Some(job) = &self.copy_job {
             job.cancel();
-            self.status_line = "cancelling copy…".into();
+            self.status_line = if self.export_job {
+                "cancelling export…".into()
+            } else {
+                "cancelling copy…".into()
+            };
         }
     }
 
@@ -645,33 +843,49 @@ impl LibraryState {
             }
             self.refresh_lib_index();
         }
+        let exporting = self.export_job;
         let line = match finished {
             Some(sum) => {
                 self.copy_job = None;
-                if self.source == LibrarySource::Local {
+                let was_export = self.export_job;
+                self.export_job = false;
+                if self.source == LibrarySource::Local && !was_export {
                     self.rescan();
                 }
                 if matches!(self.eject, EjectState::AfterCopy) {
                     self.start_eject();
                     return;
                 }
-                if self.copy_all_job {
+                if was_export {
+                    if self.copy_all_job {
+                        export_all_summary(&sum)
+                    } else {
+                        single_export_summary(&sum, &p.name)
+                    }
+                } else if self.copy_all_job {
                     copy_all_summary(&sum)
                 } else {
                     single_copy_summary(&sum, &p.name)
                 }
             }
-            None if cancelling => "cancelling copy…".to_string(),
+            None if cancelling => {
+                if exporting {
+                    "cancelling export…".to_string()
+                } else {
+                    "cancelling copy…".to_string()
+                }
+            }
             None => {
                 let pct = if p.bytes_total > 0 {
                     format!(" {}%", p.bytes_done * 100 / p.bytes_total)
                 } else {
                     String::new()
                 };
+                let verb = if exporting { "EXPORTING" } else { "COPYING" };
                 if self.copy_all_job {
-                    format!("COPYING {}/{}{pct} {}", p.index, p.total, p.name)
+                    format!("{verb} {}/{}{pct} {}", p.index, p.total, p.name)
                 } else {
-                    format!("COPYING{pct} {}", p.name)
+                    format!("{verb}{pct} {}", p.name)
                 }
             }
         };
@@ -778,13 +992,17 @@ impl LibraryState {
             } else {
                 0.0
             };
+            let verb = if self.export_job { "EXPORTING" } else { "COPYING" };
             let (kind, headline) = if job.cancelling() {
-                (TransferKind::Cancelling, "CANCELLING COPY".to_string())
+                (
+                    TransferKind::Cancelling,
+                    format!("CANCELLING {verb}"),
+                )
             } else {
                 (
                     TransferKind::Copying,
                     format!(
-                        "COPYING {}/{}  {}%",
+                        "{verb} {}/{}  {}%",
                         p.index.max(1),
                         p.total,
                         (file * 100.0) as u32
@@ -929,6 +1147,73 @@ fn single_copy_summary(sum: &CopyAllSummary, name: &str) -> String {
     }
 }
 
+fn export_all_summary(sum: &CopyAllSummary) -> String {
+    let mut parts = vec![format!("EXPORTED {}/{}", sum.copied, sum.total)];
+    if sum.cancelled {
+        parts.push("CANCELLED".into());
+    }
+    if sum.already > 0 {
+        parts.push(format!("{} ALREADY ON USB", sum.already));
+    }
+    if sum.no_space > 0 {
+        parts.push(format!("NO SPACE: {} SKIPPED", sum.no_space));
+    }
+    if sum.failed > 0 {
+        parts.push(format!("{} FAILED", sum.failed));
+    }
+    if sum.copied > 0 {
+        parts.push("EJECT before removing".into());
+    }
+    parts.join(", ")
+}
+
+fn single_export_summary(sum: &CopyAllSummary, name: &str) -> String {
+    if sum.copied > 0 {
+        format!("exported {name} — EJECT before removing")
+    } else if sum.cancelled {
+        "export cancelled".into()
+    } else if sum.already > 0 {
+        format!("already on USB: {name}")
+    } else if sum.no_space > 0 {
+        "NO SPACE: export refused".into()
+    } else {
+        format!(
+            "export failed: {}",
+            sum.last_error.as_deref().unwrap_or("unknown error")
+        )
+    }
+}
+
+/// UTC stamp for `rec-YYYYMMDD-HHMMSS.wav` (same civil-date helper as SEQ export).
+fn record_stamp() -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let Ok(dur) = SystemTime::now().duration_since(UNIX_EPOCH) else {
+        return "00000000-000000".into();
+    };
+    let secs = dur.as_secs() as i64;
+    let days = secs.div_euclid(86_400);
+    let tod = secs.rem_euclid(86_400) as u32;
+    let hh = tod / 3600;
+    let mm = (tod % 3600) / 60;
+    let ss = tod % 60;
+    let (y, m, d) = civil_from_days(days);
+    format!("{y:04}{m:02}{d:02}-{hh:02}{mm:02}{ss:02}")
+}
+
+fn civil_from_days(days: i64) -> (i32, u32, u32) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u32;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    (y as i32, m, d)
+}
+
 fn flat_track_entries(dir: &Path) -> Vec<BrowseEntry> {
     list_audio_files(dir)
         .into_iter()
@@ -1063,6 +1348,50 @@ mod tests {
             assert!(t.elapsed() < Duration::from_secs(10), "timed out");
             std::thread::sleep(Duration::from_millis(2));
         }
+    }
+
+    #[test]
+    fn local_buttons_export_and_rec_without_touching_seq() {
+        let root = temp_dir("rec-export");
+        std::fs::write(root.join("a.wav"), vec![0u8; 64]).unwrap();
+        let usb = root.join("usb");
+        std::fs::create_dir_all(&usb).unwrap();
+        let mut lib = LibraryState::new(root.clone());
+        lib.usb = UsbVolumeState::Present {
+            mount: usb.clone(),
+            label: "STICK".into(),
+            read_only: false,
+            has_audio: false,
+        };
+        let mut outbox = Outbox::new();
+        assert!(!lib.recording());
+        lib.apply_button(6, &mut outbox);
+        assert!(lib.recording(), "pad 6 is LIBRARY REC, not chrome SEQ");
+        assert!(lib.status_line.starts_with("REC rec-"));
+        lib.apply_button(6, &mut outbox);
+        assert!(lib.status_line.contains("REC stop"));
+        // Clear grace so EXPORT is allowed.
+        lib.record_stopped = None;
+        lib.engine_recording = false;
+        lib.last_engine_recording = false;
+        lib.record_requested = None;
+        lib.apply_button(5, &mut outbox);
+        assert!(lib.exporting() || lib.status_line.contains("EXPORT"));
+        wait_for(|| {
+            lib.poll_copy();
+            !lib.copy_running()
+        });
+        assert!(
+            usb.join("a.wav").exists(),
+            "EXPORT copies local → USB: {}",
+            lib.status_line
+        );
+        assert!(
+            lib.status_line.to_ascii_lowercase().contains("eject"),
+            "promote EJECT after export: {}",
+            lib.status_line
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

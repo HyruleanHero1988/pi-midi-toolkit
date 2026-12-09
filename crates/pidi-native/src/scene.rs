@@ -4190,14 +4190,17 @@ fn library_btn_label(index: usize, lib: &crate::library::LibraryState) -> &'stat
         0 => "PREVIEW",
         1 if lib.copy_cancelling() => "CANCELLING",
         1 if lib.copy_running() => "CANCEL",
+        1 if lib.source == crate::library::LibrarySource::Local => "EXPORT ALL",
         1 => "COPY ALL",
         2 => "SORT",
         3 if lib.ejecting() => "EJECTING",
         3 if lib.eject_armed() => "CANCEL+EJECT",
         3 => "EJECT",
         4 => lib.source_short(),
+        5 if lib.source == crate::library::LibrarySource::Local => "EXPORT",
         5 => "COPY",
-        6 => "LOAD RAM",
+        6 if lib.recording() => "STOP",
+        6 => "REC",
         7 => {
             if lib.source == crate::library::LibrarySource::Usb {
                 "DEL—"
@@ -4214,9 +4217,22 @@ fn library_btn_label(index: usize, lib: &crate::library::LibraryState) -> &'stat
 /// Greyed out: tapping does nothing useful right now.
 fn library_btn_disabled(index: usize, lib: &crate::library::LibraryState) -> bool {
     match index {
-        1 => lib.copy_cancelling(),
+        1 => {
+            lib.copy_cancelling()
+                || (lib.source == crate::library::LibrarySource::Local
+                    && !pidi_tracks::usb_is_mounted(&lib.usb))
+        }
         3 => lib.ejecting() || !pidi_tracks::usb_is_mounted(&lib.usb),
-        5 => lib.copy_running() || lib.source != crate::library::LibrarySource::Usb,
+        5 => {
+            lib.copy_running()
+                || match lib.source {
+                    crate::library::LibrarySource::Usb => false,
+                    crate::library::LibrarySource::Local => {
+                        !pidi_tracks::usb_is_mounted(&lib.usb)
+                    }
+                }
+        }
+        6 => lib.copy_running() || lib.ejecting(),
         _ => false,
     }
 }
@@ -4235,7 +4251,8 @@ fn library_btn_color(index: usize, flash: u8, lib: &crate::library::LibraryState
         3 => 0x3d4f6a,
         4 => 0x3d4f6a,
         5 => 0x689d6a,
-        6 => 0x458588,
+        6 if lib.recording() => 0xcc241d,
+        6 => 0x9d0006,
         7 => {
             if lib.delete_armed && lib.source == crate::library::LibrarySource::Local {
                 0xcc241d

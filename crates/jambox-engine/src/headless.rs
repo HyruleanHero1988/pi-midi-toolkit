@@ -18,14 +18,16 @@ use jambox_core::{
 use tracing::info;
 
 use crate::bus::{AudioSide, StatusPacket};
+use crate::record::RecordTap;
 use crate::scope::ScopeTap;
 
 pub fn run(
     sample_rate: u32,
     block: usize,
-    mut     audio: AudioSide,
+    mut audio: AudioSide,
     bank: WaveBank,
     scope: Arc<ScopeTap>,
+    record: Arc<RecordTap>,
     running: Arc<AtomicBool>,
 ) {
     let mut engine = JamboxEngine::with_bank(sample_rate as f64, bank);
@@ -94,6 +96,8 @@ pub fn run(
 
         engine.render(&mut buf, &scheduled, &mut midi_out);
         scope.push_block(&buf);
+        let (left, right) = engine.last_stereo();
+        record.push_channels(left, right);
         for (_frame, event) in midi_out.as_slice() {
             let _ = audio.midi_out.push(*event);
         }
