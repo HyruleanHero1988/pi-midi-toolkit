@@ -865,13 +865,14 @@ fn callback_body<S: Copy>(
         state.scheduled.clear();
     }
     if state.engine.input_bypass() {
+        // input_level() already returns the dB-tapered linear gain.
         let gain = state.engine.input_level();
         let input_l = &mut state.input_l[..frames];
         let input_r = &mut state.input_r[..frames];
         state.capture.pull_resampled(input_l, input_r, sample_rate);
         for i in 0..frames {
-            input_l[i] = (input_l[i] * gain).clamp(-1.0, 1.0);
-            input_r[i] = (input_r[i] * gain).clamp(-1.0, 1.0);
+            input_l[i] = jambox_core::mic_soft_clip(input_l[i] * gain);
+            input_r[i] = jambox_core::mic_soft_clip(input_r[i] * gain);
         }
         state.scope.push_channels(input_l, input_r);
         for (i, frame_out) in data.chunks_mut(channels).enumerate() {

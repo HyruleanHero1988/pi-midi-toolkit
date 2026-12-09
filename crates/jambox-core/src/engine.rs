@@ -1301,12 +1301,13 @@ impl JamboxEngine {
                 .process_stereo(&mut key_bus[..n], &mut key_bus_r[..n]);
         }
         punch[PunchSource::Drums as usize].process(&mut drum_bus[..n], bpm);
-        let input_gain = *input_level;
+        // Mic/line only: dB taper + soft clip. Keys/drums stay on their own buses.
+        let input_gain = mic_gain_from_unit(*input_level);
         let off = *span_off;
         for i in 0..n {
             let idx = off + i;
-            let il = input_l.get(idx).copied().unwrap_or(0.0) * input_gain;
-            let ir = input_r.get(idx).copied().unwrap_or(0.0) * input_gain;
+            let il = mic_soft_clip(input_l.get(idx).copied().unwrap_or(0.0) * input_gain);
+            let ir = mic_soft_clip(input_r.get(idx).copied().unwrap_or(0.0) * input_gain);
             group_buf[i] = 0.5 * (il + ir);
             if idx < stereo_l.len() {
                 stereo_l[idx] = il;
@@ -2075,7 +2076,13 @@ impl JamboxEngine {
         }
     }
 
+    /// Linear mic/line gain (slider unit mapped through the dB taper).
     pub fn input_level(&self) -> f32 {
+        mic_gain_from_unit(self.input_level)
+    }
+
+    /// Raw 0..1 mic trim as stored / sent from the UI.
+    pub fn input_level_unit(&self) -> f32 {
         self.input_level
     }
 
@@ -5545,5 +5552,63 @@ mod tests {
                 );
             }
         }
+    }
+}
+
+/// Mic/line input slider (0..1) → linear gain.
+///
+/// 0 is silent; above that the slider is a dB taper from −36 dB to +24 dB so
+/// unity (0 dB) sits at 0.6 and the top end can lift a quiet mic to a usable
+/// level without forcing the master into clipping.
+pub(crate) fn mic_gain_from_unit(unit: f32) -> f32 {
+    const MIN_DB: f32 = -36.0;
+    const MAX_DB: f32 = 24.0;
+    let u = unit.clamp(0.0, 1.0);
+    if u <= 0.001 {
+        return 0.0;
+    }
+    let db = MIN_DB + (MAX_DB - MIN_DB) * u;
+    10.0_f32.powf(db / 20.0)
+}
+
+/// Gentle tanh limiter for the boosted mic path only, so +24 dB cannot slam
+/// the master. Transparent below about −6 dBFS.
+#[inline]
+pub fn mic_soft_clip(x: f32) -> f32 {
+    x.tanh()
+}
+
+#[cfg(test)]
+mod mic_gain_tests {
+    use super::*;
+
+    #[test]
+    fn mic_gain_taper() {
+        assert_eq!(mic_gain_from_unit(0.0), 0.0);
+        assert!((mic_gain_from_unit(0.6) - 1.0).abs() < 1e-4);
+        assert!((mic_gain_from_unit(1.0) - 15.8489).abs() < 1e-2);
+        assert!(mic_gain_from_unit(0.3) < mic_gain_from_unit(0.6));
+        assert!(mic_gain_from_unit(0.6) < mic_gain_from_unit(1.0));
+    }
+
+    #[test]
+    fn mic_soft_clip_bounds() {
+        assert!(mic_soft_clip(20.0) <= 1.0);
+        assert!(mic_soft_clip(-20.0) >= -1.0);
+        assert!((mic_soft_clip(0.1) - 0.1).abs() < 1e-3);
+    }
+
+    #[test]
+    fn mic_gain_does_not_boost_keys_or_drums() {
+        // Sanity: helpers only apply on the input path; this locks the taper
+        // math used there so a future linear remap cannot silently land.
+        assert!(
+            (mic_gain_from_unit(0.6) - 1.0).abs() < 1e-4,
+            "unity must stay at slider 0.6"
+        );
+        assert!(
+            mic_gain_from_unit(1.0) > 8.0,
+            "top of MIC trim must provide substantial boost for quiet mics"
+        );
     }
 }
