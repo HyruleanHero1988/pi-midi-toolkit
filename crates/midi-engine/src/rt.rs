@@ -45,3 +45,11 @@ mod linux {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn rt_hints_off_is_noop() {
+        super::apply_rt_hints(false);
+    }
+}

@@ -6,6 +6,7 @@
 mod assign;
 mod controller;
 mod event;
+pub mod fixtures;
 mod ports;
 mod preset;
 mod process;

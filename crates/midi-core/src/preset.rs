@@ -264,29 +264,16 @@ mod tests {
 
     #[test]
     fn parse_example_shape() {
-        let json = r#"{
-            "name": "keys-to-ch3",
-            "ports": { "input": "Controller", "output": "Synth" },
-            "channel_map": { "mode": "all_to", "channel": 2 },
-            "cc_map": [
-                { "in_channel": 0, "in_cc": 1, "out_channel": 2, "out_cc": 11 }
-            ],
-            "velocity": { "mode": "always_full" }
-        }"#;
-        let p = EnginePreset::from_json(json).unwrap();
+        let p = EnginePreset::from_json(crate::fixtures::KEYS_TO_CH3_JSON).unwrap();
         p.validate().unwrap();
-        assert_eq!(p.name, "keys-to-ch3");
+        assert_eq!(p.name, "example-keys-ch3-full-vel");
         assert_eq!(p.channel_map.map_channel(0), 2);
         assert_eq!(p.velocity.map(40), 127);
     }
 
     #[test]
     fn identity_defaults() {
-        let json = r#"{
-            "name": "thru",
-            "ports": { "input": "in", "output": "out" }
-        }"#;
-        let p = EnginePreset::from_json(json).unwrap();
+        let p = EnginePreset::from_json(crate::fixtures::THRU_JSON).unwrap();
         assert!(matches!(p.channel_map, ChannelMapMode::Identity));
         assert!(p.cc_map.is_empty());
         assert!(matches!(p.velocity, VelocityConfig::PassThrough));
