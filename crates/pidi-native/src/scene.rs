@@ -2824,7 +2824,7 @@ fn draw_synth(scene: &mut Scene, model: &NativeModel) {
     }
 
     const LABELS: [&str; Layout::SYNTH_SLIDER_COUNT] =
-        ["MORPH", "TONE", "LEVEL", "DRIFT", "WIDTH"];
+        ["MORPH", "TONE", "LEVEL", "DRIFT", "WIDTH", "RES", "FENV", "KEY"];
 
     let a = waves::short_label(model.wave_label(model.morph_a));
     let b = waves::short_label(model.wave_label(model.morph_b));
@@ -2886,6 +2886,9 @@ fn draw_synth(scene: &mut Scene, model: &NativeModel) {
             0 => 0xb16286,
             3 => 0x83a598,
             4 => 0x458588,
+            5 => 0xd79921,
+            6 => 0xb16286,
+            7 => 0x83a598,
             _ => 0x689d6a,
         };
         let bipolar = if index == 3 { Some(0.5) } else { None };

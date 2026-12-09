@@ -235,6 +235,15 @@ pub struct SessionState {
     /// Wavetable stereo width. Missing in old sessions → 0.6 (audible A/B image).
     #[serde(default = "default_synth_width")]
     pub synth_width: f32,
+    /// Resonant SVF Q 0..1. Missing → 0 (legacy non-resonant).
+    #[serde(default)]
+    pub filter_res: f32,
+    /// Amp-envelope → cutoff amount 0..1. Missing → 0.
+    #[serde(default)]
+    pub filter_env_amt: f32,
+    /// Key tracking 0..1 around MIDI 60. Missing → 0.
+    #[serde(default)]
+    pub filter_keytrack: f32,
     pub morph_a: u16,
     pub morph_b: u16,
     /// On-screen synth keyboard octave relative to C4 (−3..+3).
@@ -674,6 +683,9 @@ impl Default for SessionState {
             release: 0.3,
             release_drift: default_release_drift(),
             synth_width: default_synth_width(),
+            filter_res: 0.0,
+            filter_env_amt: 0.0,
+            filter_keytrack: 0.0,
             morph_a: 0,
             morph_b: 1,
             synth_octave: 0,

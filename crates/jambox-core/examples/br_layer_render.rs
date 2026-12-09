@@ -52,6 +52,9 @@ fn ctx() -> VoiceContext {
         tone_lfo_phase: 0.0,
         stereo_width: 0.0,
         morph: 0.5,
+        filter_res: 0.0,
+        filter_env_amt: 0.0,
+        filter_keytrack: 0.0,
     }
 }
 

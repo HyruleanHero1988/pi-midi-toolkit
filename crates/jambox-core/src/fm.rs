@@ -12,7 +12,9 @@
 
 use crate::clip::MAX_CLIPS;
 use crate::mix::MixSource;
-use crate::voice::{midi_to_hz, midi_to_hz_f, tone_svf_sample, VoiceContext};
+use crate::voice::{
+    filter_env_tone, filter_keytrack_mul, midi_to_hz, midi_to_hz_f, tone_svf_sample, VoiceContext,
+};
 
 const SINE_SIZE: usize = 2048;
 const SINE_MASK: usize = SINE_SIZE - 1;
@@ -831,6 +833,9 @@ impl FmSynth {
             tone_lfo_phase: 0.0,
             stereo_width: 0.0,
             morph: 0.0,
+            filter_res: 0.0,
+            filter_env_amt: 0.0,
+            filter_keytrack: 0.0,
         };
         self.render_split(out, &mut unused, ctx);
     }
@@ -942,7 +947,12 @@ impl FmSynth {
             };
             let use_lfo = !v.recorded && ctx.tone_lfo_amount > 0.01;
             let static_tone = if v.recorded { v.tone } else { ctx.live_tone };
-            let filter_tone = !use_lfo && static_tone < 0.985;
+            let keytrack_mul = filter_keytrack_mul(v.note, ctx.filter_keytrack);
+            let do_filter = use_lfo
+                || ctx.filter_res > 0.02
+                || ctx.filter_env_amt > 0.01
+                || ctx.filter_keytrack > 0.01
+                || static_tone < 0.985;
             let mut tone_lp = v.tone_lp;
             let mut tone_bp = v.tone_bp;
             let mut lfo_phase = ctx.tone_lfo_phase;
@@ -956,6 +966,7 @@ impl FmSynth {
                 let pitch_ratio = (midi_to_hz_f(v.glide_note) / base_hz).max(0.01) as f32;
                 let mut mix = 0.0f32;
                 let prev = v.last;
+                let mut env_peak = 0.0f32;
                 for i in 0..FM_OP_COUNT {
                     if !used[i] {
                         continue;
@@ -975,25 +986,32 @@ impl FmSynth {
                     let wave = waveshape(s, patch.ops[i].fold);
                     v.last[i] = wave * v.amp[i];
                     mix += v.last[i] * patch.ops[i].audio;
+                    env_peak = env_peak.max(v.amp[i]);
                     v.phase[i] += inc[i] * scale * pitch_ratio;
                     if v.phase[i] >= size {
                         v.phase[i] -= size * (v.phase[i] / size).floor();
                     }
                 }
-                if use_lfo {
-                    lfo_phase += lfo_inc;
-                    if lfo_phase > std::f64::consts::TAU {
-                        lfo_phase %= std::f64::consts::TAU;
-                    }
-                    let lfo = 0.5 + 0.5 * lfo_phase.sin() as f32;
-                    let tone = (ctx.live_tone * (1.0 - ctx.tone_lfo_amount)
-                        + lfo * ctx.tone_lfo_amount)
-                        .clamp(0.0, 1.0);
-                    mix = tone_svf_sample(mix, tone, &mut tone_lp, &mut tone_bp, sample_rate);
-                } else if filter_tone {
+                if do_filter {
+                    let base = if use_lfo {
+                        lfo_phase += lfo_inc;
+                        if lfo_phase > std::f64::consts::TAU {
+                            lfo_phase %= std::f64::consts::TAU;
+                        }
+                        let lfo = 0.5 + 0.5 * lfo_phase.sin() as f32;
+                        (ctx.live_tone * (1.0 - ctx.tone_lfo_amount)
+                            + lfo * ctx.tone_lfo_amount)
+                            .clamp(0.0, 1.0)
+                    } else {
+                        static_tone
+                    };
+                    let env_level = (env_peak / v.target.max(1e-4)).clamp(0.0, 1.0);
+                    let tone = filter_env_tone(base, ctx.filter_env_amt, env_level);
                     mix = tone_svf_sample(
                         mix,
-                        static_tone,
+                        tone,
+                        ctx.filter_res,
+                        keytrack_mul,
                         &mut tone_lp,
                         &mut tone_bp,
                         sample_rate,
@@ -1237,6 +1255,9 @@ mod tests {
             tone_lfo_phase: 0.0,
             stereo_width: 0.0,
             morph: 0.0,
+            filter_res: 0.0,
+            filter_env_amt: 0.0,
+            filter_keytrack: 0.0,
         }
     }
 
