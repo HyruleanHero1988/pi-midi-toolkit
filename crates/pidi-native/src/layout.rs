@@ -5594,6 +5594,8 @@ pub enum Surface {
     KaossPunchStrip {
         index: usize,
     },
+    /// Program-defined vertical slider (right strip when Punch link is off).
+    KaossProgSlider,
     Drum {
         note: u8,
         repeat: bool,

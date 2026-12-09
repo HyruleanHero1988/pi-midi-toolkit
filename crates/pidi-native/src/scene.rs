@@ -1356,7 +1356,9 @@ fn draw_kaoss(scene: &mut Scene, model: &NativeModel) {
         // Note HUD uses overlay rect so it clears the Punch strip (56px).
         draw_kaoss_note_readout(
             scene,
-            layout.kaoss_overlay_rect(model.kaoss_punch_link.is_some()),
+            layout.kaoss_overlay_rect(
+                model.kaoss_punch_link.is_some() || model.kaoss_prog_slider_active(),
+            ),
             model,
         );
         // Punch link strip: rack lives on the right edge, not in PROG.
@@ -1385,6 +1387,25 @@ fn draw_kaoss(scene: &mut Scene, model: &NativeModel) {
                 jambox_core::PUNCH_LABELS[index],
                 0xfbf1c7,
             );
+        } else if model.kaoss_prog_slider_active() {
+            let strip = layout.kaoss_punch_strip();
+            scene.fill_rect(strip, 0x1d2021);
+            let fill_h = ((strip.h as f32) * model.kaoss_slider_value.clamp(0.0, 1.0)) as i32;
+            if fill_h > 0 {
+                scene.fill_rect(
+                    crate::layout::Rect {
+                        x: strip.x,
+                        y: strip.y + strip.h - fill_h,
+                        w: strip.w,
+                        h: fill_h,
+                    },
+                    0x458588,
+                );
+            }
+            if let Some(user) = model.active_user_kaoss() {
+                let label = user.slider_chrome();
+                scene.text(strip.x + 4, strip.y + 8, &label, 0xfbf1c7);
+            }
         }
         // Corner family cue on the play surface (picker already tags every tile).
         // Product rule: pad = gesture instrument; Punch = rack.
@@ -1439,20 +1460,28 @@ fn draw_kaoss(scene: &mut Scene, model: &NativeModel) {
             let cell = layout.kaoss_fav_cell(i);
             let fav = model.kaoss_prog_favs[i];
             let active = fav != kaoss_ui::KAOSS_FAV_EMPTY
-                && model.kaoss_user_active.is_none()
-                && fav as usize % kaoss_ui::KAOSS_PROGRAMS.len() == model.kaoss_program;
+                && kaoss_ui::fav_to_active(fav) == Some(model.active_kaoss_ref());
+            let cat = kaoss_ui::fav_to_active(fav).map(|r| match r {
+                kaoss_ui::ActiveKaossRef::Builtin(i) => kaoss_ui::program(i).category(),
+                kaoss_ui::ActiveKaossRef::User(ui) => model
+                    .user_kaoss_programs
+                    .get(ui)
+                    .map(|u| u.category())
+                    .unwrap_or(kaoss_ui::KaossProgramCategory::Fx),
+            });
             let fill = if fav == kaoss_ui::KAOSS_FAV_EMPTY {
                 0x1d2021
             } else if active {
-                kaoss_ui::program(fav as usize).picker_selected_color()
+                cat.map(|c| c.picker_selected_color())
+                    .unwrap_or(0x689d6a)
             } else {
-                kaoss_ui::program(fav as usize).chrome_color()
+                cat.map(|c| c.picker_color()).unwrap_or(0x504945)
             };
             scene.button(cell, fill);
             let label = if fav == kaoss_ui::KAOSS_FAV_EMPTY {
                 format!("F{}", i + 1)
             } else {
-                kaoss_ui::program(fav as usize).display_label()
+                kaoss_ui::fav_program_label(fav, &model.user_kaoss_programs)
             };
             scene.text_centered(cell, &label, 0xffffff, 1);
         }
@@ -1707,8 +1736,29 @@ fn draw_kaoss_prog_editor(scene: &mut Scene, model: &NativeModel) {
                 if d.note { 0x2a2a28 } else { 0x3c3836 },
             ),
             kaoss_ui::KaossEdRow::XName => ("X NAME", axis_name(&d.x_axis_name), 0x3c3836),
+            kaoss_ui::KaossEdRow::XRange => (
+                "X RANGE",
+                kaoss_ui::axis_range_row_label(d.x_range_idx),
+                0x3c3836,
+            ),
             kaoss_ui::KaossEdRow::YSource => ("Y SOURCE", d.y.short_label(), 0x3c3836),
             kaoss_ui::KaossEdRow::YName => ("Y NAME", axis_name(&d.y_axis_name), 0x3c3836),
+            kaoss_ui::KaossEdRow::YRange => (
+                "Y RANGE",
+                kaoss_ui::axis_range_row_label(d.y_range_idx),
+                0x3c3836,
+            ),
+            kaoss_ui::KaossEdRow::SliderSource => ("SLIDER", d.slider.short_label(), 0x3c3836),
+            kaoss_ui::KaossEdRow::SliderName => (
+                "SL NAME",
+                axis_name(&d.slider_axis_name),
+                0x3c3836,
+            ),
+            kaoss_ui::KaossEdRow::SliderRange => (
+                "SL RANGE",
+                kaoss_ui::axis_range_row_label(d.slider_range_idx),
+                0x3c3836,
+            ),
             kaoss_ui::KaossEdRow::Curated => (
                 "CURATED",
                 if d.curated { "YES".into() } else { "NO".into() },
@@ -1734,19 +1784,20 @@ fn draw_kaoss_axis_picker(scene: &mut Scene, model: &NativeModel) {
     scene.text(
         c.x + 8,
         c.y + 8 - scroll,
-        if model.kaoss_axis_picker_for_x {
-            "X SOURCE"
-        } else {
-            "Y SOURCE"
+        match model.kaoss_axis_picker_target {
+            kaoss_ui::KaossAxisPickerTarget::X => "X SOURCE",
+            kaoss_ui::KaossAxisPickerTarget::Y => "Y SOURCE",
+            kaoss_ui::KaossAxisPickerTarget::Slider => "SLIDER SOURCE",
         },
         0xfbf1c7,
     );
     scene.text(c.x + c.w - 80, c.y + 8 - scroll, "SCROLL", 0xa89984);
-    let current = kaoss_ui::axis_catalog_index(if model.kaoss_axis_picker_for_x {
-        &d.x
-    } else {
-        &d.y
-    });
+    let picked = match model.kaoss_axis_picker_target {
+        kaoss_ui::KaossAxisPickerTarget::X => &d.x,
+        kaoss_ui::KaossAxisPickerTarget::Y => &d.y,
+        kaoss_ui::KaossAxisPickerTarget::Slider => &d.slider,
+    };
+    let current = kaoss_ui::axis_catalog_index(picked);
     for i in 0..kaoss_ui::axis_catalog_len() {
         let row = layout.kaoss_prog_ed_row(i, scroll);
         if row.y + row.h < c.y || row.y > c.y + c.h {
@@ -1756,6 +1807,7 @@ fn draw_kaoss_axis_picker(scene: &mut Scene, model: &NativeModel) {
             _ if i == current => 0x689d6a,
             kaoss_ui::KaossAxisSource::None => 0x504945,
             kaoss_ui::KaossAxisSource::Param { .. } => 0xd65d0e,
+            kaoss_ui::KaossAxisSource::ClipperKnob { .. } => 0x458588,
             kaoss_ui::KaossAxisSource::MidiCc { .. } => 0xb16286,
         };
         scene.button(row, fill);
@@ -1771,6 +1823,7 @@ fn draw_kaoss_prog_name(scene: &mut Scene, model: &NativeModel) {
         kaoss_ui::KaossNameTarget::Program => "NAME THIS PROGRAM",
         kaoss_ui::KaossNameTarget::XAxis => "NAME THE X AXIS",
         kaoss_ui::KaossNameTarget::YAxis => "NAME THE Y AXIS",
+        kaoss_ui::KaossNameTarget::SliderAxis => "NAME THE SLIDER",
     };
     scene.text(24, HUD_H + 8, title, 0xfbf1c7);
     let entry = layout.fm_name_entry();

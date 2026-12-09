@@ -880,6 +880,22 @@ mod tests {
     }
 
     #[test]
+    fn session_roundtrip_user_kaoss_program_ranges_and_slider() {
+        let mut s = SessionState::default();
+        let mut u = UserKaossProgram::default_new("user_1");
+        u.x_range_idx = 2;
+        u.y_range_idx = 1;
+        u.slider_range_idx = 3;
+        u.slider = crate::kaoss_ui::KaossAxisSource::ClipperKnob { index: 4 };
+        u.slider_axis_name = "CUT".into();
+        s.user_kaoss_programs.push(u.clone());
+        s.kaoss_user_active = Some(0);
+        let json = serde_json::to_string(&s).unwrap();
+        let back: SessionState = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.user_kaoss_programs[0].slider_axis_name, "CUT");
+        assert_eq!(back.user_kaoss_programs[0].x_range_idx, 2);
+    }
+
     fn session_roundtrip_user_kaoss_programs_keep_axes() {
         let mut s = SessionState::default();
         let mut u = UserKaossProgram::default_new("user_1");

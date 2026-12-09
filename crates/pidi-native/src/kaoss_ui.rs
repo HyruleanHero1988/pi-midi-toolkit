@@ -1282,6 +1282,31 @@ mod tests {
     }
 
     #[test]
+    fn axis_range_map_and_fav_encode_user() {
+        assert!((map_axis_raw(0.0, 0) - 0.0).abs() < 0.001);
+        assert!((map_axis_raw(1.0, 0) - 1.0).abs() < 0.001);
+        let mid = map_axis_raw(0.5, 3); // MID 25-75%
+        assert!((mid - 0.5).abs() < 0.001);
+        let base = KAOSS_PROGRAMS.len() as u16;
+        assert_eq!(
+            fav_from_active(ActiveKaossRef::User(2)),
+            base + 2
+        );
+        assert_eq!(fav_to_active(base + 1), Some(ActiveKaossRef::User(1)));
+        assert_eq!(fav_to_active(3), Some(ActiveKaossRef::Builtin(3)));
+    }
+
+    #[test]
+    fn user_program_clipper_and_slider_serde_defaults() {
+        let json = r#"{"id":"u","name":"X","note":true,"x":{"kind":"none"},"y":{"kind":"none"}}"#;
+        let m: UserKaossProgram = serde_json::from_str(json).unwrap();
+        assert_eq!(m.slider, KaossAxisSource::None);
+        assert_eq!(m.x_range_idx, 0);
+        let knob = KaossAxisSource::ClipperKnob { index: 2 };
+        assert_eq!(knob.short_label(), "K3");
+    }
+
+    #[test]
     fn user_program_picker_index_follows_builtins() {
         let users = [UserKaossProgram::default_new("a"), UserKaossProgram::default_new("b")];
         let all = KaossProgramFilter::All;
@@ -1440,6 +1465,11 @@ pub enum KaossAxisSource {
     Param {
         id: KaossParamId,
     },
+    /// Clipper engine K1–K8 (`SynthParam::ClipperParam` / `pack_clipper_param`).
+    ClipperKnob {
+        /// 0..7 (K1 = 0).
+        index: u8,
+    },
     MidiCc {
         cc: u8,
         #[serde(default)]
@@ -1447,11 +1477,22 @@ pub enum KaossAxisSource {
     },
 }
 
+impl Default for KaossAxisSource {
+    fn default() -> Self {
+        Self::None
+    }
+}
+
 impl KaossAxisSource {
+    pub fn is_active(&self) -> bool {
+        !matches!(self, Self::None)
+    }
+
     pub fn short_label(&self) -> String {
         match self {
             Self::None => "NONE".into(),
             Self::Param { id } => id.label().into(),
+            Self::ClipperKnob { index } => format!("K{}", index + 1),
             Self::MidiCc { cc, .. } => format!("CC{}", cc),
         }
     }
@@ -1460,6 +1501,7 @@ impl KaossAxisSource {
         match self {
             Self::None => String::new(),
             Self::Param { id } => format!("{axis} {}", id.label()),
+            Self::ClipperKnob { index } => format!("{axis} K{}", index + 1),
             Self::MidiCc { cc, .. } => {
                 let name = KAOSS_MIDI_CC_CATALOG
                     .iter()
@@ -1484,6 +1526,51 @@ impl KaossAxisSource {
             _ => None,
         }
     }
+
+    pub fn clipper_knob(&self) -> Option<u8> {
+        match self {
+            Self::ClipperKnob { index } => Some(*index),
+            _ => None,
+        }
+    }
+}
+
+/// Usable span presets for pad X / Y / slider (min..max in pad units).
+pub const AXIS_RANGE_PRESETS: &[(&str, f32, f32)] = &[
+    ("FULL", 0.0, 1.0),
+    ("TOP ½", 0.5, 1.0),
+    ("BOT ½", 0.0, 0.5),
+    ("MID", 0.25, 0.75),
+    ("NARROW", 0.35, 0.65),
+];
+
+pub fn axis_range_preset_count() -> usize {
+    AXIS_RANGE_PRESETS.len()
+}
+
+pub fn axis_range_preset_label(index: usize) -> &'static str {
+    AXIS_RANGE_PRESETS[index % AXIS_RANGE_PRESETS.len()].0
+}
+
+pub fn axis_range_lo_hi(index: usize) -> (f32, f32) {
+    let (_, lo, hi) = AXIS_RANGE_PRESETS[index % AXIS_RANGE_PRESETS.len()];
+    (lo, hi)
+}
+
+/// Map raw pad position 0..1 through a range preset.
+pub fn map_axis_raw(raw: f32, range_idx: u8) -> f32 {
+    let (lo, hi) = axis_range_lo_hi(range_idx as usize);
+    (lo + raw.clamp(0.0, 1.0) * (hi - lo)).clamp(0.0, 1.0)
+}
+
+pub fn axis_range_row_label(range_idx: u8) -> String {
+    let (lo, hi) = axis_range_lo_hi(range_idx as usize);
+    format!(
+        "{} ({:.0}-{:.0}%)",
+        axis_range_preset_label(range_idx as usize),
+        lo * 100.0,
+        hi * 100.0
+    )
 }
 
 /// Owned Kaoss program the user can edit on one scrollable page.
@@ -1494,10 +1581,21 @@ pub struct UserKaossProgram {
     pub note: bool,
     pub x: KaossAxisSource,
     pub y: KaossAxisSource,
+    /// Right-edge vertical slider (when Punch link is off).
+    #[serde(default)]
+    pub slider: KaossAxisSource,
     #[serde(default)]
     pub x_axis_name: String,
     #[serde(default)]
     pub y_axis_name: String,
+    #[serde(default)]
+    pub slider_axis_name: String,
+    #[serde(default)]
+    pub x_range_idx: u8,
+    #[serde(default)]
+    pub y_range_idx: u8,
+    #[serde(default)]
+    pub slider_range_idx: u8,
     #[serde(default = "default_true")]
     pub curated: bool,
 }
@@ -1516,8 +1614,13 @@ impl UserKaossProgram {
             y: KaossAxisSource::Param {
                 id: KaossParamId::Tone,
             },
+            slider: KaossAxisSource::None,
             x_axis_name: String::new(),
             y_axis_name: String::new(),
+            slider_axis_name: String::new(),
+            x_range_idx: 0,
+            y_range_idx: 0,
+            slider_range_idx: 0,
             curated: true,
         }
     }
@@ -1525,7 +1628,10 @@ impl UserKaossProgram {
     pub fn category(&self) -> KaossProgramCategory {
         if self.note {
             KaossProgramCategory::Note
-        } else if self.x.midi_cc().is_some() || self.y.midi_cc().is_some() {
+        } else if self.x.midi_cc().is_some()
+            || self.y.midi_cc().is_some()
+            || self.slider.midi_cc().is_some()
+        {
             KaossProgramCategory::Midi
         } else {
             KaossProgramCategory::Fx
@@ -1559,6 +1665,14 @@ impl UserKaossProgram {
             format!("Y {}", self.y_axis_name)
         } else {
             self.y.axis_chrome_label("Y")
+        }
+    }
+
+    pub fn slider_chrome(&self) -> String {
+        if !self.slider_axis_name.is_empty() {
+            format!("S {}", self.slider_axis_name)
+        } else {
+            self.slider.axis_chrome_label("S")
         }
     }
 
@@ -1757,6 +1871,15 @@ pub enum KaossNameTarget {
     Program,
     XAxis,
     YAxis,
+    SliderAxis,
+}
+
+/// Which axis the nested source picker is editing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KaossAxisPickerTarget {
+    X,
+    Y,
+    Slider,
 }
 
 /// Rows on the one-page program editor, top to bottom.
@@ -1766,8 +1889,13 @@ pub enum KaossEdRow {
     Note,
     XSource,
     XName,
+    XRange,
     YSource,
     YName,
+    YRange,
+    SliderSource,
+    SliderName,
+    SliderRange,
     Curated,
     Save,
     Cancel,
@@ -1775,13 +1903,18 @@ pub enum KaossEdRow {
 }
 
 impl KaossEdRow {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 15] = [
         Self::Name,
         Self::Note,
         Self::XSource,
         Self::XName,
+        Self::XRange,
         Self::YSource,
         Self::YName,
+        Self::YRange,
+        Self::SliderSource,
+        Self::SliderName,
+        Self::SliderRange,
         Self::Curated,
         Self::Save,
         Self::Cancel,
@@ -1793,9 +1926,11 @@ impl KaossEdRow {
     }
 }
 
-/// Axis-source picker rows: NONE, every curated param, then MIDI CCs.
+pub const CLIPPER_KNOB_CATALOG_LEN: usize = jambox_core::CLIPPER_PARAM_COUNT;
+
+/// Axis-source picker rows: NONE, params, Clipper K1–K8, MIDI CCs.
 pub fn axis_catalog_len() -> usize {
-    1 + KAOSS_PARAM_CATALOG.len() + KAOSS_MIDI_CC_CATALOG.len()
+    1 + KAOSS_PARAM_CATALOG.len() + CLIPPER_KNOB_CATALOG_LEN + KAOSS_MIDI_CC_CATALOG.len()
 }
 
 pub fn axis_catalog_at(index: usize) -> KaossAxisSource {
@@ -1808,8 +1943,12 @@ pub fn axis_catalog_at(index: usize) -> KaossAxisSource {
             id: KAOSS_PARAM_CATALOG[i],
         };
     }
-    let (cc, _, rest) = KAOSS_MIDI_CC_CATALOG[(i - KAOSS_PARAM_CATALOG.len())
-        .min(KAOSS_MIDI_CC_CATALOG.len() - 1)];
+    let i = i - KAOSS_PARAM_CATALOG.len();
+    if i < CLIPPER_KNOB_CATALOG_LEN {
+        return KaossAxisSource::ClipperKnob { index: i as u8 };
+    }
+    let (cc, _, rest) =
+        KAOSS_MIDI_CC_CATALOG[(i - CLIPPER_KNOB_CATALOG_LEN).min(KAOSS_MIDI_CC_CATALOG.len() - 1)];
     KaossAxisSource::MidiCc { cc, rest }
 }
 
@@ -1817,6 +1956,7 @@ pub fn axis_catalog_label(index: usize) -> String {
     match axis_catalog_at(index) {
         KaossAxisSource::None => "NONE".into(),
         KaossAxisSource::Param { id } => format!("PARAM · {}", id.label()),
+        KaossAxisSource::ClipperKnob { index } => format!("CLIP · K{}", index + 1),
         KaossAxisSource::MidiCc { cc, .. } => {
             let name = KAOSS_MIDI_CC_CATALOG
                 .iter()
@@ -1837,6 +1977,37 @@ pub fn axis_catalog_index(src: &KaossAxisSource) -> usize {
             (a, b) => a == b,
         })
         .unwrap_or(0)
+}
+
+/// Encode builtin / user active program into a fav slot (`KAOSS_FAV_EMPTY` = unset).
+pub fn fav_from_active(active: ActiveKaossRef) -> u16 {
+    match active {
+        ActiveKaossRef::Builtin(i) => i as u16,
+        ActiveKaossRef::User(u) => KAOSS_PROGRAMS.len() as u16 + u as u16,
+    }
+}
+
+pub fn fav_to_active(fav: u16) -> Option<ActiveKaossRef> {
+    if fav == KAOSS_FAV_EMPTY {
+        return None;
+    }
+    let base = KAOSS_PROGRAMS.len() as u16;
+    if fav < base {
+        Some(ActiveKaossRef::Builtin(fav as usize))
+    } else {
+        Some(ActiveKaossRef::User((fav - base) as usize))
+    }
+}
+
+pub fn fav_program_label(fav: u16, users: &[UserKaossProgram]) -> String {
+    match fav_to_active(fav) {
+        None => String::new(),
+        Some(ActiveKaossRef::Builtin(i)) => program(i).display_label(),
+        Some(ActiveKaossRef::User(i)) => users
+            .get(i)
+            .map(|u| u.display_label())
+            .unwrap_or_else(|| format!("USER{}", i + 1)),
+    }
 }
 
 /// Next free `user_N` id.
