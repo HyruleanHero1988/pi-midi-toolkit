@@ -544,6 +544,29 @@ pub fn handle_line(
             map.set_scale_lock(on, root, mask);
             Response::Ok
         }
+        Ok(Decoded::FmTuning { hz }) => {
+            let mut table = jambox_core::twelve_tet_note_hz();
+            if hz.len() >= 128 {
+                for (dst, src) in table.iter_mut().zip(hz.iter()) {
+                    *dst = if src.is_finite() {
+                        (*src).clamp(1.0, 20_000.0)
+                    } else {
+                        *dst
+                    };
+                }
+            } else if !hz.is_empty() {
+                // Partial tables still install what we got; remainder stays 12-TET.
+                for (i, src) in hz.iter().enumerate().take(128) {
+                    if src.is_finite() {
+                        table[i] = (*src).clamp(1.0, 20_000.0);
+                    }
+                }
+            }
+            let _ = control.send_fm_tuning(crate::bus::FmTuningUpdate {
+                hz: Box::new(table),
+            });
+            Response::Ok
+        }
         Ok(Decoded::MidiAssign {
             stick_x,
             stick_y,

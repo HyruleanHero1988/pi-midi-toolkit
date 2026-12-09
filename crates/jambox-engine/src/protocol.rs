@@ -269,6 +269,10 @@ pub enum Request {
         #[serde(default = "jambox_protocol::default_scale_mask")]
         mask: u16,
     },
+    FmTuning {
+        #[serde(default)]
+        hz: Vec<f32>,
+    },
     KaossYRange {
         #[serde(default = "jambox_protocol::default_y_bend")]
         bend_semis: u8,
@@ -682,6 +686,9 @@ pub enum Decoded {
         on: bool,
         root: u8,
         mask: u16,
+    },
+    FmTuning {
+        hz: Vec<f32>,
     },
     KaossYRange {
         bend_semis: u8,
@@ -1158,6 +1165,7 @@ pub fn decode(request: Request) -> Result<Decoded, String> {
         Request::ChannelMap { bits } => Decoded::ChannelMap { bits },
         Request::FullVel { on } => Decoded::FullVel { on },
         Request::ScaleLock { on, root, mask } => Decoded::ScaleLock { on, root, mask },
+        Request::FmTuning { hz } => Decoded::FmTuning { hz },
         Request::KaossYRange { bend_semis, vel_min, vel_max } => Decoded::KaossYRange {
             bend_semis,
             vel_min,

@@ -55,9 +55,18 @@ pub fn ensure_layout(root: &Path) {
         "takes",
         "track-library",
         "controllers",
+        "tunings",
     ] {
         let _ = fs::create_dir_all(root.join(sub));
     }
+}
+
+/// User Scala `.scl` / cents tables for FM microtonal tunings.
+pub fn tunings_dir() -> PathBuf {
+    if let Ok(p) = std::env::var("PIDI_TUNINGS_DIR") {
+        return PathBuf::from(p);
+    }
+    data_root().join("tunings")
 }
 
 pub fn track_library_dir() -> PathBuf {

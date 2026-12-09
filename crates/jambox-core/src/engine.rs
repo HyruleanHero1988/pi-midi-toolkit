@@ -744,6 +744,11 @@ impl JamboxEngine {
         self.dj.set_track(deck, track, track_id)
     }
 
+    /// Install a MIDI→Hz table on the FM playground (Scala / cents tunings).
+    pub fn set_fm_note_hz(&mut self, table: &[f32; 128]) {
+        self.fm.set_note_hz_table(table);
+    }
+
     pub fn dj(&self) -> &crate::dj::DjMixer {
         &self.dj
     }

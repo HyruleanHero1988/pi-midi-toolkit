@@ -23,6 +23,8 @@ const COMMAND_CAPACITY: usize = 1024;
 const CLIP_CAPACITY: usize = 64;
 /// Library / deck PCM previews.
 const PREVIEW_CAPACITY: usize = 4;
+/// FM Scala / cents tuning table swaps.
+const FM_TUNING_CAPACITY: usize = 4;
 /// DJ deck swaps in flight, and replaced tracks coming back to be freed.
 const DJ_TRACK_CAPACITY: usize = 8;
 /// Status snapshots (the reader keeps the newest).
@@ -36,6 +38,11 @@ const MIDI_OUT_CAPACITY: usize = 1024;
 pub enum PreviewUpdate {
     Play(Arc<Vec<f32>>),
     Stop,
+}
+
+/// Full MIDI→Hz table for FM (control thread builds; audio copies into FmSynth).
+pub struct FmTuningUpdate {
+    pub hz: Box<[f32; 128]>,
 }
 
 /// A decoded DJ track for one deck, or `None` to eject. Freed off the audio
@@ -72,6 +79,7 @@ pub struct ControlSide {
     pub commands: Producer<Command>,
     pub clips: Producer<ClipUpdate>,
     pub previews: Producer<PreviewUpdate>,
+    pub fm_tunings: Producer<FmTuningUpdate>,
     pub dj_tracks: Producer<DjTrackSwap>,
     pub status: Consumer<StatusPacket>,
     pub garbage: Consumer<Box<Clip>>,
@@ -95,6 +103,10 @@ impl ControlSide {
 
     pub fn send_dj_track(&mut self, swap: DjTrackSwap) -> bool {
         self.dj_tracks.push(swap).is_ok()
+    }
+
+    pub fn send_fm_tuning(&mut self, update: FmTuningUpdate) -> bool {
+        self.fm_tunings.push(update).is_ok()
     }
 
     /// Newest status the audio thread published, if any.
@@ -135,6 +147,7 @@ pub struct AudioSide {
     pub midi_commands: Consumer<Command>,
     pub clips: Consumer<ClipUpdate>,
     pub previews: Consumer<PreviewUpdate>,
+    pub fm_tunings: Consumer<FmTuningUpdate>,
     pub dj_tracks: Consumer<DjTrackSwap>,
     pub status: Producer<StatusPacket>,
     pub garbage: Producer<Box<Clip>>,
@@ -149,6 +162,7 @@ pub fn channel() -> (ControlSide, MidiInSide, MidiOutSide, AudioSide) {
     let (midi_tx, midi_rx) = RingBuffer::<Command>::new(COMMAND_CAPACITY);
     let (clip_tx, clip_rx) = RingBuffer::<ClipUpdate>::new(CLIP_CAPACITY);
     let (preview_tx, preview_rx) = RingBuffer::<PreviewUpdate>::new(PREVIEW_CAPACITY);
+    let (fm_tuning_tx, fm_tuning_rx) = RingBuffer::<FmTuningUpdate>::new(FM_TUNING_CAPACITY);
     let (dj_track_tx, dj_track_rx) = RingBuffer::<DjTrackSwap>::new(DJ_TRACK_CAPACITY);
     let (dj_garbage_tx, dj_garbage_rx) = RingBuffer::<Arc<DjTrack>>::new(DJ_TRACK_CAPACITY);
     let (status_tx, status_rx) = RingBuffer::<StatusPacket>::new(STATUS_CAPACITY);
@@ -161,6 +175,7 @@ pub fn channel() -> (ControlSide, MidiInSide, MidiOutSide, AudioSide) {
             commands: control_tx,
             clips: clip_tx,
             previews: preview_tx,
+            fm_tunings: fm_tuning_tx,
             dj_tracks: dj_track_tx,
             status: status_rx,
             garbage: garbage_rx,
@@ -176,6 +191,7 @@ pub fn channel() -> (ControlSide, MidiInSide, MidiOutSide, AudioSide) {
             midi_commands: midi_rx,
             clips: clip_rx,
             previews: preview_rx,
+            fm_tunings: fm_tuning_rx,
             dj_tracks: dj_track_rx,
             status: status_tx,
             garbage: garbage_tx,

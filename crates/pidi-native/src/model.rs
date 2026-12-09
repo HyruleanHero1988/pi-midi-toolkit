@@ -760,6 +760,8 @@ pub struct NativeModel {
     pub full_vel: bool,
     /// SET→SCALE: `KAOSS_SCALES` index the keybed maps onto (0 = OFF).
     pub scale_lock: u8,
+    /// Active FM microtonal id (`builtin:…` / `user:…`). Empty = stock 12-TET.
+    pub fm_tuning_id: String,
     /// SET→Y BEND: Kaoss pad Y bend range, ± semitones.
     pub kaoss_y_bend: u8,
     /// SET→Y VEL: Kaoss pad Y velocity span (bottom, top).
@@ -1177,6 +1179,7 @@ impl NativeModel {
             power_warn: false,
             full_vel: true,
             scale_lock: 0,
+            fm_tuning_id: String::new(),
             kaoss_y_bend: jambox_core::DEFAULT_Y_BEND_SEMIS,
             kaoss_y_vel: (jambox_core::DEFAULT_Y_VEL_MIN, jambox_core::DEFAULT_Y_VEL_MAX),
             settings_picker: None,
@@ -2120,7 +2123,10 @@ impl NativeModel {
 
     pub fn settings_picker_count(&self, kind: SettingsPicker) -> usize {
         match kind {
-            SettingsPicker::Scale => jambox_core::KAOSS_SCALES.len(),
+            SettingsPicker::Scale => {
+                crate::tunings::ensure_tunings_dir();
+                crate::tunings::scale_catalog().len()
+            }
             SettingsPicker::KaossYBend => KAOSS_Y_BEND_STEPS.len(),
             SettingsPicker::KaossYVel => KAOSS_Y_VEL_SPANS.len(),
             SettingsPicker::PunchPrio => jambox_core::PunchBufferPrio::ALL.len(),
@@ -2152,7 +2158,7 @@ impl NativeModel {
 
     pub fn settings_picker_hint(kind: SettingsPicker) -> &'static str {
         match kind {
-            SettingsPicker::Scale => "keybed maps each key to the next scale degree",
+            SettingsPicker::Scale => "12-TET scale lock, then FM microtonal (.scl)",
             SettingsPicker::KaossYBend => "pad Y pitch bend range",
             SettingsPicker::KaossYVel => "pad Y velocity span",
             SettingsPicker::PunchPrio => "who wins when buffer FX overlap",
@@ -2168,7 +2174,12 @@ impl NativeModel {
 
     pub fn settings_picker_label(&self, kind: SettingsPicker, index: usize) -> String {
         match kind {
-            SettingsPicker::Scale => jambox_core::kaoss_scale(index).label.to_string(),
+            SettingsPicker::Scale => {
+                let cat = crate::tunings::scale_catalog();
+                cat.get(index)
+                    .map(|e| e.label())
+                    .unwrap_or_else(|| "—".into())
+            }
             SettingsPicker::KaossYBend => {
                 format!("±{}", KAOSS_Y_BEND_STEPS[index % KAOSS_Y_BEND_STEPS.len()])
             }
@@ -2245,6 +2256,12 @@ impl NativeModel {
     pub fn settings_picker_selected(&self, kind: SettingsPicker) -> usize {
         match kind {
             SettingsPicker::Scale => {
+                let cat = crate::tunings::scale_catalog();
+                if !self.fm_tuning_id.is_empty() {
+                    if let Some(i) = cat.iter().position(|e| e.id() == self.fm_tuning_id) {
+                        return i;
+                    }
+                }
                 (self.scale_lock as usize) % jambox_core::KAOSS_SCALES.len()
             }
             SettingsPicker::KaossYBend => KAOSS_Y_BEND_STEPS
@@ -2342,9 +2359,25 @@ impl NativeModel {
         };
         match kind {
             SettingsPicker::Scale => {
-                self.scale_lock = (index % jambox_core::KAOSS_SCALES.len()) as u8;
-                self.push_scale_lock(outbox);
-                self.status_line = self.scale_lock_label();
+                let cat = crate::tunings::scale_catalog();
+                let entry = cat.get(index % cat.len().max(1));
+                match entry {
+                    Some(crate::tunings::ScaleCatalogEntry::Kaoss(i)) => {
+                        self.scale_lock = (*i % jambox_core::KAOSS_SCALES.len()) as u8;
+                        self.fm_tuning_id.clear();
+                        self.push_scale_lock(outbox);
+                        self.push_fm_tuning(outbox);
+                        self.status_line = self.scale_lock_label();
+                    }
+                    Some(e) => {
+                        self.scale_lock = 0;
+                        self.fm_tuning_id = e.id();
+                        self.push_scale_lock(outbox);
+                        self.push_fm_tuning(outbox);
+                        self.status_line = self.scale_lock_label();
+                    }
+                    None => {}
+                }
             }
             SettingsPicker::KaossYBend => {
                 self.kaoss_y_bend = KAOSS_Y_BEND_STEPS[index % KAOSS_Y_BEND_STEPS.len()];
@@ -2870,6 +2903,7 @@ impl NativeModel {
         } else if !self.connected && connected {
             outbox.full_vel(self.full_vel);
             self.push_scale_lock(outbox);
+            self.push_fm_tuning(outbox);
             self.push_kaoss_y_range(outbox);
             self.send_midi_assign(outbox);
             outbox.channel_map(self.channel_map_bits);
@@ -3831,6 +3865,7 @@ impl NativeModel {
         self.wifi_usb_hold = s.wifi_usb_hold;
         self.full_vel = s.full_velocity;
         self.scale_lock = s.scale_lock % jambox_core::KAOSS_SCALES.len() as u8;
+        self.fm_tuning_id = s.fm_tuning_id.clone();
         let (b, lo, hi) =
             jambox_core::clamp_y_range(s.kaoss_y_bend, s.kaoss_y_vel_min, s.kaoss_y_vel_max);
         self.kaoss_y_bend = b;
@@ -3906,6 +3941,7 @@ impl NativeModel {
         );
         outbox.full_vel(self.full_vel);
         self.push_scale_lock(outbox);
+        self.push_fm_tuning(outbox);
         self.push_kaoss_y_range(outbox);
         self.send_midi_assign(outbox);
         self.sync_drum_repeat_map(outbox);
@@ -4067,6 +4103,7 @@ impl NativeModel {
             wifi_usb_hold: self.wifi_usb_hold,
             full_velocity: self.full_vel,
             scale_lock: self.scale_lock,
+            fm_tuning_id: self.fm_tuning_id.clone(),
             kaoss_y_bend: self.kaoss_y_bend,
             kaoss_y_vel_min: self.kaoss_y_vel.0,
             kaoss_y_vel_max: self.kaoss_y_vel.1,
@@ -4767,6 +4804,18 @@ impl NativeModel {
         );
     }
 
+    fn push_fm_tuning(&self, outbox: &mut Outbox) {
+        crate::tunings::ensure_tunings_dir();
+        let hz = if self.fm_tuning_id.is_empty() {
+            jambox_core::twelve_tet_note_hz().to_vec()
+        } else if let Some(entry) = crate::tunings::find_entry_by_id(&self.fm_tuning_id) {
+            crate::tunings::note_hz_for_entry(&entry).to_vec()
+        } else {
+            jambox_core::twelve_tet_note_hz().to_vec()
+        };
+        outbox.fm_tuning(hz);
+    }
+
     /// Apply the Y range locally (UI-side previews/MIDI out) and on the engine.
     fn push_kaoss_y_range(&self, outbox: &mut Outbox) {
         let (lo, hi) = self.kaoss_y_vel;
@@ -4786,6 +4835,11 @@ impl NativeModel {
     }
 
     pub fn scale_lock_label(&self) -> String {
+        if !self.fm_tuning_id.is_empty() {
+            if let Some(entry) = crate::tunings::find_entry_by_id(&self.fm_tuning_id) {
+                return format!("TUNING: {}", entry.label());
+            }
+        }
         if self.scale_lock == 0 {
             "SCALE: OFF".into()
         } else {
@@ -17801,6 +17855,34 @@ mod tests {
         assert!(model.can_nav_back());
         model.nav_back(&mut out);
         assert!(model.settings_picker.is_none());
+    }
+
+    #[test]
+    fn settings_scale_picker_selects_fm_microtonal_and_sends_table() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        let cat = crate::tunings::scale_catalog();
+        let idx = cat
+            .iter()
+            .position(|e| matches!(e, crate::tunings::ScaleCatalogEntry::Builtin { .. }))
+            .expect("factory microtonal rows");
+        model.open_settings_picker(SettingsPicker::Scale);
+        model.apply_settings_picker(idx, &mut out);
+        assert!(!model.fm_tuning_id.is_empty());
+        assert_eq!(model.scale_lock, 0, "microtonal clears 12-TET scale lock");
+        let batch = out.take();
+        assert!(
+            batch.iter().any(|r| matches!(r, Request::FmTuning { hz } if hz.len() == 128)),
+            "expected FmTuning table, got {batch:?}"
+        );
+        assert!(
+            batch
+                .iter()
+                .any(|r| matches!(r, Request::ScaleLock { on: false, .. })),
+            "scale lock off while FM tuning active: {batch:?}"
+        );
+        let s = model.capture_session();
+        assert_eq!(s.fm_tuning_id, model.fm_tuning_id);
     }
 
     #[test]

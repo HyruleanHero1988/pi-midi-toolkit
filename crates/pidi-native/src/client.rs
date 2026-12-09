@@ -442,6 +442,11 @@ impl Outbox {
             .push_back(Request::ScaleLock { on, root, mask });
     }
 
+    /// Install an FM MIDI→Hz table (128 entries). Empty clears to 12-TET.
+    pub fn fm_tuning(&mut self, hz: Vec<f32>) {
+        self.reliable.push_back(Request::FmTuning { hz });
+    }
+
     pub fn midi_assign(
         &mut self,
         stick_x: midi_core::MidiDest,

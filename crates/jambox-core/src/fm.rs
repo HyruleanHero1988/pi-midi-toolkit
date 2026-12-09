@@ -12,7 +12,8 @@
 
 use crate::clip::MAX_CLIPS;
 use crate::mix::MixSource;
-use crate::voice::{midi_to_hz, midi_to_hz_f, tone_svf_sample, VoiceContext};
+use crate::scala::twelve_tet_note_hz;
+use crate::voice::{midi_to_hz, tone_svf_sample, VoiceContext};
 
 const SINE_SIZE: usize = 2048;
 const SINE_MASK: usize = SINE_SIZE - 1;
@@ -434,6 +435,9 @@ pub struct FmSynth {
     /// Live mono note stack: (note, velocity); last entry is the sounding note.
     held: [(u8, u8); MONO_HELD_MAX],
     held_len: usize,
+    /// Per-MIDI-note frequencies (Hz). Defaults to 12-TET A440; replaced when
+    /// a Scala / cents tuning is loaded.
+    note_hz: [f32; 128],
 }
 
 impl Default for FmSynth {
@@ -462,7 +466,30 @@ impl FmSynth {
             glide_sec: 0.0,
             held: [(0, 0); MONO_HELD_MAX],
             held_len: 0,
+            note_hz: twelve_tet_note_hz(),
         }
+    }
+
+    /// Install a full MIDI→Hz table (Scala / cents / factory microtonal).
+    pub fn set_note_hz_table(&mut self, table: &[f32; 128]) {
+        self.note_hz = *table;
+        for hz in self.note_hz.iter_mut() {
+            if !hz.is_finite() || *hz < 1.0 {
+                *hz = 1.0;
+            } else if *hz > 20_000.0 {
+                *hz = 20_000.0;
+            }
+        }
+    }
+
+    /// Restore stock 12-TET A440 pitch.
+    pub fn clear_tuning(&mut self) {
+        self.note_hz = twelve_tet_note_hz();
+    }
+
+    /// Hz for a MIDI note under the active tuning (fractional via lerp).
+    pub fn hz_for_note_f(&self, note: f32) -> f64 {
+        hz_from_table(&self.note_hz, note)
     }
 
     pub fn active_count(&self) -> usize {
@@ -870,6 +897,7 @@ impl FmSynth {
         }
         let size = SINE_SIZE as f32;
         let n = live.len();
+        let note_hz = self.note_hz;
 
         for v in self.voices.iter_mut() {
             if !v.active {
@@ -898,7 +926,8 @@ impl FmSynth {
                 v.glide_note = target_note;
             }
             let mut inc = [0.0f32; FM_OP_COUNT];
-            // Base increments at note 69; scaled per-sample by glide pitch ratio.
+            // Base increments at A440 (MIDI 69 in 12-TET); scaled per-sample by
+            // the active tuning's Hz for the (possibly gliding) note.
             let base_hz = midi_to_hz(69);
             for i in 0..FM_OP_COUNT {
                 inc[i] = (base_hz * inc_ratio[i] as f64 * SINE_SIZE as f64 / sr as f64) as f32;
@@ -953,7 +982,7 @@ impl FmSynth {
                 if glide_coef < 0.999 {
                     v.glide_note += (target_note - v.glide_note) * glide_coef;
                 }
-                let pitch_ratio = (midi_to_hz_f(v.glide_note) / base_hz).max(0.01) as f32;
+                let pitch_ratio = (hz_from_table(&note_hz, v.glide_note) / base_hz).max(0.01) as f32;
                 let mut mix = 0.0f32;
                 let prev = v.last;
                 for i in 0..FM_OP_COUNT {
@@ -1153,6 +1182,17 @@ fn phase_mod(
         }
     }
     mod_phase
+}
+
+#[inline]
+fn hz_from_table(table: &[f32; 128], note: f32) -> f64 {
+    let n = note.clamp(0.0, 127.0);
+    let lo = n.floor() as usize;
+    let hi = (lo + 1).min(127);
+    let frac = (n - lo as f32) as f64;
+    let a = table[lo] as f64;
+    let b = table[hi] as f64;
+    (a + (b - a) * frac).max(1.0)
 }
 
 #[inline]
@@ -1606,5 +1646,17 @@ mod tests {
             let v = &fm.voices[fm.find_live_mono_voice(0).unwrap()];
             v.releasing
         });
+    }
+
+    #[test]
+    fn microtonal_table_retunes_a4() {
+        let mut fm = FmSynth::new();
+        assert!((fm.hz_for_note_f(69.0) - 440.0).abs() < 0.05);
+        let mut table = twelve_tet_note_hz();
+        table[69] = 432.0;
+        fm.set_note_hz_table(&table);
+        assert!((fm.hz_for_note_f(69.0) - 432.0).abs() < 1e-3);
+        fm.clear_tuning();
+        assert!((fm.hz_for_note_f(69.0) - 440.0).abs() < 0.05);
     }
 }

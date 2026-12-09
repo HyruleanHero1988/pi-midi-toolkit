@@ -45,6 +45,7 @@ pub use pidi_tracks::{
 };
 pub mod throttle;
 pub mod touch_stabilize;
+pub mod tunings;
 pub mod voice_bake;
 pub mod wave_viz;
 pub mod waves;
