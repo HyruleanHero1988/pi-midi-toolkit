@@ -430,6 +430,8 @@ pub struct NativeModel {
     /// FM mono toggle (last-note-wins legato) and GLIDE slider (0..1).
     pub fm_mono: bool,
     pub fm_glide: f32,
+    /// Clipper ACID mono toggle (FM pattern). Default true = Clipper mono.
+    pub acid_mono: bool,
     /// True while the heard graph is the saved user patch, not a recipe.
     pub fm_user_live: bool,
     /// Live melody on keys / Kaoss: FM when true, morph synth when false.
@@ -945,6 +947,7 @@ impl NativeModel {
             fm_width: 0.0,
             fm_mono: false,
             fm_glide: 0.0,
+            acid_mono: true,
             fm_params: [
                 fm_patch.ops[3].ratio,
                 fm_patch.ops[3].audio,
@@ -4215,6 +4218,7 @@ impl NativeModel {
         self.fm_width = s.fm_width.clamp(0.0, 1.0);
         self.fm_mono = s.fm_mono;
         self.fm_glide = s.fm_glide.clamp(0.0, 1.0);
+        self.acid_mono = s.acid_mono;
         if self.fm_patches.is_empty() {
             if let Some(old) = s.fm_user {
                 self.fm_patches.push(session::FmNamedPatch {
@@ -4432,6 +4436,7 @@ impl NativeModel {
             fm_width: self.fm_width,
             fm_mono: self.fm_mono,
             fm_glide: self.fm_glide,
+            acid_mono: self.acid_mono,
             wave_signals: self.wave_signals,
             wave_sub_hz: self.wave_sub_hz,
             home_tiles: self
@@ -6106,6 +6111,10 @@ impl NativeModel {
             Hit::FmMono => {
                 self.tap_ui(slot, id, gesture, px, py);
                 self.toggle_fm_mono(outbox);
+            }
+            Hit::EngMono => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.toggle_acid_mono(outbox);
             }
             Hit::FmUser => {
                 self.tap_ui(slot, id, gesture, px, py);
@@ -8822,6 +8831,8 @@ impl NativeModel {
                 jambox_core::pack_clipper_param(i, unit),
             );
         }
+        // FM-style mono flag for ACID (default on). Harmless for other ENGs.
+        outbox.synth("acid_mono", if self.acid_mono { 1.0 } else { 0.0 });
     }
 
     pub fn eng_slider_value(&self, index: usize) -> f32 {
@@ -9281,6 +9292,18 @@ impl NativeModel {
         self.fm_mono = !self.fm_mono;
         outbox.synth("fm_mono", if self.fm_mono { 1.0 } else { 0.0 });
         self.status_line = if self.fm_mono { "FM MONO on" } else { "FM MONO off" }.into();
+        self.mark_dirty();
+    }
+
+    fn toggle_acid_mono(&mut self, outbox: &mut Outbox) {
+        self.acid_mono = !self.acid_mono;
+        outbox.synth("acid_mono", if self.acid_mono { 1.0 } else { 0.0 });
+        self.status_line = if self.acid_mono {
+            "ACID MONO on"
+        } else {
+            "ACID MONO off"
+        }
+        .into();
         self.mark_dirty();
     }
 

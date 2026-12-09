@@ -464,6 +464,9 @@ pub struct SessionState {
     /// FM mono glide 0..1. Missing → 0 (instant).
     #[serde(default)]
     pub fm_glide: f32,
+    /// Clipper ACID mono (FM pattern). Missing → true (Clipper default mono).
+    #[serde(default = "default_true")]
+    pub acid_mono: bool,
     /// Left, right, and sub wave layout. Missing → the first test layout.
     #[serde(default = "crate::wave_viz::default_signals")]
     pub wave_signals: [crate::wave_viz::WaveSignal; 3],
@@ -638,6 +641,10 @@ fn default_full_velocity() -> bool {
     true
 }
 
+fn default_true() -> bool {
+    true
+}
+
 fn default_midi_stick_x() -> MidiDest {
     MidiDest::default_for(midi_core::MidiSource::StickX)
 }
@@ -768,6 +775,7 @@ impl Default for SessionState {
             fm_width: 0.0,
             fm_mono: false,
             fm_glide: 0.0,
+            acid_mono: true,
             wave_signals: crate::wave_viz::default_signals(),
             wave_sub_hz: crate::wave_viz::default_sub_hz(),
             home_tiles: Vec::new(),

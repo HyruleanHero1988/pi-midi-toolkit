@@ -160,6 +160,7 @@ pub static ENV_EXP: [u16; 128] = [
 ];
 
 
+/// Clipper `ENV_LIN` (gen_tables.py): Q24 step per CTL for TIME_MS curves (glide / ADSR).
 pub static ENV_LIN: [u32; 128] = [
     12173943, 11322314, 10530261, 9793616, 9108503, 8471317, 7878706, 7327550,
     6814951, 6338211, 5894821, 5482448, 5098923, 4742228, 4410485, 4101949,

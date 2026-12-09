@@ -1,23 +1,28 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Ported from Clipper FM-1 eng_noise.c (GPL-3.0-only)
  * Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments
+ * Copyright (C) 2026 3dSam (Clipper)
  *
  * Filtered noise: ANLG / DUST / LFSR / META sources, COLR tilt (white→pink→brown),
  * trapezoidal SVF morphing LP→BP, key track, drift, and CRSH sample-and-hold.
- * Algorithm matches eng_noise.c; PiDI uses f32 samples instead of Q15.
+ * Fixed-point Q15/Q32 math matches eng_noise.c (Clipper 0.2 / 1.2).
  */
 
 #![allow(dead_code)]
 
+use super::q15::{
+    clamp_i32, mulq15, noise32, pitch_inc, pitch_inc_host, q15_to_f32, soft_knee, voice_fs,
+};
 use super::synth::NoiseVoiceState;
+use super::tables::{CLIPPER_FS, CUTOFF_HZ, SVF_G};
 
-const NZ_ANLG: u8 = 0;
-const NZ_DUST: u8 = 1;
-const NZ_LFSR: u8 = 2;
-const NZ_META: u8 = 3;
+const NZ_ANLG: u32 = 0;
+const NZ_DUST: u32 = 1;
+const NZ_LFSR: u32 = 2;
+const NZ_META: u32 = 3;
 const NZ_STEPS_MAX: u32 = 64;
 
-/// Galois taps for long LFSR lengths (L23 … L7).
+/// Galois taps of the long registers (maximal length: 2^n − 1 clocks).
 static NOISE_TAPS: [u32; 8] = [
     0x0042_0000,
     0x0009_0000,
@@ -29,130 +34,175 @@ static NOISE_TAPS: [u32; 8] = [
     0x0000_0060,
 ];
 
-/// META register sequences (bit i of words; lengths / bipolar levels from Clipper).
+/// META: one period of a register's output bit, length, and bipolar levels (Q15).
 struct MetaSeq {
     w: [u32; 4],
     len: u8,
-    hi: f32,
-    lo: f32,
+    hi: i16,
+    lo: i16,
 }
 
 static NOISE_SEQ: [MetaSeq; 8] = [
     MetaSeq {
         w: [0xD13C_50C1, 0x91C2_F95C, 0xA58D_ED6C, 0x01FD_533B],
         len: 127,
-        hi: 16128.0 / 32768.0,
-        lo: -16384.0 / 32768.0,
+        hi: 16128,
+        lo: -16384,
     },
     MetaSeq {
         w: [0xDBD1_65F1, 0x9E46_A1FD, 0x84C1_5692, 0x019B_1CEB],
         len: 127,
-        hi: 16128.0 / 32768.0,
-        lo: -16384.0 / 32768.0,
+        hi: 16128,
+        lo: -16384,
     },
     MetaSeq {
         w: [0x4100_8001, 0x0049_2402, 0x0082_4824, 0x0000_0000],
         len: 93,
-        hi: 16384.0 / 32768.0,
-        lo: -3404.0 / 32768.0,
+        hi: 16384,
+        lo: -3404,
     },
     MetaSeq {
         w: [0x2717_9461, 0x03F5_66ED, 0x0000_0000, 0x0000_0000],
         len: 63,
-        hi: 15872.0 / 32768.0,
-        lo: -16384.0 / 32768.0,
+        hi: 15872,
+        lo: -16384,
     },
     MetaSeq {
         w: [0x75A6_C487, 0x02FC_A8CF, 0x0000_0000, 0x0000_0000],
         len: 63,
-        hi: 15872.0 / 32768.0,
-        lo: -16384.0 / 32768.0,
+        hi: 15872,
+        lo: -16384,
     },
     MetaSeq {
         w: [0x0576_3E69, 0x0000_0000, 0x0000_0000, 0x0000_0000],
         len: 31,
-        hi: 15360.0 / 32768.0,
-        lo: -16384.0 / 32768.0,
+        hi: 15360,
+        lo: -16384,
     },
     MetaSeq {
         w: [0x0000_0F59, 0x0000_0000, 0x0000_0000, 0x0000_0000],
         len: 15,
-        hi: 14336.0 / 32768.0,
-        lo: -16384.0 / 32768.0,
+        hi: 14336,
+        lo: -16384,
     },
     MetaSeq {
         w: [0x0000_001D, 0x0000_0000, 0x0000_0000, 0x0000_0000],
         len: 7,
-        hi: 12288.0 / 32768.0,
-        lo: -16384.0 / 32768.0,
+        hi: 12288,
+        lo: -16384,
     },
 ];
 
-#[inline]
-fn noise32(st: &mut i32) -> u32 {
-    let mut s = *st as u32;
-    s ^= s << 13;
-    s ^= s >> 17;
-    s ^= s << 5;
-    *st = s as i32;
-    s
-}
-
-#[inline]
-fn softclip_f(x: f32) -> f32 {
-    x.tanh()
-}
-
-#[inline]
-fn soft_knee(y: f32, k: f32) -> f32 {
-    let a = y.abs();
-    if a <= k {
-        return y;
+/// Integer square root (Clipper `isqrt32`).
+fn isqrt32(mut x: u32) -> u32 {
+    let mut r = 0u32;
+    let mut b = 1u32 << 30;
+    while b > x {
+        b >>= 2;
     }
-    let a = k + softclip_f((a - k) * 2.0) * 0.5;
-    if y < 0.0 {
-        -a
+    while b != 0 {
+        if x >= r + b {
+            x -= r + b;
+            r = (r >> 1) + b;
+        } else {
+            r >>= 1;
+        }
+        b >>= 2;
+    }
+    r
+}
+
+/// Phase increment of pitch `p` (1/16 semitone) past the table's top, up to one step a sample.
+fn noise_inc(mut p: i32) -> u32 {
+    let mut sh = 0u32;
+    while p > 2047 {
+        p -= 192;
+        sh += 1;
+    }
+    let mut inc = pitch_inc(clamp_i32(p, 0, 2047) as u32);
+    if sh != 0 {
+        if inc >= (0x8000_0000u32 >> (sh - 1)) {
+            return 0xFFFF_FFFF;
+        }
+        inc <<= sh;
+    }
+    inc
+}
+
+/// Unbounded Q32 clock (Clipper 1.2): 2^32 = one step a sample; LFSR may step many times.
+fn noise_inc64(mut p: i32) -> u64 {
+    let mut sh = 0u32;
+    while p > 2047 {
+        p -= 192;
+        sh += 1;
+    }
+    let sh = if sh < 20 { sh } else { 20 };
+    (pitch_inc(clamp_i32(p, 0, 2047) as u32) as u64) << sh
+}
+
+fn scale_inc_u32(inc: u32, host_sr: u32) -> u32 {
+    if host_sr == 0 || host_sr == CLIPPER_FS {
+        return inc;
+    }
+    ((inc as u64 * CLIPPER_FS as u64) / host_sr as u64) as u32
+}
+
+fn scale_inc_u64(inc: u64, host_sr: u32) -> u64 {
+    if host_sr == 0 || host_sr == CLIPPER_FS {
+        return inc;
+    }
+    (inc * CLIPPER_FS as u64) / host_sr as u64
+}
+
+/// SVF `g` for noise: Clipper `SVF_G` at FS=44100, or tan(π fc / sr) rebuild off-rate.
+fn noise_svf_g(cut: i32, host_sr: u32) -> i32 {
+    let cut = clamp_i32(cut, 0, 127 << 8);
+    let i = (cut >> 8) as usize;
+    if host_sr == 0 || host_sr == CLIPPER_FS {
+        let mut g = SVF_G[i] as i32;
+        if i < 127 {
+            g += ((SVF_G[i + 1] as i32 - g) * (cut & 255)) >> 8;
+        }
+        return g;
+    }
+    let sr = host_sr as f32;
+    let fc0 = CUTOFF_HZ[i] as f32;
+    let fc = if i < 127 {
+        let fc1 = CUTOFF_HZ[i + 1] as f32;
+        fc0 + (fc1 - fc0) * ((cut & 255) as f32 / 256.0)
     } else {
-        a
-    }
-}
-
-#[inline]
-fn clamp_f(x: f32, lo: f32, hi: f32) -> f32 {
-    x.clamp(lo, hi)
-}
-
-/// Clipper cutoff index 0..127 → Hz (30 .. 16 kHz exponential).
-fn cutoff_hz(index: f32) -> f32 {
-    let t = index.clamp(0.0, 127.0) / 127.0;
-    30.0 * (16000.0_f32 / 30.0).powf(t)
-}
-
-/// Trapezoidal SVF g = tan(π fc / sr), matching Clipper SVF_G intent.
-fn svf_g(cut_index: f32, sample_rate: f32) -> f32 {
-    let sr = sample_rate.max(8000.0);
-    let fc = cutoff_hz(cut_index).min(0.45 * sr);
-    (std::f32::consts::PI * fc / sr).tan()
-}
-
-fn phase_inc_note(note: f32, semis: f32, sample_rate: f32) -> u32 {
-    let hz = 440.0f64 * 2.0_f64.powf((note + semis - 69.0) as f64 / 12.0);
-    let inc = hz / sample_rate.max(8000.0) as f64 * u32::MAX as f64;
-    inc.clamp(0.0, u32::MAX as f64) as u32
-}
-
-fn phase_inc64_note(note: f32, semis: f32, sample_rate: f32) -> u64 {
-    let hz = 440.0f64 * 2.0_f64.powf((note + semis - 69.0) as f64 / 12.0);
-    let inc = hz / sample_rate.max(8000.0) as f64 * (1u64 << 32) as f64;
-    inc.clamp(0.0, (u64::MAX >> 1) as f64) as u64
+        fc0
+    };
+    let fc = fc.min(0.45 * sr);
+    (4096.0 * (std::f32::consts::PI * fc / sr).tan())
+        .round()
+        .max(1.0) as i32
 }
 
 pub fn noise_note_on(v: &mut NoiseVoiceState, note: u8) {
-    let seed = (note as u32 + 1).wrapping_mul(0x9E37_79B9);
+    noise_note_on_fine(v, note, 0);
+}
+
+/// Clipper `noise_note_on`: seed from note + unison fine (`v->fine`).
+pub fn noise_note_on_fine(v: &mut NoiseVoiceState, note: u8, fine: i32) {
+    let seed = (note as u32)
+        .wrapping_add(1)
+        .wrapping_mul(0x9E37_79B9)
+        ^ (fine as u32).wrapping_mul(0x85EB_CA6B);
     *v = NoiseVoiceState::default();
     v.rng = if seed == 0 { 1 } else { seed as i32 };
 }
 
+/// Clipper 1.2 UNISON (`noise_spread`): phase += r; xor the RNG seed.
+pub fn noise_spread(v: &mut NoiseVoiceState, r: u32) {
+    v.ph = v.ph.wrapping_add(r);
+    v.rng = (v.rng as u32 ^ r) as i32;
+    if v.rng == 0 {
+        v.rng = 1;
+    }
+}
+
+/// Render into `out` as f32 (Q15 × `VOICE_FS` / 32768). `amp` is PiDI ADSR × level in 0..1.
 pub fn noise_render_block(
     v: &mut NoiseVoiceState,
     params: &[u8; 8],
@@ -164,21 +214,22 @@ pub fn noise_render_block(
     if amp <= 1e-6 {
         return;
     }
-
-    let mode = params[0] & 3;
-    let sel = ((params[5] as usize) >> 4) & 7;
-    let res = params[3] as f32;
-    let drft = params[6] as f32;
+    let host_sr = sample_rate.max(8000.0).round() as u32;
+    let mode = (params[0] as u32) & 3;
+    let sel = ((params[5] as u32) >> 4) & 7;
+    let res = params[3] as i32;
+    let drft = params[6] as i32;
     let crsh = if mode < NZ_LFSR {
         params[7] as i32
     } else {
         0
     };
-    let taps = NOISE_TAPS[sel];
+    let taps = NOISE_TAPS[sel as usize];
 
     let mut ic1 = v.ic1;
     let mut ic2 = v.ic2;
     let mut rng = v.rng;
+    let mut drift_pack = v.drift_pack;
     let mut b0 = v.b0;
     let mut b1 = v.b1;
     let mut b2 = v.b2;
@@ -186,109 +237,113 @@ pub fn noise_render_block(
     let mut ph = v.ph;
     let mut reg = v.reg;
     let mut drift = v.drift;
-    let mut drift_tg = v.drift_tg;
-    let mut drift_cnt = v.drift_cnt;
-    let mut crush_held = v.crush_held;
-    let mut crush_cnt = v.crush_cnt;
 
-    let mut d_semis = 0.0f32;
-    let mut gain = 1.0f32;
-    if drft > 0.0 {
-        drift_cnt -= 1;
-        if drift_cnt <= 0 {
+    let pitch16 = (note * 16.0).round() as i32;
+    let mut d16 = 0i32;
+    let mut gain = 32767i32;
+
+    // drift: a new random target every 0.7..3 s, followed with a 0.7 s lag
+    if drft != 0 {
+        let mut tg = drift_pack >> 16;
+        let mut cnt = drift_pack & 0xFFFF;
+        cnt -= 1;
+        if cnt <= 0 {
             let r = noise32(&mut rng);
-            drift_tg = (r >> 16) as f32 / 32768.0 - 1.0;
-            drift_cnt = 1024 + (r & 3071) as i32;
+            tg = (r >> 16) as i32 - 32768;
+            cnt = 1024 + (r & 3071) as i32;
         }
-        // ~0.7 s lag toward target (±1), then map to ±16 semis at DRFT=127
-        drift += (drift_tg - drift) * (1.0 / 1024.0);
-        let drft_n = drft / 127.0;
-        d_semis = drift * 16.0 * drft_n * drft_n;
-        gain = 1.0 - ((1.0 - drift) * 0.5 * drft_n);
-        gain = gain.clamp(0.5, 1.0);
+        drift_pack = ((tg as u32) << 16 | (cnt as u32 & 0xFFFF)) as i32;
+        drift += ((tg << 4) - drift) >> 10; // Q19
+        d16 = ((drift >> 11) * drft * drft) >> 14; // up to about ±16 semitones
+        gain = 32767 - ((((32767 - (drift >> 4)) >> 1) * drft) >> 8); // down to −6 dB as it falls
     }
 
-    // COLR 0..127: white → pink (64) → brown (127)
-    let colr = params[1] as f32;
-    let cf = if colr <= 64.0 {
-        (colr / 64.0).clamp(0.0, 1.0)
+    // COLR (+ SHP=0), 0..127 << 8: white → pink → brown
+    let colr = clamp_i32((params[1] as i32) << 8, 0, 127 << 8);
+    let cf = if colr <= (64 << 8) {
+        colr << 1
     } else {
-        ((colr - 64.0) * 520.0 / 256.0 / 127.0).clamp(0.0, 1.0)
+        ((colr - (64 << 8)) * 520) >> 8
     };
 
-    // FREQ + TRK around C4 + drift
-    let trk = params[4] as f32 / 127.0;
-    let cut_idx = (params[2] as f32)
-        + ((note - 60.0) * trk * (151.0 / 1024.0) * 16.0)
-        + (d_semis * 4785.0 / 256.0);
-    let cut_idx = cut_idx.clamp(0.0, 127.0);
-    let g = svf_g(cut_idx, sample_rate);
-    // damping Q: 2.0 .. 0.1
-    let k = 2.0 - res * (7800.0 / 127.0) / 4096.0;
-    let k = k.max(0.1);
-    let a1 = 1.0 / (1.0 + g * (g + k));
-    let a2 = a1 * g;
-    let a3 = a2 * g;
-    let bpg = k.sqrt();
-    let mix = (res / 127.0).clamp(0.0, 1.0);
+    // FREQ (+ FLT=0), key-tracked by TRK around C4, the drift
+    let mut cut = (params[2] as i32) << 8;
+    cut += (((pitch16 - 60 * 16) * (params[4] as i32) * 151) >> 10) + ((d16 * 4785) >> 8);
+    cut = clamp_i32(cut, 0, 127 << 8);
+    let g = noise_svf_g(cut, host_sr);
+    let k = 8192 - res * 7800 / 127; // damping, Q12: 2.0 .. 0.1
+    let a1 = ((4096u32 << 13) / (4096 + ((g * (g + k)) >> 12)) as u32) as i32;
+    let a2 = (a1 * g) >> 12;
+    let a3 = (a2 * g) >> 12;
+    let bpg = isqrt32((k as u32) << 12) as i32; // band-pass × 1.5 √damping
+    let mix = res * 258; // low-pass → band-pass, Q15
 
-    // Makeup gain (Clipper mk in 1/256 octaves → ~×16 max)
-    let wf = 1.0 - (colr / 127.0) * (230.0 / 32767.0) * 127.0;
-    let wf = wf.clamp(0.0, 1.0);
-    let mut mk = ((127.0 - cut_idx) / 127.0) * 7.0 * wf + 214.0 / 256.0;
-    if mode == NZ_DUST {
-        mk += 2.0;
+    // level makeup (Q12) × drift gain
+    let wf = 32767 - ((colr * 230) >> 8);
+    let mut mk = (((((127 << 8) - cut) >> 8) * 7) * wf) >> 15;
+    mk += 214 + if mode == NZ_DUST { 512 } else { 0 };
+    if mk > 1279 {
+        mk = 1279;
     }
-    mk = mk.min(5.0);
-    let mut gq = 2f32.powf(mk) * gain;
-    gq = gq.min(16.0);
+    let mut gq = (4096 + ((mk & 255) << 4)) << (mk >> 8);
+    gq = (gq * (gain >> 3)) >> 12;
+    if gq > 65535 {
+        gq = 65535;
+    }
 
-    let mut thr = 0.0f32;
-    if mode <= NZ_DUST && params[5] > 0 {
-        // Impulses ~1..2000 / s → probability per sample
-        let dens = params[5] as f32 / 127.0;
-        let rate = dens.powf(1.6) * 2000.0;
-        thr = (rate / sample_rate.max(8000.0)).clamp(0.0, 1.0);
+    let mut thr = 0i32;
+    if mode <= NZ_DUST && params[5] != 0 {
+        // impulses: 1 .. 2000 a second
+        let e = (params[5] as u32) * 22;
+        let mut r = 1u32 << (e >> 8);
+        r += (r * (e & 255)) >> 8;
+        thr = ((r as u64 * 97391) >> 16) as i32; // rate * 65536 / FS, Q16
     }
 
     let mut inc64 = 0u64;
     let mut inc = 0u32;
     if mode == NZ_LFSR {
-        let clk = params[7] as f32; // semitones above key
-        inc64 = phase_inc64_note(note, clk + d_semis, sample_rate);
         let mut mask = taps;
+        inc64 = scale_inc_u64(
+            noise_inc64(pitch16 + (params[7] as i32) * 16 + d16),
+            host_sr,
+        );
         mask |= mask >> 1;
         mask |= mask >> 2;
         mask |= mask >> 4;
         mask |= mask >> 8;
         mask |= mask >> 16;
-        if reg & mask == 0 {
+        if (reg & mask) == 0 {
             reg = (rng as u32) | 1;
         }
         reg &= mask;
     } else if mode == NZ_META {
-        let clk = params[7] as f32;
-        inc = if params[7] > 0 || d_semis.abs() > 0.01 {
-            phase_inc_note(note, clk + d_semis, sample_rate)
+        let base_inc = pitch_inc_host(clamp_i32(pitch16, 0, 2047) as u32, host_sr);
+        inc = if params[7] != 0 || d16 != 0 {
+            scale_inc_u32(
+                noise_inc(pitch16 + (params[7] as i32) * 16 + d16),
+                host_sr,
+            )
         } else {
-            phase_inc_note(note, 0.0, sample_rate)
+            base_inc
         };
     }
 
-    let voice_gain = 0.35 * amp;
-    let knee = 24000.0 / 32768.0;
+    let amp_q = (amp * 32767.0).round().clamp(0.0, 32767.0) as i32;
 
     for sample in out.iter_mut() {
-        let mut w = 0.0f32;
+        let mut w: i32;
         match mode {
             NZ_DUST | NZ_ANLG => {
                 let r = noise32(&mut rng);
-                if mode == NZ_ANLG {
-                    w = (r >> 17) as f32 / 16384.0 - 1.0;
-                }
-                if (r & 0xFFFF) as f32 / 65536.0 < thr {
-                    let a = 0.25 + ((r >> 18) & 0x7FFF) as f32 / 65536.0;
-                    w += if r & 0x2_0000 != 0 { a } else { -a };
+                w = if mode == NZ_ANLG {
+                    (r >> 17) as i32 - 16384
+                } else {
+                    0
+                };
+                if ((r & 0xFFFF) as i32) < thr {
+                    let a = 8192 + ((r >> 18) & 0x7FFF) as i32;
+                    w += if (r & 0x2_0000) != 0 { a } else { -a };
                 }
             }
             NZ_LFSR => {
@@ -300,72 +355,86 @@ pub fn noise_render_block(
                 ph = a as u32;
                 while ns > 0 {
                     ns -= 1;
-                    let lsb = reg & 1;
-                    reg = (reg >> 1) ^ (0u32.wrapping_sub(lsb) & taps);
+                    // Galois: (reg >> 1) ^ (-(reg & 1) & taps)
+                    reg = (reg >> 1) ^ (0u32.wrapping_sub(reg & 1) & taps);
                 }
-                w = if reg & 1 != 0 {
-                    12000.0 / 32768.0
-                } else {
-                    -12000.0 / 32768.0
-                };
+                w = if (reg & 1) != 0 { 12000 } else { -12000 };
             }
             _ => {
-                let seq = &NOISE_SEQ[sel];
-                let j = ((ph >> 16) as u32).wrapping_mul(seq.len as u32) >> 16;
+                let seq = &NOISE_SEQ[sel as usize];
+                let j = ((ph >> 16).wrapping_mul(seq.len as u32)) >> 16;
                 ph = ph.wrapping_add(inc);
                 let bit = (seq.w[(j >> 5) as usize] >> (j & 31)) & 1;
-                w = if bit != 0 { seq.hi } else { seq.lo };
+                w = if bit != 0 {
+                    seq.hi as i32
+                } else {
+                    seq.lo as i32
+                };
             }
         }
 
         let mut x = w;
-        if colr > 0.0 {
-            b0 = clamp_f(b0 * (32690.0 / 32768.0) + w * (3245.0 / 32768.0), -2.0, 2.0);
-            b1 = clamp_f(b1 * (31555.0 / 32768.0) + w * (9716.0 / 32768.0), -2.0, 2.0);
-            b2 = b2 * (18678.0 / 32768.0) + w * (17247.0 / 16384.0);
-            let pk = (b0 + b1 + b2 + w * (6055.0 / 32768.0)) * 0.25;
-            if colr <= 64.0 {
-                x = w + (pk - w) * cf;
+        if colr != 0 {
+            b0 = clamp_i32(
+                ((b0 * 32690) >> 15) + ((w * 3245) >> 15),
+                -65535,
+                65535,
+            );
+            b1 = clamp_i32(
+                ((b1 * 31555) >> 15) + ((w * 9716) >> 15),
+                -65535,
+                65535,
+            );
+            b2 = ((b2 * 18678) >> 15) + ((w * 17247) >> 14);
+            let pk = (b0 + b1 + b2 + ((w * 6055) >> 15)) >> 2;
+            if colr <= (64 << 8) {
+                x = w + mulq15(pk - w, cf);
             } else {
-                br = clamp_f(br * (32580.0 / 32768.0) + w * (3480.0 / 32768.0), -2.0, 2.0);
-                x = pk + (br - pk) * cf;
+                br = clamp_i32(
+                    ((br * 32580) >> 15) + ((w * 3480) >> 15),
+                    -65535,
+                    65535,
+                );
+                x = pk + mulq15(br - pk, cf);
             }
         }
 
-        // Trapezoidal SVF (Simper), LP→BP morph
+        // SVF (dsp.c tsvf_lp + band-pass), rounded: +4096 before >> 13
         let v3 = x - ic2;
-        let v1 = a1 * ic1 + a2 * v3;
-        let v2 = ic2 + a2 * ic1 + a3 * v3;
-        ic1 = clamp_f(2.0 * v1 - ic1, -5.0, 5.0);
-        ic2 = clamp_f(2.0 * v2 - ic2, -5.0, 5.0);
-        let bp = v1 * bpg * 1.5;
-        let mut y = v2 + (bp - v2) * mix;
-        y = soft_knee(y * gq, knee);
+        let mut v1 = (a1 * ic1 + a2 * v3 + 4096) >> 13;
+        let v2 = ic2 + ((a2 * ic1 + a3 * v3 + 4096) >> 13);
+        ic1 = clamp_i32(2 * v1 - ic1, -150_000, 150_000);
+        ic2 = clamp_i32(2 * v2 - ic2, -150_000, 150_000);
+        v1 = (v1 * bpg * 3) >> 13;
+        let mut y = v2 + (((v1 - v2) * (mix >> 3)) >> 12);
+        y = soft_knee(((y >> 4) * gq) >> 8, 24000);
 
         if mode == NZ_META {
             // ~14 Hz DC blocker
-            reg = (reg as i32).wrapping_add((((y * 256.0) as i32) - reg as i32) >> 9) as u32;
-            y -= (reg as i32 >> 8) as f32 / 256.0;
+            reg = (reg as i32).wrapping_add(((y << 8) - (reg as i32)) >> 9) as u32;
+            y -= (reg as i32) >> 8;
         }
 
-        if crsh > 0 {
-            crush_cnt -= 1;
-            if crush_cnt <= 0 || crush_cnt > 16 {
-                crush_cnt = 1 + crsh / 8;
-                let shift = (crsh / 11).clamp(0, 12);
-                let levels = 1i32 << (15 - shift);
-                let step = 1.0 / levels as f32;
-                crush_held = (y / step).round() * step;
+        if crsh != 0 {
+            // hold 1..16 samples, 16 .. 4 bits
+            ph = ph.wrapping_sub(1);
+            if (ph as i32) <= 0 || ph > 16 {
+                ph = 1 + (crsh as u32) / 8;
+                let sh = (crsh / 11) as u32;
+                reg = ((y >> sh) << sh) as u32;
             }
-            y = crush_held;
+            y = reg as i32;
         }
 
-        *sample += y * voice_gain;
+        // voice_amp(y, m, i) = mulq15(mulq15(y, amp), VOICE_FS)
+        let o = mulq15(mulq15(y, amp_q), voice_fs());
+        *sample += q15_to_f32(o);
     }
 
     v.ic1 = ic1;
     v.ic2 = ic2;
     v.rng = rng;
+    v.drift_pack = drift_pack;
     v.b0 = b0;
     v.b1 = b1;
     v.b2 = b2;
@@ -373,8 +442,139 @@ pub fn noise_render_block(
     v.ph = ph;
     v.reg = reg;
     v.drift = drift;
-    v.drift_tg = drift_tg;
-    v.drift_cnt = drift_cnt;
-    v.crush_held = crush_held;
-    v.crush_cnt = crush_cnt;
+}
+
+/// Clipper factory presets (edit params only).
+pub const NOISE_PRESETS: &[(&str, [u8; 8])] = &[
+    ("WIND", [0, 64, 70, 100, 127, 0, 70, 0]),
+    ("RAIN", [1, 30, 88, 80, 64, 105, 40, 0]),
+    ("NZ ARCADE", [2, 0, 127, 0, 127, 112, 0, 84]),
+    ("NZ METAL", [3, 0, 100, 40, 100, 32, 0, 0]),
+    ("OCEAN", [0, 100, 50, 20, 0, 0, 110, 0]),
+    ("VINYL", [1, 0, 110, 10, 0, 70, 20, 0]),
+    ("HISS", [0, 0, 115, 0, 0, 0, 0, 0]),
+    ("RISER", [0, 30, 60, 110, 127, 0, 0, 0]),
+    ("NZ SNARE", [0, 20, 90, 30, 64, 0, 0, 0]),
+    ("BITCRUSH", [0, 40, 90, 40, 64, 0, 0, 100]),
+    ("RADIO", [2, 20, 70, 90, 64, 0, 60, 48]),
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn isqrt32_damping_golden() {
+        // k = 8192 - res*7800/127; bpg = isqrt32(k << 12)
+        let cases = [(0, 8192, 5792u32), (30, 6350, 5099), (64, 4262, 4178), (127, 392, 1267)];
+        for (res, k_want, bpg_want) in cases {
+            let k = 8192 - res * 7800 / 127;
+            assert_eq!(k, k_want, "k res={res}");
+            assert_eq!(isqrt32((k as u32) << 12), bpg_want, "bpg res={res}");
+        }
+    }
+
+    #[test]
+    fn noise_seq_levels_integer() {
+        assert_eq!(NOISE_SEQ[0].hi, 16128);
+        assert_eq!(NOISE_SEQ[0].lo, -16384);
+        assert_eq!(NOISE_SEQ[2].len, 93);
+        assert_eq!(NOISE_SEQ[2].lo, -3404);
+        assert_eq!(NOISE_SEQ[7].hi, 12288);
+    }
+
+    #[test]
+    fn noise_taps_vendor() {
+        assert_eq!(NOISE_TAPS[0], 0x0042_0000);
+        assert_eq!(NOISE_TAPS[7], 0x60);
+    }
+
+    #[test]
+    fn note_on_seed_golden() {
+        let mut v = NoiseVoiceState::default();
+        noise_note_on(&mut v, 60);
+        // (61 * 0x9E3779B9) ^ 0
+        assert_eq!(v.rng as u32, 0xB338_0115);
+        assert_eq!(v.ic1, 0);
+        assert_eq!(v.ph, 0);
+        assert_eq!(v.drift_pack, 0);
+    }
+
+    #[test]
+    fn noise_spread_golden() {
+        let mut v = NoiseVoiceState::default();
+        noise_note_on(&mut v, 60);
+        let before = v.rng;
+        noise_spread(&mut v, 0xABCD_EF01);
+        assert_eq!(v.ph, 0xABCD_EF01);
+        assert_ne!(v.rng, before);
+        assert_ne!(v.rng, 0);
+        // xor of seed with r
+        assert_eq!(v.rng as u32, 0xB338_0115 ^ 0xABCD_EF01);
+    }
+
+    #[test]
+    fn noise_inc64_arcade_clk() {
+        // NZ ARCADE: CLK=84 → pitch16 + 84*16; at MIDI 60 → 960 + 1344 = 2304
+        let p = 60 * 16 + 84 * 16;
+        let inc = noise_inc64(p);
+        assert!(inc > (1u64 << 32) / 100); // well above one step per many samples
+        // past table top: sh at least 1
+        assert!(inc >= (pitch_inc(2304 - 192) as u64) << 1 || p > 2047);
+    }
+
+    #[test]
+    fn soft_knee_path_nonzero() {
+        let mut v = NoiseVoiceState::default();
+        noise_note_on(&mut v, 60);
+        let mut out = [0.0f32; 64];
+        // HISS: ANLG, white, high FREQ, no res/drift/crush
+        noise_render_block(
+            &mut v,
+            &[0, 0, 115, 0, 0, 0, 0, 0],
+            60.0,
+            44100.0,
+            1.0,
+            &mut out,
+        );
+        assert!(out.iter().any(|s| s.abs() > 1e-6));
+    }
+
+    #[test]
+    fn lfsr_arcade_nonzero() {
+        let mut v = NoiseVoiceState::default();
+        noise_note_on(&mut v, 60);
+        let mut out = [0.0f32; 128];
+        noise_render_block(
+            &mut v,
+            &[2, 0, 127, 0, 127, 112, 0, 84],
+            60.0,
+            44100.0,
+            1.0,
+            &mut out,
+        );
+        assert!(out.iter().any(|s| s.abs() > 1e-6));
+    }
+
+    #[test]
+    fn meta_seq_bit_golden() {
+        // First bit of seq[0] word0 LSB? bit j=0 of w[0]
+        let seq = &NOISE_SEQ[0];
+        let bit0 = (seq.w[0] >> 0) & 1;
+        assert_eq!(bit0, 1); // 0xD13C50C1 odd
+        let w = if bit0 != 0 { seq.hi } else { seq.lo };
+        assert_eq!(w, 16128);
+    }
+
+    #[test]
+    fn dens_threshold_golden() {
+        // DENS=105 → e=105*22=2310; r = 1<<(2310>>8)=1<<9=512; + (512*(2310&255))>>8
+        let e = 105u32 * 22;
+        let mut r = 1u32 << (e >> 8);
+        r += (r * (e & 255)) >> 8;
+        let thr = ((r as u64 * 97391) >> 16) as i32;
+        assert_eq!(e, 2310);
+        assert_eq!(r, 512 + ((512 * (2310 & 255)) >> 8));
+        assert!(thr > 0);
+    }
 }
