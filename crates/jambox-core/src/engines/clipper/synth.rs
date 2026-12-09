@@ -25,6 +25,7 @@ use super::vector::{vector_note_on, vector_render_block_model, vector_spread};
 use super::wseq::{wseq_note_on, wseq_render_block, wseq_spread};
 use super::phys::{phys_note_on, phys_render_block, PhysArena};
 use super::sample::{sample_note_on, sample_render_block, sample_spread};
+use super::grain::{grain_block, grain_note_on, grain_render_block, GrainArena};
 use super::noise::{noise_note_on, noise_render_block};
 use super::phase::{phase_note_on, phase_render_block, phase_spread};
 use super::strings::{
@@ -36,7 +37,7 @@ use crate::engines::catalog::{
     CLIPPER_LOFI_PARAM_LABELS, CLIPPER_NOISE_PARAM_LABELS, CLIPPER_PHASE_PARAM_LABELS,
     CLIPPER_MACRO_PARAM_LABELS, CLIPPER_STRINGS_PARAM_LABELS, CLIPPER_TERRAIN_PARAM_LABELS,
     CLIPPER_TRIO_PARAM_LABELS, CLIPPER_VECTOR_PARAM_LABELS, CLIPPER_VPS_PARAM_LABELS,
-    CLIPPER_WAVE_PARAM_LABELS, CLIPPER_PHYS_PARAM_LABELS, CLIPPER_SAMPLE_PARAM_LABELS, CLIPPER_WSEQ_PARAM_LABELS,
+    CLIPPER_WAVE_PARAM_LABELS, CLIPPER_PHYS_PARAM_LABELS, CLIPPER_SAMPLE_PARAM_LABELS, CLIPPER_GRAIN_PARAM_LABELS, CLIPPER_WSEQ_PARAM_LABELS,
 };
 use crate::engines::BenchReport;
 
@@ -131,6 +132,7 @@ impl ClipperEngineId {
             Self::Wseq => CLIPPER_WSEQ_PARAM_LABELS,
             Self::Phys => CLIPPER_PHYS_PARAM_LABELS,
             Self::Sample => CLIPPER_SAMPLE_PARAM_LABELS,
+            Self::Grain => CLIPPER_GRAIN_PARAM_LABELS,
             _ => ["", "", "", "", "", "", "", ""],
         }
     }
@@ -175,6 +177,8 @@ impl ClipperEngineId {
             Self::Phys => [0, 70, 100, 106, 12, 100, 0, 6],
             // SAMPLE CHOIR (VOX)
             Self::Sample => [0, 0, 0, 1, 108, 0, 0, 0],
+            // VOX CLOUD
+            Self::Grain => [0, 85, 96, 92, 0, 30, 8, 96],
             _ => [64; CLIPPER_PARAM_COUNT],
         }
     }
@@ -201,6 +205,7 @@ impl ClipperEngineId {
                 | Self::Wseq
                 | Self::Phys
                 | Self::Sample
+                | Self::Grain
         )
     }
 }
@@ -576,6 +581,14 @@ impl Default for VectorVoiceState {
 }
 
 #[derive(Clone, Copy, Default)]
+pub struct GrainVoiceState {
+    pub zone: i32,
+    pub countdown: i32,
+    pub lp: i32,
+    pub voice_idx: u8,
+}
+
+#[derive(Clone, Copy, Default)]
 pub struct SampleVoiceState {
     pub zone: u16,
     pub note: u8,
@@ -650,6 +663,7 @@ struct ClipperVoice {
     wseq: WseqVoiceState,
     phys: PhysVoiceState,
     sample: SampleVoiceState,
+    grain: GrainVoiceState,
 }
 
 impl ClipperVoice {
@@ -683,6 +697,7 @@ impl ClipperVoice {
             wseq: WseqVoiceState::default(),
             phys: PhysVoiceState::default(),
             sample: SampleVoiceState::default(),
+            grain: GrainVoiceState::default(),
         }
     }
 }
@@ -703,6 +718,7 @@ pub struct ClipperSynth {
     macro_shared: MacroSharedState,
     /// PHYS DaisySP/Rings arena (3 slots; 2 for SYMP).
     phys_arena: PhysArena,
+    grain_arena: GrainArena,
     /// Clipper `V_UNISON` voice count (1 = poly / mono single; 2..=8 stacks).
     unison_n: u8,
     /// LCG seed for `unison_spread` (Clipper `voice.c`).
@@ -738,6 +754,7 @@ impl ClipperSynth {
             drawbar: DrawbarTrkState::default(),
             macro_shared: MacroSharedState::default(),
             phys_arena: PhysArena::default(),
+            grain_arena: GrainArena::default(),
             unison_n: 1,
             unison_seed: 0x0123_4567,
             filter_model: FM_SVF,
@@ -775,6 +792,7 @@ impl ClipperSynth {
         self.params = id.default_params();
         self.filter_model = FM_SVF;
         self.phys_arena = PhysArena::default();
+        self.grain_arena = GrainArena::default();
     }
 
     pub fn set_filter_model(&mut self, model: i32) {
@@ -947,6 +965,17 @@ impl ClipperSynth {
             let v = &mut self.voices[slot];
             match self.engine {
                 ClipperEngineId::Phys => {}
+                ClipperEngineId::Grain => {
+                    // slot index among active grain voices approx ui
+                    grain_note_on(
+                        &mut self.grain_arena,
+                        &mut v.grain,
+                        &self.params,
+                        note,
+                        ui as usize,
+                        true,
+                    );
+                }
                 ClipperEngineId::Sample => {
                     sample_note_on(&mut v.sample, &self.params, note, true);
                     if ui > 0 {
@@ -1184,6 +1213,7 @@ impl ClipperSynth {
                 | ClipperEngineId::Wseq
                 | ClipperEngineId::Phys
                 | ClipperEngineId::Sample
+                | ClipperEngineId::Grain
         ) {
             if n <= MAX_CLIPPER_BLOCK {
                 for v in self.voices.iter_mut() {
@@ -1215,6 +1245,9 @@ impl ClipperSynth {
                     if self.engine == ClipperEngineId::Macro {
                         macro_block(&mut self.macro_shared);
                     }
+                    if self.engine == ClipperEngineId::Grain {
+                        grain_block(&mut self.grain_arena, &self.params);
+                    }
                     // Disjoint field borrows for PHYS arena + voice state.
                     let engine = self.engine;
                     let params = self.params;
@@ -1222,6 +1255,7 @@ impl ClipperSynth {
                     let filter_model = self.filter_model;
                     {
                         let phys_arena = &mut self.phys_arena;
+                        let grain_arena = &mut self.grain_arena;
                         let scratch = &mut self.scratch;
                         let drawbar = &self.drawbar;
                         let drawbar_acc = &mut self.drawbar_acc;
@@ -1328,6 +1362,17 @@ impl ClipperSynth {
                                     note,
                                     sr,
                                     adsr,
+                                    &mut scratch[..chunk],
+                                ),
+                                ClipperEngineId::Grain => grain_render_block(
+                                    grain_arena,
+                                    &mut v.grain,
+                                    &params,
+                                    note,
+                                    sr,
+                                    adsr,
+                                    1,
+                                    !v.releasing,
                                     &mut scratch[..chunk],
                                 ),
                                 _ => {}
@@ -1461,7 +1506,7 @@ impl ClipperSynth {
                     | ClipperEngineId::Vector
                     | ClipperEngineId::Wseq
                     | ClipperEngineId::Phys
-                    | ClipperEngineId::Sample => {}
+                    | ClipperEngineId::Sample | ClipperEngineId::Grain => {}
                     _ => {}
                 }
                 for i in 0..n {
@@ -1889,6 +1934,12 @@ mod tests {
     }
 
     #[test]
+    fn grain_renders_nonzero() {
+        let peak = render_peak(ClipperEngineId::Grain);
+        assert!(peak > 1e-5, "GRAIN peak {peak}");
+    }
+
+    #[test]
     fn sample_renders_nonzero() {
         let peak = render_peak(ClipperEngineId::Sample);
         assert!(peak > 1e-5, "SAMPLE peak {peak}");
@@ -2035,4 +2086,8 @@ pub fn bench_phys(sample_rate: u32, block: usize, seconds: f64, voices: u8) -> B
 
 pub fn bench_sample(sample_rate: u32, block: usize, seconds: f64, voices: u8) -> BenchReport {
     bench_clipper(ClipperEngineId::Sample, sample_rate, block, seconds, voices)
+}
+
+pub fn bench_grain(sample_rate: u32, block: usize, seconds: f64, voices: u8) -> BenchReport {
+    bench_clipper(ClipperEngineId::Grain, sample_rate, block, seconds, voices)
 }
