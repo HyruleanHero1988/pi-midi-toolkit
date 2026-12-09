@@ -108,6 +108,7 @@ pub fn run(
             callback_micros: micros,
             callback_peak_micros: peak_micros,
             xruns,
+            stream_reopens: 0,
         });
 
         next += block_time;

@@ -589,6 +589,9 @@ pub struct StatusReply {
     pub command_drops: u64,
     pub emergency_releases: u64,
     pub touch_overwrites: u64,
+    /// Output PCM supervisor reopen count (stall / POLLERR). Distinct from UI↔engine link drops.
+    #[serde(default)]
+    pub stream_reopens: u64,
     #[serde(default)]
     pub arp_enabled: bool,
     #[serde(default)]

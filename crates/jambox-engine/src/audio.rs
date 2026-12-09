@@ -51,6 +51,10 @@ pub enum AudioError {
     Build(String),
 }
 
+/// Ignore brief POLLERR while the callback is still ticking (ms).
+/// Reopening scans every ALSA plugin and is the silence people hear as a dropout.
+const REOPEN_DEBOUNCE_MS: u64 = 1_500;
+
 /// Shared reopen / liveness flags between IPC, the device callback, and the supervisor.
 pub struct AudioHealth {
     last_callback_ms: AtomicU64,
@@ -60,6 +64,8 @@ pub struct AudioHealth {
     pub(crate) capture_error: AtomicBool,
     /// Bumped by SET → AUDIO so both output and capture supervisors reopen.
     reopen_gen: AtomicU64,
+    /// Stall / POLLERR reopens (not intentional SET → AUDIO). Probe uses this.
+    stream_reopens: Arc<AtomicU64>,
     /// Live output sample rate (Hz). 0 = output not running.
     /// Capture waits for this and opens at the same rate (HiFiBerry duplex).
     output_sample_rate: AtomicU32,
@@ -86,6 +92,7 @@ impl AudioHealth {
             error: AtomicBool::new(false),
             capture_error: AtomicBool::new(false),
             reopen_gen: AtomicU64::new(0),
+            stream_reopens: Arc::new(AtomicU64::new(0)),
             output_sample_rate: AtomicU32::new(0),
             output_device: std::sync::Mutex::new(String::new()),
             output_filter: std::sync::Mutex::new(String::new()),
@@ -102,6 +109,18 @@ impl AudioHealth {
 
     pub(crate) fn reopen_gen(&self) -> u64 {
         self.reopen_gen.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn note_stream_reopen(&self) {
+        self.stream_reopens.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn stream_reopens(&self) -> u64 {
+        self.stream_reopens.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn stream_reopens_counter(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.stream_reopens)
     }
 
     pub(crate) fn set_output_sample_rate(&self, rate: u32) {
@@ -210,6 +229,8 @@ struct RenderState {
     input_r: Vec<f32>,
     capture: Arc<CaptureRing>,
     scope: Arc<ScopeTap>,
+    /// Shared with [`AudioHealth`]; callback only loads the atomic.
+    stream_reopens: Arc<AtomicU64>,
     touch_scratch: [LatestTouch; MAX_TOUCH_VOICES + 3],
     peak_micros: u32,
     xruns: u64,
@@ -240,6 +261,7 @@ impl RenderState {
         channels: u16,
         capture: Arc<CaptureRing>,
         scope: Arc<ScopeTap>,
+        stream_reopens: Arc<AtomicU64>,
     ) -> Self {
         let mut engine = JamboxEngine::with_bank(sample_rate as f64, bank);
         engine.sync_fx_slots();
@@ -254,6 +276,7 @@ impl RenderState {
             input_r: vec![0.0; SCRATCH_FRAMES],
             capture,
             scope,
+            stream_reopens,
             touch_scratch: [LatestTouch {
                 owner: 0,
                 x: 0.0,
@@ -496,6 +519,7 @@ fn supervisor(
                     channels,
                     Arc::clone(&capture),
                     Arc::clone(&scope),
+                    health.stream_reopens_counter(),
                 )));
                 state.as_mut().expect("state just inserted")
             }
@@ -544,6 +568,9 @@ fn watch_stream(running: &AtomicBool, health: &AudioHealth) {
     let start_gen = health.reopen_gen();
     let started = Instant::now();
     let mut mixer_kicks = 0u32;
+    let mut last_mixer = Instant::now()
+        .checked_sub(Duration::from_secs(2))
+        .unwrap_or_else(Instant::now);
     while running.load(Ordering::Relaxed) {
         if health.reopen_gen() != start_gen {
             break;
@@ -554,18 +581,24 @@ fn watch_stream(running: &AtomicBool, health: &AudioHealth) {
             // A POLLERR while the callback is still running is a glitch (another
             // ALSA open, a late xrun). Reopening scans every plugin and is the
             // silence you hear. Only reopen once the callback has actually stopped.
-            if last != 0 && age < 500 {
+            if last != 0 && age < REOPEN_DEBOUNCE_MS {
                 health.error.store(false, Ordering::Relaxed);
             } else {
                 warn!("audio: output stalled — reopening stream");
+                health.note_stream_reopen();
                 break;
             }
         }
         // Jack-detect often mutes the analog path after the stream is already
-        // open. Re-apply the mixer for the first few seconds only.
-        if mixer_kicks < 8 && started.elapsed() < Duration::from_secs(10) {
+        // open. Re-apply the mixer a few times, spaced out — amixer storms on
+        // every WATCH_POLL peg a core and show up as periodic dropouts.
+        if mixer_kicks < 4
+            && started.elapsed() < Duration::from_secs(8)
+            && last_mixer.elapsed() >= Duration::from_secs(1)
+        {
             restore_mixer();
             mixer_kicks += 1;
+            last_mixer = Instant::now();
         }
         std::thread::sleep(WATCH_POLL);
     }
@@ -846,6 +879,7 @@ fn callback_body<S: Copy>(
             0,
             state.peak_micros,
             state.xruns,
+            state.stream_reopens.load(Ordering::Relaxed),
         );
         return;
     }
@@ -904,6 +938,7 @@ fn callback_body<S: Copy>(
             micros,
             state.peak_micros,
             state.xruns,
+            state.stream_reopens.load(Ordering::Relaxed),
         );
         return;
     }
@@ -960,6 +995,7 @@ fn callback_body<S: Copy>(
         micros,
         state.peak_micros,
         state.xruns,
+        state.stream_reopens.load(Ordering::Relaxed),
     );
 }
 
@@ -970,6 +1006,7 @@ fn publish_status(
     callback_micros: u32,
     callback_peak_micros: u32,
     xruns: u64,
+    stream_reopens: u64,
 ) {
     let _ = audio.status.push(StatusPacket {
         engine: engine.status(),
@@ -977,6 +1014,7 @@ fn publish_status(
         callback_micros,
         callback_peak_micros,
         xruns,
+        stream_reopens,
     });
 }
 
@@ -1099,5 +1137,16 @@ mod tests {
         assert_ne!(health.reopen_gen(), before);
         health.request_reopen();
         assert_eq!(health.reopen_gen(), before + 2);
+    }
+
+    #[test]
+    fn stall_reopen_counter_is_separate_from_set_audio() {
+        let health = AudioHealth::new();
+        assert_eq!(health.stream_reopens(), 0);
+        health.request_reopen();
+        assert_eq!(health.stream_reopens(), 0, "SET → AUDIO must not look like a stall");
+        health.note_stream_reopen();
+        health.note_stream_reopen();
+        assert_eq!(health.stream_reopens(), 2);
     }
 }

@@ -787,6 +787,7 @@ pub struct NativeModel {
     last_probe_write: Instant,
     last_logged_xruns: u64,
     last_logged_drops: u64,
+    last_logged_reopens: u64,
 }
 
 struct FmUndo {
@@ -1198,6 +1199,7 @@ impl NativeModel {
             last_probe_write: Instant::now(),
             last_logged_xruns: 0,
             last_logged_drops: 0,
+            last_logged_reopens: 0,
         };
         // Ensure ~/.local/share/pidi/{songs,phrases,…} exist on first boot.
         let _ = crate::paths::data_root();
@@ -2902,9 +2904,23 @@ impl NativeModel {
 
     fn write_probe_sample(&mut self) {
         let thr = format!("thr={:#x}", self.throttle.flags);
+        let xrun_delta = self.status.xruns.saturating_sub(self.last_logged_xruns);
+        let reopen_delta = self
+            .status
+            .stream_reopens
+            .saturating_sub(self.last_logged_reopens);
+        let mode = crate::probe::classify_mode(
+            self.connected,
+            self.throttle.flags,
+            reopen_delta,
+            xrun_delta,
+            self.status.callback_frames,
+            self.status.callback_micros,
+        );
         let line = crate::probe::format_line(
             self.connected,
             self.probe_reconnects,
+            self.status.stream_reopens,
             self.status.callback_frames,
             self.status.callback_micros,
             self.status.callback_peak_micros,
@@ -2915,18 +2931,21 @@ impl NativeModel {
             self.status.active_drums,
             self.status.playing_clips,
             self.status.peak,
+            mode,
             &thr,
         );
         let wrote = crate::probe::append(&line);
-        let xrun_jump = self.status.xruns > self.last_logged_xruns;
+        let xrun_jump = xrun_delta > 0;
         let drop_jump = self.status.command_drops > self.last_logged_drops;
+        let reopen_jump = reopen_delta > 0;
         self.last_logged_xruns = self.status.xruns;
         self.last_logged_drops = self.status.command_drops;
+        self.last_logged_reopens = self.status.stream_reopens;
         self.last_probe_write = Instant::now();
-        if wrote && (xrun_jump || drop_jump) {
+        if wrote && (xrun_jump || drop_jump || reopen_jump || mode != "ok") {
             self.push_log(format!(
-                "probe xrun={} drop={}",
-                self.status.xruns, self.status.command_drops
+                "probe mode={mode} xrun={} sreopen={} drop={}",
+                self.status.xruns, self.status.stream_reopens, self.status.command_drops
             ));
         }
     }
@@ -20659,6 +20678,8 @@ mod tests {
         let body = std::fs::read_to_string(&path).expect("probe.log");
         assert!(body.contains("xrun=4"), "{body}");
         assert!(body.contains("cb=512/180us"), "{body}");
+        assert!(body.contains("mode="), "{body}");
+        assert!(body.contains("sreopen="), "{body}");
         model.finger_down(2, btn.x + 4, btn.y + 4, &mut out);
         model.finger_up(2, &mut out);
         assert!(!model.probe);

@@ -128,6 +128,7 @@ impl StatusCache {
             command_drops: self.dropped_commands,
             emergency_releases: self.emergency_releases,
             touch_overwrites,
+            stream_reopens: packet.stream_reopens,
             arp_enabled: s.arp_enabled,
             arp_latched: s.arp_latched,
             arp_root: s.arp_root,
@@ -1034,6 +1035,7 @@ mod tests {
                 },
                 xruns: 2,
                 callback_frames: 512,
+                stream_reopens: 7,
                 ..Default::default()
             })
             .unwrap();
@@ -1052,6 +1054,7 @@ mod tests {
                 assert_eq!(reply.xruns, 2);
                 assert_eq!(reply.callback_frames, 512);
                 assert_eq!(reply.command_drops, 0);
+                assert_eq!(reply.stream_reopens, 7);
             }
             other => panic!("unexpected {other:?}"),
         }
