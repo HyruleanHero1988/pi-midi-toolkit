@@ -91,6 +91,10 @@ pub enum Request {
     BeatsPerBar {
         beats: u8,
     },
+    /// Phrase/SEQ playback swing 0..100 (odd sixteenth delay).
+    ClipSwing {
+        amount: u8,
+    },
     ClipLoad {
         slot: u8,
         #[serde(default)]
