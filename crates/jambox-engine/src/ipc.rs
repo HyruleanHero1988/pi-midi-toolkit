@@ -138,6 +138,7 @@ impl StatusCache {
             br_out_peak: s.br_out_peak,
             dj: dj_status_reply(&s.dj, self.dj.gen()),
             preview_playing: s.preview_playing,
+            lfo_display: s.lfo_display,
         }
     }
 }

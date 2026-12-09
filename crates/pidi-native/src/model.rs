@@ -392,6 +392,8 @@ pub struct NativeModel {
     fx_slider_tap: Option<(usize, Instant)>,
     fm_slider_tap: Option<(usize, Instant)>,
     env_slider_tap: Option<(usize, Instant)>,
+    lfo_slider_tap: Option<(usize, Instant)>,
+    pub lfo: crate::lfo::LfoUiState,
     /// Last wave-viz horizontal slider tap (signal, param, time).
     wave_slider_tap: Option<(usize, u8, Instant)>,
     pub vibrato_always: f32,
@@ -904,6 +906,8 @@ impl NativeModel {
             fx_slider_tap: None,
             fm_slider_tap: None,
             env_slider_tap: None,
+            lfo_slider_tap: None,
+            lfo: crate::lfo::LfoUiState::default(),
             wave_slider_tap: None,
             vibrato_always: 0.0,
             vibrato_depth: 0.5,
@@ -1541,6 +1545,7 @@ impl NativeModel {
                 | UiMode::Effects
                 | UiMode::Mix
                 | UiMode::Env
+                | UiMode::Lfo
                 | UiMode::Map
                 | UiMode::Ports
                 | UiMode::Log
@@ -2602,6 +2607,7 @@ impl NativeModel {
             "efx" | "effects" => UiMode::Effects,
             "mix" => UiMode::Mix,
             "env" | "envelope" | "adsr" => UiMode::Env,
+            "lfo" | "mod_matrix" => UiMode::Lfo,
             "map" => UiMode::Map,
             "port" | "ports" => UiMode::Ports,
             "log" => UiMode::Log,
@@ -2884,6 +2890,7 @@ impl NativeModel {
             outbox.punch_dry(self.punch_dry);
             outbox.punch_history(self.punch_history);
             self.sync_melody_engine(outbox);
+            self.lfo.push_all(outbox);
         }
         self.connected = connected;
     }
@@ -3861,6 +3868,7 @@ impl NativeModel {
             .filter_map(|name| crate::layout::parse_home_tile(name))
             .collect();
         self.home_tile_order = crate::layout::merge_home_tile_order(&saved_home);
+        self.lfo.session = s.lfo;
         self.home_edit = false;
         self.fm_patches = s.fm_patches.clone();
         self.fm_width = s.fm_width.clamp(0.0, 1.0);
@@ -4090,6 +4098,7 @@ impl NativeModel {
                 .iter()
                 .filter_map(|mode| crate::layout::home_tile_wire(*mode))
                 .collect(),
+            lfo: self.lfo.session,
         }
     }
 
@@ -6917,6 +6926,75 @@ impl NativeModel {
                     self.apply_env_slider(index, py, outbox);
                 }
             }
+            Hit::LfoSelect(index) => {
+                self.lfo.select(index as usize);
+                self.status_line = format!("LFO {}", index + 1);
+                self.mark_dirty();
+            }
+            Hit::LfoShape => {
+                self.lfo.cycle_shape(outbox);
+                let shape = self.lfo.spec().shape;
+                self.status_line =
+                    format!("SHAPE {}", crate::lfo::LfoUiState::shape_label(shape));
+                self.mark_dirty();
+            }
+            Hit::LfoSlider(index) => {
+                self.fingers[slot] = Finger {
+                    active: true,
+                    id,
+                    gesture,
+                    x: 0.0,
+                    y: 0.0,
+                    px,
+                    py,
+                    surface: Surface::LfoSlider { index },
+                    gate_on: false,
+                };
+                self.apply_lfo_slider(index, py, outbox);
+            }
+            Hit::LfoChip(index) => {
+                let lfo = self.lfo.selected();
+                {
+                    let spec = &mut self.lfo.session.lfos[lfo];
+                    match index {
+                        0 => spec.enabled = !spec.enabled,
+                        1 => {
+                            spec.rate_mode = match spec.rate_mode {
+                                jambox_core::LfoRateMode::Free => jambox_core::LfoRateMode::Sync,
+                                jambox_core::LfoRateMode::Sync => jambox_core::LfoRateMode::Free,
+                            };
+                        }
+                        2 => spec.bipolar = !spec.bipolar,
+                        _ => {
+                            spec.retrigger = match spec.retrigger {
+                                jambox_core::LfoRetrigger::Free => jambox_core::LfoRetrigger::Note,
+                                jambox_core::LfoRetrigger::Note => jambox_core::LfoRetrigger::Free,
+                            };
+                        }
+                    }
+                }
+                let spec = self.lfo.session.lfos[lfo];
+                self.lfo.push_spec(lfo, &spec, outbox);
+                self.mark_dirty();
+            }
+            Hit::LfoAddRoute => {
+                self.lfo.add_route(outbox);
+                self.mark_dirty();
+            }
+            Hit::LfoRouteSlot(route_slot) => {
+                self.fingers[slot] = Finger {
+                    active: true,
+                    id,
+                    gesture,
+                    x: 0.0,
+                    y: 0.0,
+                    px,
+                    py,
+                    surface: Surface::LfoRoute { slot: route_slot },
+                    gate_on: false,
+                };
+                self.apply_lfo_route(route_slot, py, outbox);
+            }
             Hit::MixPad(index) => {
                 self.fingers[slot] = Finger {
                     active: true,
@@ -7456,6 +7534,12 @@ impl NativeModel {
             }
             Surface::EnvSlider { index } => {
                 self.apply_env_slider(index, py, outbox);
+            }
+            Surface::LfoSlider { index } => {
+                self.apply_lfo_slider(index, py, outbox);
+            }
+            Surface::LfoRoute { slot } => {
+                self.apply_lfo_route(slot, py, outbox);
             }
             Surface::PunchPad {
                 index,
@@ -8233,6 +8317,21 @@ impl NativeModel {
                 let cur = self.env_slider_value(knob);
                 let unit = midi_core::apply_knob_cc(profile.knob_encoding, cur, raw);
                 self.set_env_slider_unit(knob, unit, outbox);
+                true
+            }
+            UiMode::Lfo => {
+                if knob >= Layout::LFO_SLIDER_COUNT {
+                    return false;
+                }
+                let spec = self.lfo.spec();
+                let cur = match knob {
+                    0 => spec.rate,
+                    1 => spec.depth,
+                    2 => spec.phase,
+                    _ => 0.0,
+                };
+                let unit = midi_core::apply_knob_cc(profile.knob_encoding, cur, raw);
+                self.set_lfo_slider_unit(knob, unit, outbox);
                 true
             }
             UiMode::Drums if self.kit_edit_open => {
@@ -10353,6 +10452,57 @@ impl NativeModel {
             }
         }
         self.mark_dirty();
+    }
+
+    fn apply_lfo_slider(&mut self, index: usize, py: i32, outbox: &mut Outbox) {
+        let track = self.layout.lfo_slider(index);
+        let Some(t) = Self::vertical_slider_t(track, py) else {
+            return;
+        };
+        self.set_lfo_slider_unit(index, t, outbox);
+    }
+
+    fn set_lfo_slider_unit(&mut self, index: usize, t: f32, outbox: &mut Outbox) {
+        let t = t.clamp(0.0, 1.0);
+        let lfo = self.lfo.selected();
+        {
+            let spec = &mut self.lfo.session.lfos[lfo];
+            match index % Layout::LFO_SLIDER_COUNT {
+                0 => spec.rate = t,
+                1 => spec.depth = t,
+                2 => spec.phase = t,
+                _ => {}
+            }
+        }
+        let spec = self.lfo.session.lfos[lfo];
+        self.lfo.push_spec(lfo, &spec, outbox);
+        self.status_line = match index {
+            0 => format!(
+                "LFO{} RATE {}",
+                lfo + 1,
+                crate::lfo::LfoUiState::rate_label(&spec)
+            ),
+            1 => format!("LFO{} DEPTH {:.2}", lfo + 1, spec.depth),
+            2 => format!("LFO{} PHASE {:.2}", lfo + 1, spec.phase),
+            _ => format!("LFO{}", lfo + 1),
+        };
+        self.mark_dirty();
+    }
+
+    fn apply_lfo_route(&mut self, slot: usize, py: i32, outbox: &mut Outbox) {
+        let row = self.layout.lfo_route_row(slot);
+        let t = ((row.y + row.h - py) as f32 / row.h as f32).clamp(0.0, 1.0);
+        let amount = t * 2.0 - 1.0;
+        let lfo = self.lfo.selected();
+        if self.lfo.session.lfos[lfo].routes[slot].is_active() {
+            self.lfo.session.lfos[lfo].routes[slot].amount = amount;
+            if let Some(dest) =
+                jambox_core::ModDest::from_u16(self.lfo.session.lfos[lfo].routes[slot].dest)
+            {
+                outbox.set_lfo_route(lfo as u8, slot as u8, dest.wire(), amount);
+            }
+            self.mark_dirty();
+        }
     }
 
     fn apply_mix_cc(&mut self, notice: &MidiNotice) -> bool {

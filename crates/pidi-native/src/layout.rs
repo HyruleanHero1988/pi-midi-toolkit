@@ -27,7 +27,7 @@ pub const JAM_MODES: [UiMode; 6] = [
 
 /// Home grid entries (5-col). LOG / PORTS live under Settings.
 /// Shipping order is the default; users can reorder via Home EDIT.
-pub const HOME_TILES: [(UiMode, &'static str, u32); 22] = [
+pub const HOME_TILES: [(UiMode, &'static str, u32); 23] = [
     (UiMode::Synth, "SYNTH", 0x458588),
     (UiMode::Fm, "FM", 0x8ec07c),
     (UiMode::Br, "BR", 0x7c6f64),
@@ -46,6 +46,7 @@ pub const HOME_TILES: [(UiMode, &'static str, u32); 22] = [
     (UiMode::Effects, "EFFECTS", 0x8ec07c),
     (UiMode::Mix, "MIX", 0xfabd2f),
     (UiMode::Env, "ENV", 0xd3869b),
+    (UiMode::Lfo, "LFO", 0x98971a),
     (UiMode::Map, "MAP", 0x458588),
     (UiMode::Wave, "WAVE", 0x5c6a5e),
     (UiMode::Dj, "DJ", 0xaf3a03),
@@ -96,6 +97,7 @@ pub fn parse_home_tile(raw: &str) -> Option<UiMode> {
                 "wav" | "viz" => Some(UiMode::Wave),
                 "set" => Some(UiMode::Settings),
                 "envelope" | "adsr" => Some(UiMode::Env),
+                "lfo" | "mod" => Some(UiMode::Lfo),
                 _ => None,
             }
         })
@@ -361,6 +363,12 @@ pub enum Hit {
     MixPad(usize),
     /// ADSR fader on the ENV page (0=A, 1=D, 2=S, 3=R).
     EnvSlider(usize),
+    LfoSelect(u8),
+    LfoSlider(usize),
+    LfoChip(usize),
+    LfoRouteSlot(usize),
+    LfoAddRoute,
+    LfoShape,
     SettingsWifi,
     SettingsWifiUsb,
     SettingsUpdate,
@@ -3487,6 +3495,7 @@ impl Layout {
             UiMode::Effects => self.hit_effects(px, py),
             UiMode::Mix => self.hit_mix(px, py),
             UiMode::Env => self.hit_env(px, py),
+            UiMode::Lfo => self.hit_lfo(px, py),
             UiMode::Log => self.hit_log(px, py),
             UiMode::Map => self.hit_map_channels(px, py),
             UiMode::Ports => self.hit_map(px, py),
@@ -5355,6 +5364,122 @@ impl Layout {
         Hit::None
     }
 
+    pub const LFO_SLIDER_COUNT: usize = 4;
+    pub const LFO_CHIP_COUNT: usize = 4;
+    pub const LFO_ROUTE_ROWS: usize = 4;
+
+    pub fn lfo_select(&self, index: u8) -> Rect {
+        let row_h = 52;
+        let y = self.content.y + 8 + i32::from(index) * (row_h + 6);
+        Rect {
+            x: self.content.x + 8,
+            y,
+            w: 72,
+            h: row_h,
+        }
+    }
+
+    pub fn lfo_meter(&self, index: u8) -> Rect {
+        let sel = self.lfo_select(index);
+        Rect {
+            x: sel.x + sel.w - 14,
+            y: sel.y + 8,
+            w: 8,
+            h: sel.h - 16,
+        }
+    }
+
+    fn lfo_slider(&self, index: usize) -> Rect {
+        let top = self.content.y + 24;
+        let left = self.content.x + 96;
+        let w = 118;
+        let gap = 8;
+        let i = (index % Self::LFO_SLIDER_COUNT) as i32;
+        let total = Self::LFO_SLIDER_COUNT as i32 * w + (Self::LFO_SLIDER_COUNT as i32 - 1) * gap;
+        let start = left + (self.content.w - 96 - 200 - total) / 2;
+        Rect {
+            x: start + i * (w + gap),
+            y: top,
+            w,
+            h: 168,
+        }
+    }
+
+    pub fn lfo_chip(&self, index: usize) -> Rect {
+        let base = self.lfo_slider(0);
+        let y = base.y + base.h + 14;
+        let w = 90;
+        let gap = 8;
+        let i = (index % Self::LFO_CHIP_COUNT) as i32;
+        Rect {
+            x: base.x + i * (w + gap),
+            y,
+            w,
+            h: 44,
+        }
+    }
+
+    pub fn lfo_shape_btn(&self) -> Rect {
+        let chip = self.lfo_chip(3);
+        Rect {
+            x: chip.x + chip.w + 12,
+            y: chip.y,
+            w: 88,
+            h: chip.h,
+        }
+    }
+
+    pub fn lfo_add_route(&self) -> Rect {
+        let chip = self.lfo_chip(0);
+        Rect {
+            x: self.content.x + self.content.w - 188,
+            y: chip.y + chip.h + 16,
+            w: 172,
+            h: 44,
+        }
+    }
+
+    pub fn lfo_route_row(&self, index: usize) -> Rect {
+        let btn = self.lfo_add_route();
+        let y = btn.y + btn.h + 10 + index as i32 * 46;
+        Rect {
+            x: btn.x,
+            y,
+            w: btn.w,
+            h: 40,
+        }
+    }
+
+    fn hit_lfo(&self, px: i32, py: i32) -> Hit {
+        for i in 0..4u8 {
+            if self.lfo_select(i).contains(px, py) {
+                return Hit::LfoSelect(i);
+            }
+        }
+        if self.lfo_shape_btn().contains(px, py) {
+            return Hit::LfoShape;
+        }
+        for index in 0..Self::LFO_SLIDER_COUNT {
+            if self.lfo_slider(index).contains(px, py) {
+                return Hit::LfoSlider(index);
+            }
+        }
+        for index in 0..Self::LFO_CHIP_COUNT {
+            if self.lfo_chip(index).contains(px, py) {
+                return Hit::LfoChip(index);
+            }
+        }
+        if self.lfo_add_route().contains(px, py) {
+            return Hit::LfoAddRoute;
+        }
+        for index in 0..Self::LFO_ROUTE_ROWS {
+            if self.lfo_route_row(index).contains(px, py) {
+                return Hit::LfoRouteSlot(index);
+            }
+        }
+        Hit::None
+    }
+
     /// SEQ page hits only. GRID is a link into [`UiMode::SeqGrid`] — never an overlay.
     pub fn hit_seq(&self, px: i32, py: i32, grid_offer: bool) -> Hit {
         if self.seq_rec.contains(px, py) {
@@ -5551,6 +5676,12 @@ pub enum Surface {
     },
     EnvSlider {
         index: usize,
+    },
+    LfoSlider {
+        index: usize,
+    },
+    LfoRoute {
+        slot: usize,
     },
     ChordsButton {
         col: usize,

@@ -230,6 +230,8 @@ pub struct EngineStatus {
     pub dj: crate::dj::DjStatus,
     /// A Library preview is playing.
     pub preview_playing: bool,
+    /// Raw LFO motion −1..1 or 0..1 for UI meters.
+    pub lfo_display: [f32; crate::lfo::LFO_COUNT],
 }
 
 pub struct JamboxEngine {
@@ -323,6 +325,7 @@ pub struct JamboxEngine {
     pub track_preview: crate::track_preview::TrackPreview,
     dj: crate::dj::DjMixer,
     seq_loop_cues: [SeqLoopCue; 8],
+    lfo: crate::lfo::LfoBank,
     status: EngineStatus,
 }
 
@@ -440,7 +443,7 @@ impl JamboxEngine {
         let sr = sample_rate as f32;
         let voice_fx = (0..bank.len()).map(|_| FxUnit::new(sr)).collect();
         let drum_fx = (0..DRUM_MODEL_COUNT).map(|_| FxUnit::new(sr)).collect();
-        Self {
+        let mut eng = Self {
             transport: Transport::new(sample_rate),
             bank,
             voices: VoicePool::new(),
@@ -545,8 +548,12 @@ impl JamboxEngine {
                 frame: 0,
                 accent: true,
             }; 8],
+            lfo: crate::lfo::LfoBank::new(),
             status: EngineStatus::default(),
-        }
+        };
+        eng.lfo_seed_bases_from_engine();
+        eng.push_lfo_effective();
+        eng
     }
 
     pub fn transport(&self) -> &Transport {
@@ -792,6 +799,11 @@ impl JamboxEngine {
             return;
         }
 
+        let dt = frames as f32 / self.transport.sample_rate() as f32;
+        self.lfo
+            .tick(dt, self.transport.bpm() as f32);
+        self.push_lfo_effective();
+
         let block_start = self.transport.position();
         self.timeline.clear();
 
@@ -993,6 +1005,7 @@ impl JamboxEngine {
                 steps[..live.len()].copy_from_slice(live);
                 steps
             },
+            lfo_display: self.lfo.display,
         };
     }
 
@@ -1504,6 +1517,56 @@ impl JamboxEngine {
                     self.fm.note_off_recorded(channel, note);
                 }
             }
+            Command::SetLfo {
+                index,
+                enabled,
+                shape,
+                rate_mode,
+                rate,
+                depth,
+                phase,
+                bipolar,
+                retrigger,
+            } => {
+                use crate::lfo::{LfoRateMode, LfoRetrigger, LfoShape, LfoSpec, LFO_COUNT};
+                let i = index as usize;
+                if i < LFO_COUNT {
+                    let mut spec = self.lfo.specs[i];
+                    spec.enabled = enabled;
+                    spec.shape = LfoShape::from_u8(shape);
+                    spec.rate_mode = if rate_mode != 0 {
+                        LfoRateMode::Sync
+                    } else {
+                        LfoRateMode::Free
+                    };
+                    spec.rate = rate;
+                    spec.depth = depth.clamp(0.0, 1.0);
+                    spec.phase = phase.clamp(0.0, 1.0);
+                    spec.bipolar = bipolar;
+                    spec.retrigger = if retrigger {
+                        LfoRetrigger::Note
+                    } else {
+                        LfoRetrigger::Free
+                    };
+                    self.lfo.set_spec(i, spec);
+                }
+            }
+            Command::SetLfoRoute {
+                lfo,
+                slot,
+                dest,
+                amount,
+            } => {
+                if let Some(d) = crate::lfo::ModDest::from_u16(dest) {
+                    self.lfo
+                        .set_route(lfo as usize, slot as usize, d, amount);
+                    self.push_lfo_effective();
+                }
+            }
+            Command::ClearLfoRoute { lfo, slot } => {
+                self.lfo.clear_route(lfo as usize, slot as usize);
+                self.push_lfo_effective();
+            }
             Command::Dj(command) => self.dj.apply(command),
             Command::SeqCueClick { accent } => {
                 self.seq_cue_click
@@ -1911,6 +1974,9 @@ impl JamboxEngine {
             let group = self.bank.nearer_index();
             self.voices.note_on_mix(channel, note, velocity, group, mix);
         }
+        if channel != DRUM_CHANNEL && mix == MixSource::Live {
+            self.lfo.retrigger_keys();
+        }
     }
 
     fn start_touch_note(&mut self, channel: u8, note: u8, velocity: u8) {
@@ -2094,12 +2160,102 @@ impl JamboxEngine {
         }
     }
 
+    fn lfo_seed_bases_from_engine(&mut self) {
+        let (_, _, morph) = self.bank.morph_pair();
+        let b = &mut self.lfo.bases;
+        b.tone = self.tone;
+        b.morph = morph;
+        b.level = self.level;
+        b.sweep = self.sweep;
+        b.width = self.stereo_width;
+        b.drum_tone = self.drums.macros_for(DrumModel::from_index(0)).tone;
+        b.drum_group_fx = self.drum_group_fx.params();
+        let vi = self.bank.nearer_index();
+        if let Some(fx) = self.voice_fx.get(vi) {
+            b.voice_fx = fx.params();
+        }
+        for i in 0..8 {
+            b.clipper_k[i] = self.clipper.params()[i] as f32 / 127.0;
+        }
+    }
+
+    fn push_lfo_effective(&mut self) {
+        use crate::lfo::ModDest;
+        let lfo = &self.lfo;
+        self.tone = lfo.effective(ModDest::Tone);
+        self.bank.set_morph(lfo.effective(ModDest::Morph));
+        self.level = lfo.effective(ModDest::Level);
+        self.sweep = lfo.effective(ModDest::Sweep);
+        self.stereo_width = lfo.effective(ModDest::Width);
+        let drum_tone = lfo.effective(ModDest::DrumTone);
+        self.drums.map_macros_all(|m| m.tone = drum_tone);
+        let mut dg = self.drum_group_fx.params();
+        dg.drive = lfo.effective(ModDest::DrumGroupDrive);
+        dg.delay_mix = lfo.effective(ModDest::DrumGroupDelayMix);
+        dg.delay_time = lfo.effective(ModDest::DrumGroupDelayTime);
+        dg.delay_fb = lfo.effective(ModDest::DrumGroupDelayFb);
+        dg.reverb_mix = lfo.effective(ModDest::DrumGroupReverbMix);
+        dg.reverb_size = lfo.effective(ModDest::DrumGroupReverbSize);
+        dg.flanger_mix = lfo.effective(ModDest::DrumGroupFlangerMix);
+        dg.flanger_rate = lfo.effective(ModDest::DrumGroupFlangerRate);
+        self.drum_group_fx.set_params(dg);
+        let vi = self.bank.nearer_index();
+        if let Some(fx) = self.voice_fx.get_mut(vi) {
+            let mut p = fx.params();
+            p.drive = lfo.effective(ModDest::VoiceDrive);
+            p.delay_mix = lfo.effective(ModDest::VoiceDelayMix);
+            p.delay_time = lfo.effective(ModDest::VoiceDelayTime);
+            p.delay_fb = lfo.effective(ModDest::VoiceDelayFb);
+            p.reverb_mix = lfo.effective(ModDest::VoiceReverbMix);
+            p.reverb_size = lfo.effective(ModDest::VoiceReverbSize);
+            p.flanger_mix = lfo.effective(ModDest::VoiceFlangerMix);
+            p.flanger_rate = lfo.effective(ModDest::VoiceFlangerRate);
+            fx.set_params(p);
+        }
+        let clipper_dests = [
+            ModDest::ClipperK1,
+            ModDest::ClipperK2,
+            ModDest::ClipperK3,
+            ModDest::ClipperK4,
+            ModDest::ClipperK5,
+            ModDest::ClipperK6,
+            ModDest::ClipperK7,
+            ModDest::ClipperK8,
+        ];
+        for (i, dest) in clipper_dests.iter().enumerate() {
+            self.clipper.set_param(i, lfo.effective(*dest));
+        }
+    }
+
+    fn clipper_dest(index: usize) -> Option<crate::lfo::ModDest> {
+        use crate::lfo::ModDest;
+        match index {
+            0 => Some(ModDest::ClipperK1),
+            1 => Some(ModDest::ClipperK2),
+            2 => Some(ModDest::ClipperK3),
+            3 => Some(ModDest::ClipperK4),
+            4 => Some(ModDest::ClipperK5),
+            5 => Some(ModDest::ClipperK6),
+            6 => Some(ModDest::ClipperK7),
+            7 => Some(ModDest::ClipperK8),
+            _ => None,
+        }
+    }
+
+    pub fn lfo_session(&self) -> crate::lfo::LfoSession {
+        self.lfo.session()
+    }
+
+    pub fn lfo_bank(&self) -> &crate::lfo::LfoBank {
+        &self.lfo
+    }
+
     fn set_synth(&mut self, param: SynthParam, value: f32) {
         let unit = value.clamp(0.0, 1.0);
         match param {
-            SynthParam::Morph => self.bank.set_morph(unit),
-            SynthParam::Tone => self.tone = unit,
-            SynthParam::Level => self.level = unit,
+            SynthParam::Morph => self.lfo.bases.morph = unit,
+            SynthParam::Tone => self.lfo.bases.tone = unit,
+            SynthParam::Level => self.lfo.bases.level = unit,
             SynthParam::Attack => {
                 self.attack_sec = map_exp_time(unit, ATTACK_SEC_MIN, ATTACK_SEC_MAX)
             }
@@ -2130,12 +2286,12 @@ impl JamboxEngine {
             SynthParam::DrumPitch => self.drums.map_macros_all(|m| m.pitch = unit),
             SynthParam::DrumDecay => self.drums.map_macros_all(|m| m.decay = unit),
             SynthParam::DrumNoise => self.drums.map_macros_all(|m| m.noise = unit),
-            SynthParam::DrumTone => self.drums.map_macros_all(|m| m.tone = unit),
+            SynthParam::DrumTone => self.lfo.bases.drum_tone = unit,
             SynthParam::DrumAmp => self.drums.map_macros_all(|m| m.level = unit),
             SynthParam::DrumLevel => self.drum_level = unit,
             SynthParam::InputLevel => self.input_level = unit,
-            SynthParam::Sweep => self.sweep = unit,
-            SynthParam::Width => self.stereo_width = unit,
+            SynthParam::Sweep => self.lfo.bases.sweep = unit,
+            SynthParam::Width => self.lfo.bases.width = unit,
             SynthParam::Sustain => {
                 let on = unit >= 0.5;
                 self.voices.set_sustain(on);
@@ -2209,7 +2365,9 @@ impl JamboxEngine {
             }
             SynthParam::ClipperParam => {
                 let (index, unit) = crate::engines::unpack_clipper_param(value);
-                self.clipper.set_param(index, unit);
+                if let Some(slot) = self.lfo.bases.clipper_k.get_mut(index) {
+                    *slot = unit;
+                }
             }
             SynthParam::KeysBackend => {
                 self.apply_keys_backend(KeysBackend::from_discriminant(value.round() as u8));
@@ -2277,6 +2435,18 @@ impl JamboxEngine {
             SynthParam::FmGlide => self.fm.set_glide(unit),
             SynthParam::AcidMono => self.clipper.set_acid_mono(unit >= 0.5),
         }
+        if matches!(
+            param,
+            SynthParam::Morph
+                | SynthParam::Tone
+                | SynthParam::Level
+                | SynthParam::Sweep
+                | SynthParam::Width
+                | SynthParam::DrumTone
+                | SynthParam::ClipperParam
+        ) {
+            self.push_lfo_effective();
+        }
     }
 
     fn set_drum_macro(&mut self, model: u8, param: SynthParam, value: f32) {
@@ -2296,15 +2466,39 @@ impl JamboxEngine {
 
     fn set_fx(&mut self, target: FxTarget, param: FxParam, value: f32) {
         let unit = value.clamp(0.0, 1.0);
-        let slot = match target {
-            FxTarget::Voice(i) => self.voice_fx.get_mut(i as usize),
-            FxTarget::Drum(i) => self.drum_fx.get_mut(i as usize),
-            FxTarget::DrumGroup => Some(&mut self.drum_group_fx),
-            FxTarget::Bus => Some(&mut self.bus_fx),
-            FxTarget::Clip(i) => self.clip_fx.get_mut(i as usize),
-        };
-        let Some(slot) = slot else { return };
-        let mut params = slot.params();
+        let morph_voice = self.bank.nearer_index();
+        match target {
+            FxTarget::DrumGroup => {
+                let mut p = self.lfo.bases.drum_group_fx;
+                Self::write_fx_param(&mut p, param, unit);
+                self.lfo.bases.drum_group_fx = p;
+            }
+            FxTarget::Voice(i) if i as usize == morph_voice => {
+                let mut p = self.lfo.bases.voice_fx;
+                Self::write_fx_param(&mut p, param, unit);
+                self.lfo.bases.voice_fx = p;
+            }
+            _ => {
+                let slot = match target {
+                    FxTarget::Voice(i) => self.voice_fx.get_mut(i as usize),
+                    FxTarget::Drum(i) => self.drum_fx.get_mut(i as usize),
+                    FxTarget::DrumGroup => Some(&mut self.drum_group_fx),
+                    FxTarget::Bus => Some(&mut self.bus_fx),
+                    FxTarget::Clip(i) => self.clip_fx.get_mut(i as usize),
+                };
+                let Some(slot) = slot else {
+                    return;
+                };
+                let mut params = slot.params();
+                Self::write_fx_param(&mut params, param, unit);
+                slot.set_params(params);
+                return;
+            }
+        }
+        self.push_lfo_effective();
+    }
+
+    fn write_fx_param(params: &mut FxParams, param: FxParam, unit: f32) {
         match param {
             FxParam::Drive => params.drive = unit,
             FxParam::DelayTime => params.delay_time = unit,
@@ -2324,7 +2518,6 @@ impl JamboxEngine {
             FxParam::PhaserDepth => params.phaser_depth = unit,
             FxParam::PhaserFb => params.phaser_fb = unit,
         }
-        slot.set_params(params);
     }
 
     /// Drum macros, for status / UI mirroring.

@@ -404,6 +404,44 @@ impl Outbox {
         self.reliable.push_back(Request::SetArpLen { len });
     }
 
+    pub fn set_lfo(
+        &mut self,
+        index: u8,
+        enabled: bool,
+        shape: u8,
+        rate_mode: u8,
+        rate: f32,
+        depth: f32,
+        phase: f32,
+        bipolar: bool,
+        retrigger: bool,
+    ) {
+        self.reliable.push_back(Request::SetLfo {
+            index,
+            enabled,
+            shape,
+            rate_mode,
+            rate,
+            depth,
+            phase,
+            bipolar,
+            retrigger,
+        });
+    }
+
+    pub fn set_lfo_route(&mut self, lfo: u8, slot: u8, dest: &str, amount: f32) {
+        self.reliable.push_back(Request::SetLfoRoute {
+            lfo,
+            slot,
+            dest: dest.to_string(),
+            amount,
+        });
+    }
+
+    pub fn clear_lfo_route(&mut self, lfo: u8, slot: u8) {
+        self.reliable.push_back(Request::ClearLfoRoute { lfo, slot });
+    }
+
     pub fn status(&mut self) {
         self.reliable.push_back(Request::Status);
     }

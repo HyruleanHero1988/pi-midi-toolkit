@@ -17,6 +17,7 @@ pub mod kaoss_ui;
 pub mod kaoss_viz;
 pub mod layout;
 pub mod library;
+pub mod lfo;
 pub mod mode;
 pub mod model;
 pub mod ota;

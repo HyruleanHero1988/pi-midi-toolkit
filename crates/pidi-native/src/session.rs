@@ -470,6 +470,9 @@ pub struct SessionState {
     /// Unknown names are dropped; new shipping tiles are appended on load.
     #[serde(default)]
     pub home_tiles: Vec<String>,
+    /// Global LFO bank + routes. Missing → defaults (LFO1 → drum tone sweep).
+    #[serde(default = "default_lfo_session")]
+    pub lfo: jambox_core::LfoSession,
 }
 
 /// A named draw-mode patch. The operator data is the same shape as `FmUserPatch`.
@@ -638,6 +641,23 @@ fn default_true() -> bool {
     true
 }
 
+fn default_lfo_session() -> jambox_core::LfoSession {
+    jambox_core::LfoSession {
+        lfos: {
+            let mut lfos = [jambox_core::LfoSpec::default(); jambox_core::LFO_COUNT];
+            lfos[0].rate_mode = jambox_core::LfoRateMode::Sync;
+            lfos[0].rate = 0.15;
+            lfos[0].depth = 0.55;
+            lfos[0].routes[0] = jambox_core::LfoRoute {
+                dest: jambox_core::ModDest::DrumTone as u16,
+                amount: 0.45,
+            };
+            lfos
+        },
+        selected: 0,
+    }
+}
+
 fn default_midi_stick_x() -> MidiDest {
     MidiDest::default_for(midi_core::MidiSource::StickX)
 }
@@ -770,6 +790,7 @@ impl Default for SessionState {
             wave_signals: crate::wave_viz::default_signals(),
             wave_sub_hz: crate::wave_viz::default_sub_hz(),
             home_tiles: Vec::new(),
+            lfo: default_lfo_session(),
         }
     }
 }
@@ -840,6 +861,17 @@ mod tests {
         assert_eq!(ClipQuantize::Beat.cycle(), ClipQuantize::Off);
         assert_eq!(ClipQuantize::Off.cycle(), ClipQuantize::Bar);
         assert_eq!(ClipQuantize::Bar.wire(), "bar");
+    }
+
+    #[test]
+    fn session_roundtrip_includes_lfo() {
+        let mut s = SessionState::default();
+        s.lfo.selected = 2;
+        s.lfo.lfos[1].depth = 0.77;
+        let json = serde_json::to_string(&s).unwrap();
+        let back: SessionState = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.lfo.selected, 2);
+        assert!((back.lfo.lfos[1].depth - 0.77).abs() < 1e-5);
     }
 
     #[test]
