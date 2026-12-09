@@ -196,6 +196,8 @@ pub enum Hit {
     FmSave,
     /// Toggle mono (legato glide) on the FM voice.
     FmMono,
+    /// Toggle selected-op A/D/S/R faders vs RATIO/OUT/FOLD/ENV.
+    FmAdsr,
     FmUser,
     /// Open the patch list.
     FmPatches,
@@ -2422,9 +2424,10 @@ impl Layout {
     }
 
     fn fm_tool(&self, slot: i32, w: i32) -> Rect {
-        let gap = 8;
-        let mut x = 316;
-        let widths = [72, 72, 80, 64, 64, 64];
+        let gap = 6;
+        let mut x = 308;
+        // Slightly tighter so ADSR fits beside MONO on the 800px bar.
+        let widths = [68, 68, 72, 52, 52, 56, 60];
         for i in 0..slot {
             x += widths[i as usize] + gap;
         }
@@ -2437,27 +2440,31 @@ impl Layout {
     }
 
     pub fn fm_undo(&self) -> Rect {
-        self.fm_tool(0, 72)
+        self.fm_tool(0, 68)
     }
 
     pub fn fm_save(&self) -> Rect {
-        self.fm_tool(1, 72)
+        self.fm_tool(1, 68)
     }
 
     pub fn fm_clear(&self) -> Rect {
-        self.fm_tool(2, 80)
+        self.fm_tool(2, 72)
     }
 
     pub fn fm_oct_down(&self) -> Rect {
-        self.fm_tool(3, 64)
+        self.fm_tool(3, 52)
     }
 
     pub fn fm_oct_up(&self) -> Rect {
-        self.fm_tool(4, 64)
+        self.fm_tool(4, 52)
     }
 
     pub fn fm_mono(&self) -> Rect {
-        self.fm_tool(5, 64)
+        self.fm_tool(5, 56)
+    }
+
+    pub fn fm_adsr(&self) -> Rect {
+        self.fm_tool(6, 60)
     }
 
     pub fn fm_patch_done(&self) -> Rect {
@@ -3877,6 +3884,9 @@ impl Layout {
         }
         if self.fm_mono().contains(px, py) {
             return Hit::FmMono;
+        }
+        if self.fm_adsr().contains(px, py) {
+            return Hit::FmAdsr;
         }
         if let Some(index) = self.fm_op_hit(px, py) {
             return Hit::FmOp(index);

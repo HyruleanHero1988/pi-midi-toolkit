@@ -104,12 +104,18 @@ pub enum SynthParam {
     FmBright,
     /// Selected-op ratio into `CLANG_RATIOS`.
     FmClang,
-    /// Selected-op envelope morph.
+    /// Selected-op envelope morph (macro → attack/decay/release times).
     FmHit,
     /// Selected-op audio mix (how much you hear it).
     FmTail,
+    /// Selected-op attack time unit (0..1, same domain as FmHit).
+    FmAttack,
+    /// Selected-op decay time unit (0..1, same domain as FmHit).
+    FmDecay,
     /// Selected-op sustain level (held level while the key is down).
     FmSustain,
+    /// Selected-op release time unit (0..1, same domain as FmHit).
+    FmRelease,
     /// FM stereo width 0..1 (key-tracked pan). 0 = dual mono.
     FmWidth,
     /// ≥0.5 enables last-note-wins mono + legato for live FM keys.

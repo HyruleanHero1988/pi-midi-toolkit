@@ -425,6 +425,8 @@ pub struct NativeModel {
     pub fm_ops: [jambox_core::FmOpParams; jambox_core::FM_OP_COUNT],
     pub fm_matrix: [[f32; jambox_core::FM_OP_COUNT]; jambox_core::FM_OP_COUNT],
     pub fm_params: [f32; 4],
+    /// When true, the first four FM faders edit A/D/S/R instead of RATIO/OUT/FOLD/ENV.
+    pub fm_adsr_edit: bool,
     /// FM WIDTH slider (global, not per-op). 0 = dual mono (old sound).
     pub fm_width: f32,
     /// FM mono toggle (last-note-wins legato) and GLIDE slider (0..1).
@@ -924,6 +926,7 @@ impl NativeModel {
             fm_selected: 3,
             fm_ops: fm_patch.ops,
             fm_matrix: fm_patch.matrix,
+            fm_adsr_edit: false,
             fm_width: 0.0,
             fm_mono: false,
             fm_glide: 0.0,
@@ -5723,6 +5726,10 @@ impl NativeModel {
                 self.tap_ui(slot, id, gesture, px, py);
                 self.toggle_fm_mono(outbox);
             }
+            Hit::FmAdsr => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.toggle_fm_adsr_edit();
+            }
             Hit::FmUser => {
                 self.tap_ui(slot, id, gesture, px, py);
                 self.open_fm_patches();
@@ -8309,6 +8316,8 @@ impl NativeModel {
 
     const FM_PARAM_NAMES: [&'static str; 4] = ["fm_clang", "fm_tail", "fm_bright", "fm_hit"];
     const FM_PARAM_LABELS: [&'static str; 4] = ["RATIO", "OUT", "FOLD", "ENV"];
+    const FM_ADSR_NAMES: [&'static str; 4] = ["fm_attack", "fm_decay", "fm_sustain", "fm_release"];
+    const FM_ADSR_LABELS: [&'static str; 4] = ["ATK", "DEC", "SUS", "REL"];
 
     pub fn fm_patch(&self) -> jambox_core::FmPatch {
         jambox_core::FmPatch {
@@ -8331,7 +8340,11 @@ impl NativeModel {
 
     fn sync_fm_sliders_from_op(&mut self) {
         let op = self.fm_ops[self.fm_selected];
-        self.fm_params = [op.ratio, op.audio, op.fold, op.env];
+        self.fm_params = if self.fm_adsr_edit {
+            [op.attack, op.decay, op.sustain, op.release]
+        } else {
+            [op.ratio, op.audio, op.fold, op.env]
+        };
     }
 
     fn apply_fm_patch(&mut self, index: usize) {
@@ -8347,22 +8360,12 @@ impl NativeModel {
     }
 
     fn fm_snapshot(&self) -> session::FmUserPatch {
-        session::FmUserPatch::from_six(
-            self.fm_ops
-                .map(|op| [op.ratio, op.audio, op.fold, op.env, op.sustain]),
-            self.fm_matrix,
-        )
+        session::FmUserPatch::from_ops(self.fm_ops, self.fm_matrix)
     }
 
     fn apply_fm_snapshot(&mut self, patch: session::FmUserPatch) {
-        let (ops, matrix) = patch.to_six();
-        for (i, [ratio, audio, fold, env, sustain]) in ops.into_iter().enumerate() {
-            self.fm_ops[i].ratio = ratio;
-            self.fm_ops[i].audio = audio;
-            self.fm_ops[i].fold = fold;
-            self.fm_ops[i].env = env;
-            self.fm_ops[i].sustain = sustain;
-        }
+        let (ops, matrix) = patch.to_ops();
+        self.fm_ops = ops;
         self.fm_matrix = matrix;
         self.sync_fm_sliders_from_op();
     }
@@ -8626,7 +8629,13 @@ impl NativeModel {
             outbox.synth("fm_clang", op.ratio);
             outbox.synth("fm_tail", op.audio);
             outbox.synth("fm_bright", op.fold);
+            // Macro first (also stamps A/D/R), then independent stages override so
+            // old hosts that only honor fm_hit still get a sensible envelope and
+            // new hosts keep per-stage edits.
             outbox.synth("fm_hit", op.env);
+            outbox.synth("fm_attack", op.attack);
+            outbox.synth("fm_decay", op.decay);
+            outbox.synth("fm_release", op.release);
             // Sustain used to be recipe-only on the wire; without this, the first
             // select of a user patch kept the prior recipe's held levels.
             outbox.synth("fm_sustain", op.sustain);
@@ -8901,20 +8910,42 @@ impl NativeModel {
         }
         self.fm_params[index] = value;
         let op = &mut self.fm_ops[self.fm_selected];
-        match index {
-            0 => op.ratio = value,
-            1 => op.audio = value,
-            2 => op.fold = value,
-            _ => op.env = value,
-        }
         // Always re-select before the knob so ops E/F (4/5) cannot land on a
         // stale engine selection if an earlier batch ended on another op.
         outbox.synth("fm_op", self.fm_selected as f32);
-        outbox.synth(Self::FM_PARAM_NAMES[index], value);
-        self.status_line = if index == 0 {
-            format!("RATIO {}", jambox_core::clang_label(value))
+        if self.fm_adsr_edit {
+            match index {
+                0 => op.attack = value,
+                1 => op.decay = value,
+                2 => op.sustain = value,
+                _ => op.release = value,
+            }
+            outbox.synth(Self::FM_ADSR_NAMES[index], value);
+            self.status_line = format!("{} {:.2}", Self::FM_ADSR_LABELS[index], value);
         } else {
-            format!("{} {:.2}", Self::FM_PARAM_LABELS[index], value)
+            match index {
+                0 => op.ratio = value,
+                1 => op.audio = value,
+                2 => op.fold = value,
+                _ => op.apply_env_macro(value),
+            }
+            outbox.synth(Self::FM_PARAM_NAMES[index], value);
+            self.status_line = if index == 0 {
+                format!("RATIO {}", jambox_core::clang_label(value))
+            } else {
+                format!("{} {:.2}", Self::FM_PARAM_LABELS[index], value)
+            };
+        }
+        self.mark_dirty();
+    }
+
+    fn toggle_fm_adsr_edit(&mut self) {
+        self.fm_adsr_edit = !self.fm_adsr_edit;
+        self.sync_fm_sliders_from_op();
+        self.status_line = if self.fm_adsr_edit {
+            "FM ADSR · selected op".into()
+        } else {
+            "FM knobs · ENV is A/D/R macro".into()
         };
         self.mark_dirty();
     }
@@ -17858,6 +17889,45 @@ mod tests {
         )));
         let s = model.capture_session();
         assert!(s.fm_mono && (s.fm_glide - 1.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn fm_adsr_toggle_edits_independent_stages_and_env_macro_sets_adr() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        let op = model.fm_selected;
+        model.fm_ops[op].apply_env_macro(0.4);
+        model.sync_fm_sliders_from_op();
+        assert!(!model.fm_adsr_edit);
+
+        // ENV macro (slider 3) stamps A/D/R together, leaves sustain alone.
+        let prior_sus = model.fm_ops[op].sustain;
+        let env_track = model.layout.fm_slider(3);
+        model.apply_fm_slider(3, env_track.y, &mut out); // top = 1.0
+        assert!((model.fm_ops[op].env - 1.0).abs() < 1e-3);
+        assert!((model.fm_ops[op].attack - 1.0).abs() < 1e-3);
+        assert!((model.fm_ops[op].decay - 1.0).abs() < 1e-3);
+        assert!((model.fm_ops[op].release - 1.0).abs() < 1e-3);
+        assert!((model.fm_ops[op].sustain - prior_sus).abs() < 1e-6);
+        assert!(out.take().iter().any(|r| matches!(
+            r,
+            Request::Synth { param, value, .. } if param == "fm_hit" && (*value - 1.0).abs() < 1e-3
+        )));
+
+        model.toggle_fm_adsr_edit();
+        assert!(model.fm_adsr_edit);
+        assert!((model.fm_params[0] - model.fm_ops[op].attack).abs() < 1e-6);
+        let atk = model.layout.fm_slider(0);
+        model.apply_fm_slider(0, atk.y + atk.h - 1, &mut out); // bottom ≈ 0
+        assert!(model.fm_ops[op].attack < 0.05);
+        assert!(out.take().iter().any(|r| matches!(
+            r,
+            Request::Synth { param, .. } if *param == "fm_attack"
+        )));
+        let snap = model.fm_snapshot();
+        let (ops, _) = snap.to_ops();
+        assert!((ops[op].attack - model.fm_ops[op].attack).abs() < 1e-6);
+        assert!((ops[op].env - 1.0).abs() < 1e-3, "macro remembered after independent edit");
     }
 
     #[test]
