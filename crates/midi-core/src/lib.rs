@@ -30,7 +30,7 @@ pub use ports::{
 };
 pub use preset::{
     fanout_dest_mask, fanout_is_identity, format_fanout_targets, toggle_fanout_bit, CcMapEntry,
-    ChannelMapMode, EnginePreset, PortsConfig, PresetError, VelocityConfig,
+    ChannelMapMode, EnginePreset, MessageFilter, PortsConfig, PresetError, VelocityConfig,
 };
 pub use process::{
     process_event, ProcessOutput, ProcessorChain, VelocityRuntime, MAX_CC_MAP, MAX_OUT,

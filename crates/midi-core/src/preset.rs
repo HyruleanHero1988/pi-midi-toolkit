@@ -121,6 +121,96 @@ pub struct CcMapEntry {
     pub out_cc: u8,
 }
 
+fn default_true() -> bool {
+    true
+}
+
+fn default_all_channels() -> u16 {
+    0xffff
+}
+
+/// Include/exclude MIDI by voice type and channel (plus raw clock/SysEx flags).
+///
+/// Default passes everything. Applied before channel/CC/velocity transforms.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageFilter {
+    #[serde(default = "default_true")]
+    pub notes: bool,
+    #[serde(default = "default_true")]
+    pub control_change: bool,
+    #[serde(default = "default_true")]
+    pub program_change: bool,
+    #[serde(default = "default_true")]
+    pub pressure: bool,
+    #[serde(default = "default_true")]
+    pub pitch_bend: bool,
+    /// MIDI clock / start / continue / stop / active sensing (status ≥ 0xF8 or F2/F3).
+    #[serde(default = "default_true")]
+    pub clock_transport: bool,
+    #[serde(default = "default_true")]
+    pub sysex: bool,
+    /// Bit `i` allows wire channel `i` (0–15). Default all channels.
+    #[serde(default = "default_all_channels")]
+    pub channel_mask: u16,
+}
+
+impl Default for MessageFilter {
+    fn default() -> Self {
+        Self {
+            notes: true,
+            control_change: true,
+            program_change: true,
+            pressure: true,
+            pitch_bend: true,
+            clock_transport: true,
+            sysex: true,
+            channel_mask: 0xffff,
+        }
+    }
+}
+
+impl MessageFilter {
+    #[inline]
+    pub fn allows_channel(&self, channel: u8) -> bool {
+        self.channel_mask & (1u16 << (channel & 0x0f)) != 0
+    }
+
+    #[inline]
+    pub fn toggle_channel(&mut self, channel: u8) {
+        self.channel_mask ^= 1u16 << (channel & 0x0f);
+    }
+
+    /// Whether a parsed channel-voice event should continue through the chain.
+    pub fn allows_event(&self, event: crate::event::MidiEvent) -> bool {
+        if !self.allows_channel(event.channel()) {
+            return false;
+        }
+        use crate::event::MidiEvent::*;
+        match event {
+            NoteOn { .. } | NoteOff { .. } => self.notes,
+            ControlChange { .. } => self.control_change,
+            ProgramChange { .. } => self.program_change,
+            PolyPressure { .. } | ChannelPressure { .. } => self.pressure,
+            PitchBend { .. } => self.pitch_bend,
+        }
+    }
+
+    /// Whether unparsed SysEx / realtime / system-common bytes should forward.
+    pub fn allows_raw(&self, bytes: &[u8]) -> bool {
+        let Some(&status) = bytes.first() else {
+            return false;
+        };
+        if status == 0xf0 || status == 0xf7 {
+            return self.sysex;
+        }
+        // System common + realtime used for clock/transport.
+        if status >= 0xf1 {
+            return self.clock_transport;
+        }
+        true
+    }
+}
+
 /// Velocity transform applied to note-on only.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case")]
@@ -172,6 +262,8 @@ pub struct EnginePreset {
     pub routes: Vec<RouteConfig>,
     #[serde(default)]
     pub channel_map: ChannelMapMode,
+    #[serde(default)]
+    pub message_filter: MessageFilter,
     #[serde(default)]
     pub cc_map: Vec<CcMapEntry>,
     #[serde(default)]
@@ -341,6 +433,7 @@ mod tests {
             },
             routes: Vec::new(),
             channel_map: ChannelMapMode::Identity,
+            message_filter: MessageFilter::default(),
             cc_map: vec![],
             velocity: VelocityConfig::PassThrough,
         };
