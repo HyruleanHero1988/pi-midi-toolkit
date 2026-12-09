@@ -1063,7 +1063,7 @@ fn chrome_status(model: &NativeModel) -> String {
             return if model.status.arp_latched {
                 format!(
                     "LATCHED {}",
-                    kaoss_ui::midi_note_label(model.status.arp_root)
+                    kaoss_ui::midi_note_label(model.status.arp_root, &model.ui)
                 )
             } else {
                 format!("{:.0} BPM {}", model.bpm, model.arp.order.label())
@@ -1185,7 +1185,7 @@ fn draw_kaoss(scene: &mut Scene, model: &NativeModel) {
     if let Some(kind) = model.kaoss_picker {
         scene.fill_rect(layout.kaoss, 0x08040a);
         let filter = model.kaoss_prog_filter;
-        let n = kaoss_ui::picker_count(kind, model.kaoss_show_all, filter);
+        let n = kaoss_ui::picker_count(kind, model.kaoss_show_all, filter, &model.ui);
         let grid = layout.kaoss_picker_grid(kind, n, model.kaoss_show_all);
         let selected = match kind {
             kaoss_ui::KaossPicker::Program => kaoss_ui::program_picker_index(
@@ -1270,7 +1270,7 @@ fn draw_kaoss(scene: &mut Scene, model: &NativeModel) {
                 0x2a2a38
             };
             scene.button(cell, fill);
-            let label = kaoss_ui::picker_label(kind, index, model.kaoss_show_all, filter);
+            let label = kaoss_ui::picker_label(kind, index, model.kaoss_show_all, filter, &model.ui);
             let label_h = scene.measure_text(&label, 2).1;
             if text_fits(cell.y + (cell.h - label_h).max(0) / 2, label_h) {
                 scene.text_centered(cell, &label, 0xffffff, 2);
@@ -1383,11 +1383,11 @@ fn draw_kaoss(scene: &mut Scene, model: &NativeModel) {
     }
 
     let prog = kaoss_ui::program(model.kaoss_program);
-    let scale = jambox_core::kaoss_scale(model.kaoss_scale_index as usize);
-    let key = jambox_core::NOTE_NAMES[model.kaoss_key as usize];
+    let scale_label = model.ui.kaoss_scale_label(model.kaoss_scale_index as usize);
+    let key = model.ui.note_name(model.kaoss_key as usize);
     let oct = format!(
         "{}·{}",
-        kaoss_ui::midi_note_label(model.kaoss_root_midi),
+        kaoss_ui::midi_note_label(model.kaoss_root_midi, &model.ui),
         model.kaoss_octaves
     );
     let gate = kaoss_ui::gate(model.kaoss_gate).label;
@@ -1439,7 +1439,7 @@ fn draw_kaoss(scene: &mut Scene, model: &NativeModel) {
         };
         scene.text_centered(name_band, prog.label, 0xffffff, 2);
         scene.button(layout.kaoss_scale, 0x458588);
-        scene.text_centered(layout.kaoss_scale, scale.label, 0xffffff, 2);
+        scene.text_centered(layout.kaoss_scale, scale_label, 0xffffff, 2);
         scene.button(layout.kaoss_key, 0x3c3836);
         scene.text_centered(layout.kaoss_key, &format!("KEY {key}"), 0xffffff, 2);
         if layout.kaoss_oct_down.w > 0 {
@@ -1994,7 +1994,7 @@ fn draw_kaoss_note_readout(scene: &mut Scene, pad: crate::layout::Rect, model: &
     let Some(fx) = model.kaoss_sounding_x() else {
         return;
     };
-    let label = kaoss_ui::midi_note_label(model.kaoss_note_at(fx));
+    let label = kaoss_ui::midi_note_label(model.kaoss_note_at(fx), &model.ui);
     // Top-right of the overlay pad: clear of Y-axis labels (left) and strip.
     let w = 104;
     let h = 40;
@@ -2381,7 +2381,8 @@ fn draw_chords(scene: &mut Scene, model: &NativeModel) {
             },
         );
         if let Some(ref plate) = strum_notes {
-            let label = crate::kaoss_ui::midi_note_label(plate.as_slice()[i]);
+            let label =
+                crate::kaoss_ui::midi_note_label(plate.as_slice()[i], &model.ui);
             scene.text_scaled(x - 4, play.y + play.h - 14, &label, 0xa89984, 1);
         }
     }
@@ -2419,7 +2420,7 @@ fn draw_arp(scene: &mut Scene, model: &NativeModel) {
         60
     } else {
         model.status.arp_root
-    });
+    }, &model.ui);
     let banner_text = if latched {
         format!("LATCHED  {root}  PLAY TO MOVE")
     } else {
@@ -2529,7 +2530,7 @@ fn draw_arp(scene: &mut Scene, model: &NativeModel) {
                     w: cell.w,
                     h: (cell.h - black_h).max(12),
                 },
-                kaoss_ui::midi_note_label(model.transpose_synth_key(*note)).as_str(),
+                kaoss_ui::midi_note_label(model.transpose_synth_key(*note), &model.ui).as_str(),
                 0x1d2021,
                 1,
             );
@@ -3272,7 +3273,7 @@ fn draw_br(scene: &mut Scene, model: &NativeModel) {
         let btn = layout.br_page_button(i);
         let on = model.br_page == i;
         scene.fill_rect(btn, if on { 0xb16286 } else { 0x3c3836 });
-        scene.text_centered(btn, jambox_core::BR_PAGE_LABELS[i], 0xfbf1c7, 2);
+        scene.text_centered(btn, model.ui.br_page_label(i), 0xfbf1c7, 2);
     }
     scene.fill_rect(layout.synth_oct_down, 0x504945);
     scene.text_centered(layout.synth_oct_down, "OCT-", 0xffffff, 2);
@@ -3282,9 +3283,8 @@ fn draw_br(scene: &mut Scene, model: &NativeModel) {
     draw_br_scope(scene, model);
 
     let page = model.br_page % Layout::BR_PAGE_COUNT;
-    let labels = jambox_core::BR_SLIDER_LABELS[page];
     for index in 0..Layout::BR_SLIDER_COUNT {
-        let label = labels.get(index).copied().unwrap_or("");
+        let label = model.ui.br_slider_label(page, index);
         if label.is_empty() {
             continue;
         }
@@ -3347,9 +3347,8 @@ fn draw_br(scene: &mut Scene, model: &NativeModel) {
 
 fn draw_eng(scene: &mut Scene, model: &NativeModel) {
     let layout = model.layout;
-    let id = jambox_core::ClipperEngineId::from_index(model.eng_engine);
-    let meta = jambox_core::clipper_engine_meta(id);
-    let labels = id.param_labels();
+    let meta = model.clipper_ui().cloned();
+    let labels: Vec<&str> = meta.as_ref().map(|m| m.param_labels.iter().map(|x| x.as_str()).collect()).unwrap_or_default();
 
     scene.fill_rect(layout.br_preset_button(0), 0x504945);
     scene.text_cell(
@@ -3367,12 +3366,7 @@ fn draw_eng(scene: &mut Scene, model: &NativeModel) {
         2,
         TextAlign::Center,
     );
-    let title = format!(
-        "{} #{}{}",
-        meta.name,
-        meta.clipper_index,
-        if meta.ported { "" } else { " (soon)" }
-    );
+    let title = if let Some(ref m) = meta { format!("{} #{}{}", m.name, m.clipper_index, if m.ported { "" } else { " (soon)" }) } else { "ENG".into() };
     let title_anchor = layout.br_preset_button(2);
     let title_rect = Rect {
         x: title_anchor.x,
@@ -3387,7 +3381,7 @@ fn draw_eng(scene: &mut Scene, model: &NativeModel) {
     scene.fill_rect(layout.synth_oct_up, 0x504945);
     scene.text_centered(layout.synth_oct_up, "OCT+", 0xffffff, 2);
     // Same MONO chrome as FM; only meaningful for ACID (default on).
-    if id == jambox_core::ClipperEngineId::Acid {
+    if model.eng_engine == 14 {
         scene.fill_rect(
             layout.eng_mono(),
             if model.acid_mono { 0x83a598 } else { 0x504945 },
@@ -3401,13 +3395,13 @@ fn draw_eng(scene: &mut Scene, model: &NativeModel) {
     }
 
     for index in 0..Layout::ENG_SLIDER_COUNT {
-        let label = labels[index];
+        let label = labels.get(index).copied().unwrap_or("");
         if label.is_empty() {
             continue;
         }
         let row = layout.br_slider(index);
         let value = model.eng_slider_value(index);
-        let color = if meta.ported { 0x6d2a8a } else { 0x4a5870 };
+        let color = if meta.as_ref().map(|m| m.ported).unwrap_or(false) { 0x6d2a8a } else { 0x4a5870 };
         draw_row_slider(scene, row, label, value, color, None);
     }
     draw_on_screen_keyboard(scene, &layout, model);
@@ -7959,7 +7953,7 @@ mod tests {
                     model.kaoss_prog_favs[1] = program_index("pan") as u16;
                     model.kaoss_prog_favs[2] = kaoss_ui::KAOSS_FAV_EMPTY;
                     let layout = model.layout;
-                    let n = kaoss_ui::picker_count(kind, show_all, filter);
+                    let n = kaoss_ui::picker_count(kind, show_all, filter, &model.ui);
                     let grid = layout.kaoss_picker_grid(kind, n, show_all);
                     let mut seen = vec![false; n];
                     let mut scroll = 0;

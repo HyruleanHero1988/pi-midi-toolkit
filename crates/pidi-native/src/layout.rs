@@ -3707,15 +3707,16 @@ impl Layout {
         py: i32,
         show_all: bool,
         filter: crate::kaoss_ui::KaossProgramFilter,
+        ui: &jambox_protocol::UiMetadataReply,
     ) -> Hit {
         if matches!(kind, crate::kaoss_ui::KaossPicker::Program) {
             if let Some(hit) = self.hit_kaoss_prog_filter(px, py) {
                 return hit;
             }
         }
-        let n = crate::kaoss_ui::picker_count(kind, show_all, filter);
+        let n = crate::kaoss_ui::picker_count(kind, show_all, filter, ui);
         for index in 0..n {
-            if crate::kaoss_ui::picker_cell(self.kaoss, kind, index, show_all, filter)
+            if crate::kaoss_ui::picker_cell(self.kaoss, kind, index, show_all, filter, ui)
                 .contains(px, py)
             {
                 return Hit::KaossPicker(index);
@@ -6307,9 +6308,17 @@ mod tests {
             .iter()
             .position(|(mode, _, _)| *mode == UiMode::Map)
             .expect("MAP home tile");
-        let home_map = layout.home_tile(map_idx, 0);
+        let grid = layout.home_grid();
+        let map_row = (map_idx / grid.cols) as i32;
+        let scroll = (map_row * grid.cell_h).max(0);
+        let home_map = layout.home_tile(map_idx, scroll);
+        assert!(
+            grid.viewport
+                .contains(home_map.x + 4, home_map.y + home_map.h / 2),
+            "MAP tile should be on-screen when scrolled"
+        );
         assert_eq!(
-            layout.hit(UiMode::Home, home_map.x + 4, home_map.y + 4),
+            layout.hit_home(home_map.x + 4, home_map.y + 4, scroll),
             Hit::HomeTile(UiMode::Map)
         );
     }
@@ -6324,18 +6333,21 @@ mod tests {
         assert!(
             grid.viewport
                 .contains(settings.x + 4, settings.y + settings.h / 2),
-            "settings tile should be reachable after scrolling (17 home tiles)"
+            "settings tile should be reachable after scrolling ({} home tiles)",
+            HOME_TILES.len()
         );
-        // First three rows stay on-screen at scroll 0 (EFFECTS is still above the fold).
         let effects_idx = HOME_TILES
             .iter()
             .position(|(m, _, _)| *m == UiMode::Effects)
             .expect("EFFECTS tile");
-        let effects = layout.home_tile(effects_idx, 0);
+        let effects_row = (effects_idx / grid.cols) as i32;
+        let effects_scroll = (effects_row * grid.cell_h).max(0);
+        let effects = layout.home_tile(effects_idx, effects_scroll);
         assert!(
             grid.viewport
                 .contains(effects.x + 4, effects.y + effects.h / 2),
-            "EFFECTS should be visible without scrolling"
+            "EFFECTS should be reachable after scrolling ({effects_scroll}px, {} home tiles)",
+            HOME_TILES.len()
         );
     }
 

@@ -202,6 +202,9 @@ fn main() {
         }
         model.note_engine_link(client.connected, &mut client.outbox);
         model.status = client.last_status;
+        if let Some(ui) = client.last_ui_metadata.take() {
+            model.apply_ui_metadata(ui);
+        }
         if let Some(info) = client.last_dj_info.take() {
             model.dj.set_info(info);
         }

@@ -37,6 +37,7 @@ mod repeat;
 mod seq_cue;
 mod track_preview;
 mod transport;
+mod ui_metadata;
 mod voice;
 mod wavetable;
 
@@ -144,6 +145,7 @@ pub use repeat::{
 pub use seq_cue::SeqCueClick;
 pub use track_preview::TrackPreview;
 pub use transport::{Quantize, Transport, PPQ};
+pub use ui_metadata::{ui_metadata_bundle, ClipperEngineUiBundle, UiMetadataBundle};
 pub use voice::{release_drift_semis, VoiceContext, VoicePool, MAX_VOICES};
 pub use wavetable::{WaveBank, TABLE_MASK, TABLE_PEAK, TABLE_SIZE};
 

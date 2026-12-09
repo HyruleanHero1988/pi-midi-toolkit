@@ -20,6 +20,8 @@ use crate::midi::{ingest, MidiIo, MidiMap};
 use crate::protocol::{decode, Decoded, MidiNotice, Request, Response, StatusReply};
 use crate::scope::ScopeTap;
 use jambox_protocol::{HelloReply, RepeatPhase, TouchPhase, NATIVE_FEATURES, PROTOCOL_VERSION};
+
+use crate::ui_metadata::ui_metadata_reply;
 use midi_core::MidiEvent;
 use std::sync::mpsc::{self, Sender};
 
@@ -377,6 +379,7 @@ pub fn handle_line(
                 protocol: PROTOCOL_VERSION,
                 engine: "jambox-engine".into(),
                 features: NATIVE_FEATURES.iter().map(|s| (*s).to_string()).collect(),
+                ui: ui_metadata_reply(),
             })
         }
         Ok(Decoded::StatusRequest) => Response::Status(cache.reply(control.latest.overwrites())),

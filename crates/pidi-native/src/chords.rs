@@ -602,6 +602,7 @@ pub fn recognize_fingered(notes: &[u8]) -> Option<ChordSpec> {
 
 #[cfg(test)]
 mod tests {
+    use crate::ui_labels::bootstrap_ui_metadata;
     #[test]
     fn fingered_root_position_triads_and_sevenths() {
         use ChordQuality::*;
@@ -791,8 +792,8 @@ mod tests {
             assert_eq!(
                 note, expected,
                 "band {band} px={px} pos={pos:.2} expected {} got {}",
-                crate::kaoss_ui::midi_note_label(expected),
-                crate::kaoss_ui::midi_note_label(note),
+                crate::kaoss_ui::midi_note_label(expected, &bootstrap_ui_metadata()),
+                crate::kaoss_ui::midi_note_label(note, &bootstrap_ui_metadata()),
             );
         }
     }

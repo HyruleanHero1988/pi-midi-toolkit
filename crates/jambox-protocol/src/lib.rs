@@ -607,11 +607,60 @@ pub struct MidiPortsReply {
     pub output_connected: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct ClipperEngineUiMeta {
+    pub name: String,
+    pub clipper_index: u8,
+    pub ported: bool,
+    #[serde(default)]
+    pub param_labels: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct UiMetadataReply {
+    #[serde(default)]
+    pub note_names: Vec<String>,
+    #[serde(default)]
+    pub kaoss_scale_labels: Vec<String>,
+    #[serde(default)]
+    pub kaoss_scale_curated: Vec<bool>,
+    #[serde(default)]
+    pub br_page_labels: Vec<String>,
+    #[serde(default)]
+    pub br_slider_labels: Vec<Vec<String>>,
+    #[serde(default)]
+    pub clipper_engines: Vec<ClipperEngineUiMeta>,
+}
+
+impl UiMetadataReply {
+    pub fn is_empty(&self) -> bool { self.note_names.is_empty() }
+    pub fn note_name(&self, pc: usize) -> &str { self.note_names.get(pc % 12).map(|s| s.as_str()).unwrap_or("?") }
+    pub fn kaoss_scale_label(&self, i: usize) -> &str { self.kaoss_scale_labels.get(i).map(|s| s.as_str()).unwrap_or("?") }
+    pub fn kaoss_scale_count(&self, show_all: bool) -> usize {
+        if show_all { self.kaoss_scale_labels.len() } else { self.kaoss_scale_curated.iter().filter(|c| **c).count().max(1) }
+    }
+    pub fn kaoss_scale_label_at(&self, show_all: bool, pick: usize) -> String {
+        if show_all { return self.kaoss_scale_label(pick).to_string(); }
+        let mut cur = 0usize;
+        for (i, f) in self.kaoss_scale_curated.iter().enumerate() {
+            if *f { if cur == pick { return self.kaoss_scale_label(i).to_string(); } cur += 1; }
+        }
+        self.kaoss_scale_labels.first().cloned().unwrap_or_else(|| "?".into())
+    }
+    pub fn br_page_label(&self, page: usize) -> &str { self.br_page_labels.get(page).map(|s| s.as_str()).unwrap_or("") }
+    pub fn br_slider_label(&self, page: usize, slider: usize) -> &str {
+        self.br_slider_labels.get(page).and_then(|r| r.get(slider)).map(|s| s.as_str()).unwrap_or("")
+    }
+    pub fn clipper_engine(&self, idx: usize) -> Option<&ClipperEngineUiMeta> { self.clipper_engines.get(idx) }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HelloReply {
     pub protocol: u16,
     pub engine: String,
     pub features: Vec<String>,
+    #[serde(default, skip_serializing_if = "UiMetadataReply::is_empty")]
+    pub ui: UiMetadataReply,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

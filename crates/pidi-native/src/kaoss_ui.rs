@@ -725,8 +725,8 @@ pub const OCTAVE_LABELS: [&str; 4] = ["1 OCT", "2 OCT", "3 OCT", "4 OCT"];
 /// Left-edge C of the pad. C1 .. C8, paired with a 1..4 octave width.
 pub const ROOT_OCTAVE_MIDI: [u8; 8] = [24, 36, 48, 60, 72, 84, 96, 108];
 
-pub fn midi_note_label(midi: u8) -> String {
-    let name = jambox_core::NOTE_NAMES[(midi % 12) as usize];
+pub fn midi_note_label(midi: u8, ui: &jambox_protocol::UiMetadataReply) -> String {
+    let name = ui.note_name((midi % 12) as usize);
     let octave = (midi as i32 / 12) - 1;
     format!("{name}{octave}")
 }
@@ -798,15 +798,8 @@ pub fn program_picker_index(
         .position(|(i, _)| i == abs_index)
 }
 
-pub fn scale_count(show_all: bool) -> usize {
-    if show_all {
-        jambox_core::KAOSS_SCALES.len()
-    } else {
-        jambox_core::KAOSS_SCALES
-            .iter()
-            .filter(|s| s.curated)
-            .count()
-    }
+pub fn scale_count(show_all: bool, ui: &jambox_protocol::UiMetadataReply) -> usize {
+    ui.kaoss_scale_count(show_all)
 }
 
 pub fn scale_at(show_all: bool, index: usize) -> jambox_core::KaossScale {
@@ -835,10 +828,10 @@ pub fn scale_picker_index(show_all: bool, scale_index: u8) -> usize {
     }
 }
 
-pub fn picker_count(kind: KaossPicker, show_all: bool, filter: KaossProgramFilter) -> usize {
+pub fn picker_count(kind: KaossPicker, show_all: bool, filter: KaossProgramFilter, ui: &jambox_protocol::UiMetadataReply) -> usize {
     match kind {
         KaossPicker::Program => program_count(show_all, filter),
-        KaossPicker::Scale => scale_count(show_all),
+        KaossPicker::Scale => scale_count(show_all, ui),
         KaossPicker::Key => 12,
         // Start C1..C8, then width 1..4 OCT.
         KaossPicker::Octave => ROOT_OCTAVE_MIDI.len() + OCTAVE_LABELS.len(),
@@ -851,14 +844,15 @@ pub fn picker_label(
     index: usize,
     show_all: bool,
     filter: KaossProgramFilter,
+    ui: &jambox_protocol::UiMetadataReply,
 ) -> String {
     match kind {
         KaossPicker::Program => program_at(show_all, filter, index).label.to_string(),
-        KaossPicker::Scale => scale_at(show_all, index).label.to_string(),
-        KaossPicker::Key => jambox_core::NOTE_NAMES[index % 12].to_string(),
+        KaossPicker::Scale => ui.kaoss_scale_label_at(show_all, index),
+        KaossPicker::Key => ui.note_name(index % 12).to_string(),
         KaossPicker::Octave => {
             if index < ROOT_OCTAVE_MIDI.len() {
-                midi_note_label(ROOT_OCTAVE_MIDI[index])
+                midi_note_label(ROOT_OCTAVE_MIDI[index], ui)
             } else {
                 OCTAVE_LABELS[(index - ROOT_OCTAVE_MIDI.len()) % OCTAVE_LABELS.len()].to_string()
             }
@@ -873,8 +867,9 @@ pub fn picker_cell(
     index: usize,
     show_all: bool,
     filter: KaossProgramFilter,
+    ui: &jambox_protocol::UiMetadataReply,
 ) -> crate::layout::Rect {
-    let n = picker_count(kind, show_all, filter).max(1);
+    let n = picker_count(kind, show_all, filter, ui).max(1);
     let cols = match kind {
         KaossPicker::Key | KaossPicker::Octave | KaossPicker::Gate => 4,
         KaossPicker::Program => 3,
@@ -904,11 +899,12 @@ pub fn gate_period_sec(gate: GatePattern, bpm: f32) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui_labels::bootstrap_ui_metadata;
 
     #[test]
     fn show_all_expands_factory_scales() {
-        let starter = scale_count(false);
-        let all = scale_count(true);
+        let starter = scale_count(false, &bootstrap_ui_metadata());
+        let all = scale_count(true, &bootstrap_ui_metadata());
         assert_eq!(starter, 13);
         assert_eq!(all, jambox_core::KAOSS_SCALES.len());
         assert!(all > starter);
@@ -937,16 +933,16 @@ mod tests {
     #[test]
     fn octave_picker_lists_starts_and_widths() {
         let all = KaossProgramFilter::All;
-        assert_eq!(picker_count(KaossPicker::Octave, false, all), 12);
-        assert_eq!(picker_label(KaossPicker::Octave, 0, false, all), "C1");
-        assert_eq!(picker_label(KaossPicker::Octave, 2, false, all), "C3");
-        assert_eq!(picker_label(KaossPicker::Octave, 7, false, all), "C8");
-        assert_eq!(picker_label(KaossPicker::Octave, 8, false, all), "1 OCT");
-        assert_eq!(picker_label(KaossPicker::Octave, 11, false, all), "4 OCT");
+        assert_eq!(picker_count(KaossPicker::Octave, false, all, &bootstrap_ui_metadata()), 12);
+        assert_eq!(picker_label(KaossPicker::Octave, 0, false, all, &bootstrap_ui_metadata()), "C1");
+        assert_eq!(picker_label(KaossPicker::Octave, 2, false, all, &bootstrap_ui_metadata()), "C3");
+        assert_eq!(picker_label(KaossPicker::Octave, 7, false, all, &bootstrap_ui_metadata()), "C8");
+        assert_eq!(picker_label(KaossPicker::Octave, 8, false, all, &bootstrap_ui_metadata()), "1 OCT");
+        assert_eq!(picker_label(KaossPicker::Octave, 11, false, all, &bootstrap_ui_metadata()), "4 OCT");
         assert_eq!(root_octave_index(48), 2);
         assert_eq!(root_octave_index(108), 7);
-        assert_eq!(midi_note_label(60), "C4");
-        assert_eq!(midi_note_label(108), "C8");
+        assert_eq!(midi_note_label(60, &bootstrap_ui_metadata()), "C4");
+        assert_eq!(midi_note_label(108, &bootstrap_ui_metadata()), "C8");
         assert_eq!(clamp_root_midi(12), 24);
         assert_eq!(clamp_root_midi(108), 108);
         assert_eq!(clamp_root_midi(120), 108);
