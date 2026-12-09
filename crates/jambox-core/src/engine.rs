@@ -5306,6 +5306,68 @@ mod tests {
     }
 
     #[test]
+    fn arp_capture_still_triggers_drum_channel_pads() {
+        let mut e = engine();
+        apply_now(
+            &mut e,
+            Command::SetArp {
+                enabled: true,
+                latch: true,
+                order: crate::ArpOrder::Order.as_u8(),
+                division: crate::ArpDivision::Quarter.as_u8(),
+                octaves: 0,
+                gate: 64,
+                capture: true,
+            },
+        );
+        let mut out = vec![0.0f32; 512];
+        let mut midi = MidiOutSink::new();
+        // Seed a latched melodic pattern first.
+        e.render(
+            &mut out,
+            &[ScheduledCommand::now(Command::NoteOn {
+                channel: 0,
+                note: 60,
+                velocity: 120,
+            })],
+            &mut midi,
+        );
+        e.render(
+            &mut out,
+            &[ScheduledCommand::now(Command::NoteOff {
+                channel: 0,
+                note: 60,
+            })],
+            &mut midi,
+        );
+        assert!(e.status().arp_latched);
+        let root = e.status().arp_root;
+        let len = e.status().arp_len;
+        let steps = e.status().arp_steps;
+        // Kit pad while arp is capturing must sound and must not rewrite the pattern.
+        e.render(
+            &mut out,
+            &[ScheduledCommand::now(Command::NoteOn {
+                channel: DRUM_CHANNEL,
+                note: 36,
+                velocity: 120,
+            })],
+            &mut midi,
+        );
+        assert_eq!(e.status().arp_root, root, "drum pad must not move arp root");
+        assert_eq!(e.status().arp_len, len, "drum pad must not rewrite arp len");
+        assert_eq!(
+            &e.status().arp_steps[..len as usize],
+            &steps[..len as usize],
+            "drum pad must not rewrite arp steps"
+        );
+        assert!(
+            peak(&out) > 0.01,
+            "GM ch10 kick must still trigger the kit under arp capture"
+        );
+    }
+
+    #[test]
     fn arp_unlatched_release_turns_the_voice_off() {
         let mut e = engine();
         apply_now(
