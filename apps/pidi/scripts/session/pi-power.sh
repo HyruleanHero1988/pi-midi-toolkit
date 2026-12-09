@@ -3,6 +3,10 @@
 # Soft systemctl often hangs on Pi (Plymouth / LightDM / DSI). Escalate from a
 # detached helper so SSH/session teardown cannot cancel the force path.
 #
+# When Geekworm X728 scripts are installed (`/usr/local/bin/x728off` +
+# `/etc/pidi/x728.conf`), poweroff uses `x728off` so the UPS cuts the rail
+# cleanly. Reboot stays on systemctl. Absent X728 → existing path unchanged.
+#
 # Usage (via sudoers):  sudo -n pi-power.sh reboot|poweroff
 # Do NOT kill the LightDM session first — that drops the greeter if poweroff
 # fails or is delayed. Queue poweroff/reboot, then optionally stop the app only.
@@ -25,9 +29,27 @@ run_sys() {
   fi
 }
 
+x728_present() {
+  [[ -x /usr/local/bin/x728off ]] || return 1
+  [[ -f /etc/pidi/x728.conf ]] || return 1
+  return 0
+}
+
 # Allow sysrq fallback (root only; ignore if we lack permission)
 if [[ "$(id -u)" -eq 0 ]]; then
   echo 1 >/proc/sys/kernel/sysrq 2>/dev/null || true
+fi
+
+# X728 software-off: pulse GPIO26 so the UPS powers down after halt.
+# Do not arm the sysrq force watchdog here — x728off is the intended path.
+if [[ "$ACTION" == "poweroff" ]] && x728_present; then
+  log "X728 present — invoking x728off"
+  if [[ "$(id -u)" -eq 0 ]]; then
+    /usr/local/bin/x728off
+  else
+    run_sys /usr/local/bin/x728off
+  fi
+  exit $?
 fi
 
 if [[ "$ACTION" == "reboot" ]]; then

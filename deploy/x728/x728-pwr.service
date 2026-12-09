@@ -1,0 +1,16 @@
+[Unit]
+Description=PiDI X728 hardware power management (button shutdown/reboot)
+Documentation=https://trello.com/c/rM308ptd
+After=local-fs.target
+ConditionPathExists=/usr/local/bin/xPWR.sh
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/xPWR.sh 0 5 12
+Restart=always
+RestartSec=2
+User=root
+Group=root
+
+[Install]
+WantedBy=multi-user.target

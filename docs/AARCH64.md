@@ -80,11 +80,15 @@ It sets `dtparam=audio=off`, `dtoverlay=vc4-kms-v3d,noaudio`,
 `dtoverlay=hifiberry-dacplusadcpro`, forces `--output hifiberry` on the unit,
 and unmutes Digital when the card is already loaded.
 
+## Geekworm X728 UPS
+
+Canonical script: `deploy/enable-x728.sh` (opt-in; strips buzzer/GPIO20).
+Docs: [X728.md](X728.md). `setup-pi.sh` runs it when `ENABLE_X728=1`.
+
 ## Still open (later OS-image tickets)
 
 These are **not** part of the dual-arch / HiFiBerry bring-up:
 
-- Geekworm X728 battery monitoring and `x728off`
 - Seamless Plymouth → UI boot (no cursor flash)
 - Minimal Buildroot/Yocto image
 

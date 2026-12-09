@@ -1,0 +1,18 @@
+[Unit]
+Description=PiDI X728 AC power-loss safe shutdown (no buzzer)
+Documentation=https://trello.com/c/rM308ptd
+After=x728-pwr.service
+Wants=x728-pwr.service
+ConditionPathExists=/usr/local/bin/x728-pld.sh
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/x728-pld.sh
+Restart=on-failure
+RestartSec=3
+User=root
+Group=root
+Environment=PLD_GRACE_SEC=5
+
+[Install]
+WantedBy=multi-user.target

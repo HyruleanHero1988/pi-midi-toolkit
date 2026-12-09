@@ -1,0 +1,17 @@
+#!/bin/bash
+# Safe software power-off for Geekworm X728 V2.5 (PiDI).
+# Pulses GPIO26 via xSoft.sh so the UPS cuts rail after the Pi halts.
+#
+# Defaults match Pi 4B + X728 V2.1/V2.5: gpiochip0, soft-off pin 26.
+set -euo pipefail
+
+GPIOCHIP="${X728_GPIOCHIP:-0}"
+BUTTON="${X728_SOFT_PIN:-26}"
+XSOFT="${XSOFT:-/usr/local/bin/xSoft.sh}"
+
+if [[ ! -x "$XSOFT" ]]; then
+  echo "x728off: missing $XSOFT" >&2
+  exit 1
+fi
+
+exec "$XSOFT" "$GPIOCHIP" "$BUTTON"
