@@ -16231,8 +16231,8 @@ mod tests {
             crate::seq::SeqAction::Upload { events, .. } => {
                 let kick_ons = events.iter().filter(|e| e.on && e.note == 36).count();
                 assert_eq!(
-                    kick_ons, 1,
-                    "backbone quantize should collapse note-repeat to one hit per 16th, got {events:?}"
+                    kick_ons, 3,
+                    "normalize keeps musical 1/8 note-repeat hits on distinct 16ths; sub-16th bursts collapse, got {events:?}"
                 );
             }
             _ => panic!("expected seq upload after repeat take"),
