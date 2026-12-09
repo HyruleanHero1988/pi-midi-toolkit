@@ -60,6 +60,7 @@ Constraints: no `dyn` or heap allocs in `render`; use pre-sized scratch inside `
 | **MACRO** | 16 | `engines/clipper/macro_osc.rs` | Plaits-style CHORD/SWARM/ADDTV/SPEECH + LPG; Q15; `macro_spread` + per-part `mac_t`. Default: **CHORD STAB**. |
 | **VECTOR** | 22 | `engines/clipper/vector.rs` | 4-corner morph over Clipper `VEC_WAVE` mips; MOVE paths; SVF. Default: **VS PAD**. |
 | **WSEQ** | 20 | `engines/clipper/wseq.rs` | Wave sequencing over Clipper FMX waves; XFADE/LOOP; 120 BPM default; `wseq_spread`. Default: **WAVE STEPS**. |
+| **PHYS** | 10 | `engines/clipper/phys.rs` | Modal / KS / membrane / sympathetic; Clipper `phys_dsp.c`/`phys_symp.c` fixed-point. Default: **BELL TREE**. |
 
 ## All 23 Clipper engines (effort hints)
 
@@ -77,7 +78,7 @@ Indices match Clipper `ENGINES[]` / editor protocol (`core.h`).
 | 7 | DRAWBAR | **yes** | Done |
 | 8 | GRAIN | | Large — granular arena |
 | 9 | FM6 | | Large — msfa 6-op |
-| 10 | PHYS | | Large — physical models |
+| 10 | PHYS | **yes** | Done (DaisySP/Rings Q fixed-point) |
 | 11 | NOISE | **yes** | Done |
 | 12 | HYBRID | | Large — Clipper voice |
 | 13 | WAVE | **yes** | Done |

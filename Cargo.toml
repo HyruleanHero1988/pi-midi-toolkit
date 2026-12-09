@@ -4,6 +4,7 @@ members = [
     "crates/midi-core",
     "crates/midi-engine",
     "crates/jambox-core",
+    "crates/clipper-phys-sys",
     "crates/jambox-engine",
     "crates/jambox-protocol",
     "crates/pidi-tracks",
@@ -13,6 +14,7 @@ default-members = [
     "crates/midi-core",
     "crates/midi-engine",
     "crates/jambox-core",
+    "crates/clipper-phys-sys",
     "crates/jambox-engine",
     "crates/jambox-protocol",
     "crates/pidi-tracks",
@@ -27,6 +29,7 @@ license = "GPL-3.0-or-later"
 [workspace.dependencies]
 midi-core = { path = "crates/midi-core" }
 jambox-core = { path = "crates/jambox-core" }
+clipper-phys-sys = { path = "crates/clipper-phys-sys" }
 jambox-protocol = { path = "crates/jambox-protocol" }
 pidi-tracks = { path = "crates/pidi-tracks" }
 serde = { version = "1", features = ["derive"] }
