@@ -6346,10 +6346,11 @@ fn draw_log(scene: &mut Scene, model: &NativeModel) {
         c.x + 16,
         c.y + 40,
         &format!(
-            "cb {}/{}us  xrun {}  drop {}  rel {}  rpt {}{}",
+            "cb {}/{}us  xrun {}  sreopen {}  drop {}  rel {}  rpt {}{}",
             model.status.callback_frames,
             model.status.callback_micros,
             model.status.xruns,
+            model.status.stream_reopens,
             model.status.command_drops,
             model.status.emergency_releases,
             model.status.active_repeats,

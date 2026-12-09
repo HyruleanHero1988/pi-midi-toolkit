@@ -65,6 +65,8 @@ pub struct StatusPacket {
     pub callback_micros: u32,
     pub callback_peak_micros: u32,
     pub xruns: u64,
+    /// Output stream supervisor reopen count (stall / POLLERR). Not IPC link drops.
+    pub stream_reopens: u64,
 }
 
 /// Producer half held by the control (IPC) thread.
