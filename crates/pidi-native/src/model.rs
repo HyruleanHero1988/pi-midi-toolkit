@@ -5736,7 +5736,7 @@ impl NativeModel {
                 if double {
                     self.fm_slider_tap = None;
                     self.tap_ui(slot, id, gesture, px, py);
-                    self.set_fm_slider_unit(index, 0.0, outbox);
+                    self.set_fm_slider_unit(index, Self::fm_slider_neutral(index), outbox);
                 } else {
                     self.fm_slider_tap = Some((index, now));
                     self.fingers[slot] = Finger {
@@ -8132,8 +8132,19 @@ impl NativeModel {
         match index {
             4 => self.fm_width,
             5 => self.fm_glide,
-            i if i < Layout::FM_SLIDER_COUNT => self.fm_params[i],
+            6 => jambox_core::fm_fine_to_unit(self.fm_ops[self.fm_selected].fine),
+            7 => jambox_core::fm_detune_to_unit(self.fm_ops[self.fm_selected].detune_cents),
+            i if i < 4 => self.fm_params[i],
             _ => 0.0,
+        }
+    }
+
+    fn fm_slider_neutral(index: usize) -> f32 {
+        // FINE / DET are bipolar with center = none.
+        if index == 6 || index == 7 {
+            0.5
+        } else {
+            0.0
         }
     }
 
@@ -8348,20 +8359,32 @@ impl NativeModel {
 
     fn fm_snapshot(&self) -> session::FmUserPatch {
         session::FmUserPatch::from_six(
-            self.fm_ops
-                .map(|op| [op.ratio, op.audio, op.fold, op.env, op.sustain]),
+            self.fm_ops.map(|op| {
+                [
+                    op.ratio,
+                    op.audio,
+                    op.fold,
+                    op.env,
+                    op.sustain,
+                    op.fine,
+                    op.detune_cents,
+                ]
+            }),
             self.fm_matrix,
         )
     }
 
     fn apply_fm_snapshot(&mut self, patch: session::FmUserPatch) {
         let (ops, matrix) = patch.to_six();
-        for (i, [ratio, audio, fold, env, sustain]) in ops.into_iter().enumerate() {
+        for (i, [ratio, audio, fold, env, sustain, fine, detune_cents]) in ops.into_iter().enumerate()
+        {
             self.fm_ops[i].ratio = ratio;
             self.fm_ops[i].audio = audio;
             self.fm_ops[i].fold = fold;
             self.fm_ops[i].env = env;
             self.fm_ops[i].sustain = sustain;
+            self.fm_ops[i].fine = fine;
+            self.fm_ops[i].detune_cents = detune_cents;
         }
         self.fm_matrix = matrix;
         self.sync_fm_sliders_from_op();
@@ -8630,6 +8653,8 @@ impl NativeModel {
             // Sustain used to be recipe-only on the wire; without this, the first
             // select of a user patch kept the prior recipe's held levels.
             outbox.synth("fm_sustain", op.sustain);
+            outbox.synth("fm_fine", jambox_core::fm_fine_to_unit(op.fine));
+            outbox.synth("fm_detune", jambox_core::fm_detune_to_unit(op.detune_cents));
         }
         outbox.synth("fm_op", self.fm_selected as f32);
         outbox.synth("fm_width", self.fm_width);
@@ -8896,6 +8921,21 @@ impl NativeModel {
             self.fm_glide = value;
             outbox.synth("fm_glide", value);
             self.status_line = format!("FM GLIDE {:.2}", value);
+            self.mark_dirty();
+            return;
+        }
+        if index == 6 || index == 7 {
+            let op = &mut self.fm_ops[self.fm_selected];
+            outbox.synth("fm_op", self.fm_selected as f32);
+            if index == 6 {
+                op.fine = jambox_core::fm_fine_from_unit(value);
+                outbox.synth("fm_fine", value);
+                self.status_line = format!("FINE {:+.3}", op.fine);
+            } else {
+                op.detune_cents = jambox_core::fm_detune_from_unit(value);
+                outbox.synth("fm_detune", value);
+                self.status_line = format!("DET {:+.1}c", op.detune_cents);
+            }
             self.mark_dirty();
             return;
         }
@@ -9744,11 +9784,7 @@ impl NativeModel {
             return false;
         }
         let raw = notice.value.unwrap_or(0).min(127) as u8;
-        let prev = match index {
-            4 => self.fm_width,
-            5 => self.fm_glide,
-            i => self.fm_params[i],
-        };
+        let prev = self.fm_slider_value(index);
         let unit = midi_core::apply_knob_cc(profile.knob_encoding, prev, raw);
         self.set_fm_slider_unit(index, unit, outbox);
         true
@@ -17861,6 +17897,37 @@ mod tests {
     }
 
     #[test]
+    fn fm_fine_and_detune_sliders_send_synth_and_persist_in_user_patch() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        let selected = model.fm_selected;
+        model.set_fm_slider_unit(6, 1.0, &mut out);
+        assert!((model.fm_ops[selected].fine - jambox_core::FM_FINE_MAX).abs() < 1e-6);
+        assert!(out.take().iter().any(|r| matches!(
+            r,
+            Request::Synth { param, value, .. }
+                if param == "fm_fine" && (*value - 1.0).abs() < 1e-6
+        )));
+        model.set_fm_slider_unit(7, 0.0, &mut out);
+        assert!(
+            (model.fm_ops[selected].detune_cents + jambox_core::FM_DETUNE_CENTS_MAX).abs() < 1e-6
+        );
+        assert!(out.take().iter().any(|r| matches!(
+            r,
+            Request::Synth { param, value, .. }
+                if param == "fm_detune" && value.abs() < 1e-6
+        )));
+        let snap = model.fm_snapshot();
+        let (ops, _) = snap.to_six();
+        assert!((ops[selected][5] - jambox_core::FM_FINE_MAX).abs() < 1e-6);
+        assert!((ops[selected][6] + jambox_core::FM_DETUNE_CENTS_MAX).abs() < 1e-6);
+        // MIDI K1–K6 row unchanged: indices 0..5 still RATIO..GLIDE.
+        assert_eq!(Layout::FM_SLIDER_COUNT, 8);
+        model.set_fm_slider_unit(4, 0.42, &mut out);
+        assert!((model.fm_width - 0.42).abs() < 1e-6);
+    }
+
+    #[test]
     fn chorus_phaser_sliders_persist_in_session() {
         let mut model = NativeModel::new();
         let mut out = Outbox::new();
@@ -20347,9 +20414,9 @@ mod tests {
         // Carrier/mod sustains no stock recipe uses, so a missed push is obvious.
         const MOD_SUS: f32 = 0.13;
         const CAR_SUS: f32 = 0.29;
-        let mut ops = [[0.15_f32, 0.0, 0.0, 0.3, 0.0]; 6];
-        ops[0] = [0.52, 0.0, 0.06, 0.10, MOD_SUS];
-        ops[3] = [0.12, 1.0, 0.0, 0.50, CAR_SUS];
+        let mut ops = [[0.15_f32, 0.0, 0.0, 0.3, 0.0, 0.0, 0.0]; 6];
+        ops[0] = [0.52, 0.0, 0.06, 0.10, MOD_SUS, 0.0, 0.0];
+        ops[3] = [0.12, 1.0, 0.0, 0.50, CAR_SUS, 0.0, 0.0];
         let mut matrix = [[0.0; 6]; 6];
         matrix[0][3] = 0.70;
         model.fm_patches.push(session::FmNamedPatch {

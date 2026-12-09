@@ -791,6 +791,8 @@ fn parse_synth_param(name: &str) -> Option<SynthParam> {
         "fm_hit" => SynthParam::FmHit,
         "fm_tail" => SynthParam::FmTail,
         "fm_sustain" => SynthParam::FmSustain,
+        "fm_fine" => SynthParam::FmFine,
+        "fm_detune" => SynthParam::FmDetune,
         "fm_width" => SynthParam::FmWidth,
         "fm_mono" => SynthParam::FmMono,
         "fm_glide" => SynthParam::FmGlide,

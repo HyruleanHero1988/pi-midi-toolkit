@@ -110,6 +110,10 @@ pub enum SynthParam {
     FmTail,
     /// Selected-op sustain level (held level while the key is down).
     FmSustain,
+    /// Selected-op fine ratio offset. 0..1 bipolar UI unit (center 0.5 = none).
+    FmFine,
+    /// Selected-op detune in cents. 0..1 bipolar UI unit (center 0.5 = none).
+    FmDetune,
     /// FM stereo width 0..1 (key-tracked pan). 0 = dual mono.
     FmWidth,
     /// ≥0.5 enables last-note-wins mono + legato for live FM keys.

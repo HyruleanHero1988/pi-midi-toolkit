@@ -2655,8 +2655,9 @@ impl Layout {
         }
     }
 
-    /// RATIO, OUT, FOLD, ENV (selected op) + WIDE, GLIDE (whole FM voice).
-    pub const FM_SLIDER_COUNT: usize = 6;
+    /// RATIO, OUT, FOLD, ENV (selected op) + WIDE, GLIDE (voice) + FINE, DET (selected op).
+    /// FINE/DET sit after the MIDI K1–K6 row so the first six knobs stay unchanged.
+    pub const FM_SLIDER_COUNT: usize = 8;
 
     fn fm_slider_track(&self, index: usize) -> Rect {
         let n = Self::FM_SLIDER_COUNT as i32;
@@ -6669,7 +6670,7 @@ mod tests {
     fn touch_slider_counts_per_page() {
         assert_eq!(Layout::SYNTH_SLIDER_COUNT, 5);
         assert_eq!(Layout::FX_SLIDER_COUNT, 6);
-        assert_eq!(Layout::FM_SLIDER_COUNT, 6);
+        assert_eq!(Layout::FM_SLIDER_COUNT, 8);
         assert_eq!(Layout::ENV_SLIDER_COUNT, 4);
         assert_eq!(Layout::BR_SLIDER_COUNT, 8);
         assert_eq!(Layout::DJ_SLIDER_COUNT, 8);

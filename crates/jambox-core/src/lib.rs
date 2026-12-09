@@ -116,9 +116,11 @@ pub use engine::{
     TONE_LFO_HZ_MAX, TONE_LFO_HZ_MIN,
 };
 pub use fm::{
-    clang_index, clang_label, clang_ratio, fm_recipe, fm_recipe_patch, pack_fm_link,
-    unpack_fm_link, FmOpParams, FmPatch, FmRecipe, FmSynth, CLANG_LABELS, CLANG_RATIOS,
-    FM_OP_COUNT, LEGACY_FM_OP_COUNT, FM_RECIPES, FM_RECIPE_COUNT, MAX_FM_VOICES, OP_COLORS, OP_NAMES,
+    clang_index, clang_label, clang_ratio, effective_op_ratio, fm_detune_from_unit,
+    fm_detune_to_unit, fm_fine_from_unit, fm_fine_to_unit, fm_recipe, fm_recipe_patch,
+    pack_fm_link, unpack_fm_link, FmOpParams, FmPatch, FmRecipe, FmSynth, CLANG_LABELS,
+    CLANG_RATIOS, FM_DETUNE_CENTS_MAX, FM_FINE_MAX, FM_OP_COUNT, LEGACY_FM_OP_COUNT, FM_RECIPES,
+    FM_RECIPE_COUNT, MAX_FM_VOICES, OP_COLORS, OP_NAMES,
 };
 pub use fx::{
     FxParams, FxUnit, DELAY_TIME_SEC_MIN, DELAY_TIME_SEC_SPAN, FLANGER_RATE_HZ_MIN,

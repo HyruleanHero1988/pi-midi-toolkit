@@ -3439,18 +3439,22 @@ fn draw_fm(scene: &mut Scene, model: &NativeModel) {
     draw_fm_graph(scene, model);
     draw_fm_scope(scene, model);
 
-    const LABELS: [&str; Layout::FM_SLIDER_COUNT] = ["RATIO", "OUT", "FOLD", "ENV", "WIDE", "GLIDE"];
+    const LABELS: [&str; Layout::FM_SLIDER_COUNT] =
+        ["RATIO", "OUT", "FOLD", "ENV", "WIDE", "GLIDE", "FINE", "DET"];
     for index in 0..Layout::FM_SLIDER_COUNT {
         let col = layout.fm_slider(index);
         let value = match index {
             4 => model.fm_width,
             5 => model.fm_glide,
+            6 => jambox_core::fm_fine_to_unit(model.fm_ops[model.fm_selected].fine),
+            7 => jambox_core::fm_detune_to_unit(model.fm_ops[model.fm_selected].detune_cents),
             _ => model.fm_params[index],
         };
         let color = match index {
             2 => 0xfe8019,
             4 => 0x83a598,
             5 => 0xd3869b,
+            6 | 7 => 0xd79921,
             _ => 0x8ec07c,
         };
         draw_column_slider(scene, col, LABELS[index], value, color, 1);
@@ -7006,7 +7010,7 @@ mod tests {
         for style in [FontStyle::Retro, FontStyle::Smooth] {
             let mut model = fm_model(style, false, true);
             let long = "W".repeat(40);
-            let patch = crate::session::FmUserPatch::from_six([[0.0; 5]; 6], [[0.0; 6]; 6]);
+            let patch = crate::session::FmUserPatch::from_six([[0.0; 7]; 6], [[0.0; 6]; 6]);
             model.fm_patches = vec![
                 crate::session::FmNamedPatch { name: long.clone(), patch },
                 crate::session::FmNamedPatch { name: "W".into(), patch },
