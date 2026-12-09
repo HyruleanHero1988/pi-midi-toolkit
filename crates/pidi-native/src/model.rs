@@ -29,8 +29,7 @@ use jambox_core::{
     DRUM_PREVIEW_SR,
 };
 use jambox_protocol::{
-    AudioDevicesReply, MidiNotice, MidiPortsReply, RepeatDivision, RepeatPhase, StatusReply,
-    TouchPhase, WireClipEvent, WireClipVoice,
+    AudioDevicesReply, ClipperEngineUiMeta, MidiNotice, MidiPortsReply, RepeatDivision, RepeatPhase, StatusReply, TouchPhase, UiMetadataReply, WireClipEvent, WireClipVoice,
 };
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -341,6 +340,7 @@ pub struct NativeModel {
     /// Per-kit-voice note repeat. Off is a single tap; other values hold-to-repeat.
     pub drum_repeat: [RepeatDivisionChoice; DRUM_MODEL_COUNT],
     pub status: StatusReply,
+    pub ui: UiMetadataReply,
     /// Master-mix scope. Each column is the min and max sample in that pixel.
     pub scope_min: [i16; jambox_protocol::SCOPE_COLUMNS],
     pub scope_max: [i16; jambox_protocol::SCOPE_COLUMNS],
@@ -859,6 +859,8 @@ impl Default for NativeModel {
 }
 
 impl NativeModel {
+    pub fn apply_ui_metadata(&mut self, ui: UiMetadataReply) { if !ui.is_empty() { self.ui = ui; } }
+    pub fn clipper_ui(&self) -> Option<&ClipperEngineUiMeta> { self.ui.clipper_engine(self.eng_engine) }
     pub fn new() -> Self {
         let fm_patch = jambox_core::fm_recipe_patch(0);
         let out = Self {
@@ -866,6 +868,7 @@ impl NativeModel {
             mode: UiMode::Home,
             drum_repeat: [RepeatDivisionChoice::Off; DRUM_MODEL_COUNT],
             status: StatusReply::default(),
+            ui: crate::ui_labels::bootstrap_ui_metadata(),
             scope_min: [0; jambox_protocol::SCOPE_COLUMNS],
             scope_max: [0; jambox_protocol::SCOPE_COLUMNS],
             scope_live: true,
@@ -1461,16 +1464,9 @@ impl NativeModel {
             self.status_line = format!("{} — {}", preset.label, preset.hint);
         }
         if mode == UiMode::Eng {
-            let id = jambox_core::ClipperEngineId::from_index(self.eng_engine);
-            let meta = jambox_core::clipper_engine_meta(id);
-            self.status_line = if meta.ported {
-                format!(
-                    "{} · Clipper #{} — chip 8-bit / game sounds",
-                    meta.name, meta.clipper_index
-                )
-            } else {
-                format!("{} — not ported yet (picker only)", meta.name)
-            };
+            if let Some(meta) = self.clipper_ui() {
+                self.status_line = if meta.ported { format!("{} · Clipper #{} — chip 8-bit / game sounds", meta.name, meta.clipper_index) } else { format!("{} — not ported yet (picker only)", meta.name) };
+            }
         }
         if mode == UiMode::Space {
             self.status_line =
@@ -2120,7 +2116,7 @@ impl NativeModel {
 
     pub fn settings_picker_count(&self, kind: SettingsPicker) -> usize {
         match kind {
-            SettingsPicker::Scale => jambox_core::KAOSS_SCALES.len(),
+            SettingsPicker::Scale => self.ui.kaoss_scale_labels.len(),
             SettingsPicker::KaossYBend => KAOSS_Y_BEND_STEPS.len(),
             SettingsPicker::KaossYVel => KAOSS_Y_VEL_SPANS.len(),
             SettingsPicker::PunchPrio => jambox_core::PunchBufferPrio::ALL.len(),
@@ -2168,7 +2164,7 @@ impl NativeModel {
 
     pub fn settings_picker_label(&self, kind: SettingsPicker, index: usize) -> String {
         match kind {
-            SettingsPicker::Scale => jambox_core::kaoss_scale(index).label.to_string(),
+            SettingsPicker::Scale => self.ui.kaoss_scale_label(index).to_string(),
             SettingsPicker::KaossYBend => {
                 format!("±{}", KAOSS_Y_BEND_STEPS[index % KAOSS_Y_BEND_STEPS.len()])
             }
@@ -2245,7 +2241,7 @@ impl NativeModel {
     pub fn settings_picker_selected(&self, kind: SettingsPicker) -> usize {
         match kind {
             SettingsPicker::Scale => {
-                (self.scale_lock as usize) % jambox_core::KAOSS_SCALES.len()
+                (self.scale_lock as usize) % self.ui.kaoss_scale_labels.len().max(1)
             }
             SettingsPicker::KaossYBend => KAOSS_Y_BEND_STEPS
                 .iter()
@@ -2342,7 +2338,7 @@ impl NativeModel {
         };
         match kind {
             SettingsPicker::Scale => {
-                self.scale_lock = (index % jambox_core::KAOSS_SCALES.len()) as u8;
+                self.scale_lock = (index % self.ui.kaoss_scale_labels.len().max(1)) as u8;
                 self.push_scale_lock(outbox);
                 self.status_line = self.scale_lock_label();
             }
@@ -3729,7 +3725,7 @@ impl NativeModel {
             jambox_core::migrate_legacy_scale_index(s.kaoss_scale_index)
         } else {
             s.kaoss_scale_index
-                .min(jambox_core::KAOSS_SCALES.len() as u8 - 1)
+                .min(self.ui.kaoss_scale_labels.len().saturating_sub(1) as u8)
         };
         self.kaoss_key = s.kaoss_key.min(11);
         self.kaoss_root_midi = kaoss_ui::clamp_root_midi(s.kaoss_root_midi);
@@ -3830,7 +3826,7 @@ impl NativeModel {
         self.power_warn = s.power_warn;
         self.wifi_usb_hold = s.wifi_usb_hold;
         self.full_vel = s.full_velocity;
-        self.scale_lock = s.scale_lock % jambox_core::KAOSS_SCALES.len() as u8;
+        self.scale_lock = s.scale_lock % self.ui.kaoss_scale_labels.len().max(1) as u8;
         let (b, lo, hi) =
             jambox_core::clamp_y_range(s.kaoss_y_bend, s.kaoss_y_vel_min, s.kaoss_y_vel_max);
         self.kaoss_y_bend = b;
@@ -4792,7 +4788,7 @@ impl NativeModel {
             format!(
                 "SCALE: {} {}",
                 chords::KEY_NAMES[self.chords_key as usize % 12],
-                jambox_core::kaoss_scale(self.scale_lock as usize).label
+                self.ui.kaoss_scale_label(self.scale_lock as usize)
             )
         }
     }
@@ -5769,7 +5765,7 @@ impl NativeModel {
             Hit::BrPage(index) => {
                 self.tap_ui(slot, id, gesture, px, py);
                 self.br_page = index % Layout::BR_PAGE_COUNT;
-                self.status_line = jambox_core::BR_PAGE_LABELS[self.br_page].into();
+                self.status_line = self.ui.br_page_label(self.br_page).into();
                 self.mark_dirty();
             }
             Hit::BrSlider(index) => {
@@ -8550,7 +8546,7 @@ impl NativeModel {
     }
 
     fn br_slider_param_index(&self, slider: usize) -> Option<usize> {
-        let page = self.br_page % jambox_core::BR_PAGE_LABELS.len();
+        let page = self.br_page % self.ui.br_page_labels.len().max(1);
         jambox_core::br_ui_param_index(page, slider)
     }
 
@@ -8601,8 +8597,8 @@ impl NativeModel {
         let value = value.clamp(0.0, 1.0);
         self.br_params[param] = value;
         outbox.synth("br_param", jambox_core::pack_br_param(param, value));
-        let page = self.br_page % jambox_core::BR_PAGE_LABELS.len();
-        let label = jambox_core::BR_SLIDER_LABELS[page][slider];
+        let page = self.br_page % self.ui.br_page_labels.len().max(1);
+        let label = self.ui.br_slider_label(page, slider);
         self.status_line = if param == 8 {
             format!("{label} {}", jambox_core::br_filter_display(value))
         } else if param == 10 || param == 15 {
@@ -10562,7 +10558,7 @@ impl NativeModel {
                 self.kaoss_key = (index % 12) as u8;
                 self.push_kaoss_scale(outbox);
                 self.status_line =
-                    format!("key {}", jambox_core::NOTE_NAMES[self.kaoss_key as usize]);
+                    format!("key {}", self.ui.note_name(self.kaoss_key as usize));
                 self.mark_dirty();
             }
             KaossPicker::Octave => {
@@ -10570,7 +10566,7 @@ impl NativeModel {
                     self.kaoss_root_midi = kaoss_ui::ROOT_OCTAVE_MIDI[index];
                     self.push_kaoss_scale(outbox);
                     self.status_line =
-                        format!("start {}", kaoss_ui::midi_note_label(self.kaoss_root_midi));
+                        format!("start {}", kaoss_ui::midi_note_label(self.kaoss_root_midi, &self.ui));
                 } else {
                     self.kaoss_octaves = ((index - kaoss_ui::ROOT_OCTAVE_MIDI.len()) % 4) as u8 + 1;
                     self.push_kaoss_scale(outbox);
@@ -11080,7 +11076,7 @@ impl NativeModel {
         self.push_kaoss_scale(outbox);
         self.status_line = format!(
             "kaoss {} · {} oct",
-            kaoss_ui::midi_note_label(self.kaoss_root_midi),
+            kaoss_ui::midi_note_label(self.kaoss_root_midi, &self.ui),
             self.kaoss_octaves
         );
         self.mark_dirty();
@@ -12154,6 +12150,7 @@ impl NativeModel {
                         kind,
                         self.kaoss_show_all,
                         self.kaoss_prog_filter,
+                        &self.ui,
                     );
                     let grid = self.layout.kaoss_picker_grid(kind, n, self.kaoss_show_all);
                     self.kaoss_picker_scroll = grid.clamp_scroll(value);
@@ -12237,6 +12234,7 @@ impl NativeModel {
                         picker,
                         self.kaoss_show_all,
                         self.kaoss_prog_filter,
+                        &self.ui,
                     );
                     let grid = self
                         .layout
@@ -13546,10 +13544,10 @@ mod tests {
             "left and right edges should map to different notes"
         );
         assert_eq!(
-            kaoss_ui::midi_note_label(left),
+            kaoss_ui::midi_note_label(left, &model.ui),
             format!(
                 "{}{}",
-                jambox_core::NOTE_NAMES[(left % 12) as usize],
+                self.ui.note_name((left % 12) as usize),
                 (left as i32 / 12) - 1
             )
         );
@@ -13562,7 +13560,7 @@ mod tests {
         model.kaoss_picker = Some(KaossPicker::Octave);
         model.apply_kaoss_picker(7, &mut out); // C8
         assert_eq!(model.kaoss_root_midi, 108);
-        assert_eq!(kaoss_ui::midi_note_label(model.kaoss_root_midi), "C8");
+        assert_eq!(kaoss_ui::midi_note_label(model.kaoss_root_midi, &model.ui), "C8");
         model.kaoss_picker = Some(KaossPicker::Octave);
         model.apply_kaoss_picker(8, &mut out); // 1 OCT
         assert_eq!(model.kaoss_octaves, 1);

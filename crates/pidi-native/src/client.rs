@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use jambox_protocol::{
     AudioDevicesReply, MidiNotice, MidiPortsReply, RepeatDivision, RepeatPhase, Request, Response,
-    ScopeReply, StatusReply, TouchPhase, WireClipEvent, WireClipVoice, PROTOCOL_VERSION,
+    ScopeReply, StatusReply, TouchPhase, UiMetadataReply, WireClipEvent, WireClipVoice, PROTOCOL_VERSION,
 };
 use tracing::{info, warn};
 
@@ -567,6 +567,7 @@ pub struct NativeClient {
     pub last_midi_ports: MidiPortsReply,
     pub last_audio_devices: AudioDevicesReply,
     /// Newest `dj_info` reply, taken by the main loop.
+    pub last_ui_metadata: Option<UiMetadataReply>,
     pub last_dj_info: Option<jambox_protocol::DjInfoReply>,
     pub midi_inbox: Vec<MidiNotice>,
     /// Lab automation actions relayed via `{"cmd":"ui","action":…}`.
@@ -588,6 +589,7 @@ impl NativeClient {
             scope_sent: Instant::now(),
             last_midi_ports: MidiPortsReply::default(),
             last_audio_devices: AudioDevicesReply::default(),
+            last_ui_metadata: None,
             last_dj_info: None,
             midi_inbox: Vec::new(),
             ui_inbox: Vec::new(),
@@ -681,6 +683,7 @@ impl NativeClient {
                 Ok(_) => {
                     if let Ok(response) = serde_json::from_str::<Response>(line.trim()) {
                         match response {
+                            Response::Hello(hello) => self.last_ui_metadata = Some(hello.ui),
                             Response::Status(status) => self.last_status = status,
                             Response::Scope(scope) => {
                                 self.last_scope = scope;

@@ -3707,15 +3707,16 @@ impl Layout {
         py: i32,
         show_all: bool,
         filter: crate::kaoss_ui::KaossProgramFilter,
+        ui: &jambox_protocol::UiMetadataReply,
     ) -> Hit {
         if matches!(kind, crate::kaoss_ui::KaossPicker::Program) {
             if let Some(hit) = self.hit_kaoss_prog_filter(px, py) {
                 return hit;
             }
         }
-        let n = crate::kaoss_ui::picker_count(kind, show_all, filter);
+        let n = crate::kaoss_ui::picker_count(kind, show_all, filter, ui);
         for index in 0..n {
-            if crate::kaoss_ui::picker_cell(self.kaoss, kind, index, show_all, filter)
+            if crate::kaoss_ui::picker_cell(self.kaoss, kind, index, show_all, filter, ui)
                 .contains(px, py)
             {
                 return Hit::KaossPicker(index);

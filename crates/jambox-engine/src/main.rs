@@ -14,6 +14,7 @@ mod midi;
 mod protocol;
 mod rt;
 mod scope;
+mod ui_metadata;
 mod waves;
 
 use std::sync::atomic::{AtomicBool, Ordering};
