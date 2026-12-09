@@ -57,6 +57,7 @@ Constraints: no `dyn` or heap allocs in `render`; use pre-sized scratch inside `
 | **JUNO** | 21 | `engines/clipper/juno.rs` | DCO saw/pulse/S+P + sub/noise, HPF positions, Q15 Zavalishin ladder; `juno_spread`. CHOR is FX-side. Default: **JUNO 106 PAD**. |
 | **VPS** | 17 | `engines/clipper/vps.rs` | Vector phaseshaping: D/V bent-phase sine, VENV formant sweep, OSC2+SUB into SVF. Q15/Q32 + `vps_spread`. Default: **VPS LEAD**. |
 | **TERRAIN** | 18 | `engines/clipper/terrain.rs` | Wave-terrain orbit over Clipper `terrain_tables.h` (8×32×32); ORB/DRIFT; SVF. Default: **TERRAIN**. |
+| **MACRO** | 16 | `engines/clipper/macro_osc.rs` | Plaits-style CHORD/SWARM/ADDTV/SPEECH + LPG; Q15; `macro_spread` + per-part `mac_t`. Default: **CHORD STAB**. |
 
 ## All 23 Clipper engines (effort hints)
 
@@ -80,7 +81,7 @@ Indices match Clipper `ENGINES[]` / editor protocol (`core.h`).
 | 13 | WAVE | **yes** | Done |
 | 14 | ACID | **yes** | Done |
 | 15 | STRINGS | **yes** | Done |
-| 16 | MACRO | | Large |
+| 16 | MACRO | **yes** | Done |
 | 17 | VPS | **yes** | Done |
 | 18 | TERRAIN | **yes** | Done |
 | 19 | FMX | | XL |

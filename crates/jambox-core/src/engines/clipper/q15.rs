@@ -469,6 +469,83 @@ pub fn noise32(st: &mut i32) -> u32 {
     s
 }
 
+/// Hybrid/macro SVF coefficients (`eng_hybrid.c` `hsvf_t`).
+#[derive(Clone, Copy, Default)]
+pub struct HsvfCoefQ {
+    pub a1: i32,
+    pub a2: i32,
+    pub a3: i32,
+    pub k: i32,
+}
+
+#[inline]
+pub fn hy_damp(res: i32) -> i32 {
+    8192 - clamp_i32(res, 0, 127) * 7600 / 127
+}
+
+#[inline]
+pub fn hsvf_coef_q(cut: i32, k: i32) -> HsvfCoefQ {
+    let cut = clamp_i32(cut, 0, 127 << 8);
+    let i = cut >> 8;
+    let mut g = SVF_G[i as usize] as i32;
+    if i < 127 {
+        g += ((SVF_G[(i + 1) as usize] as i32 - g) * (cut & 255)) >> 8;
+    }
+    let den = 4096 + ((g * (g + k)) >> 12);
+    let a1 = ((4096u32 << 13) / den as u32) as i32;
+    let a2 = (a1 * g) >> 12;
+    let a3 = (a2 * g) >> 12;
+    HsvfCoefQ { a1, a2, a3, k }
+}
+
+#[inline]
+fn hsvf_sat(x: i32) -> i32 {
+    let a = if x < 0 { -x } else { x };
+    if a <= 96000 {
+        return x;
+    }
+    let a = 96000 + ((softclip(((a - 96000) * 155) >> 8) * 54000) >> 15);
+    if x < 0 {
+        -a
+    } else {
+        a
+    }
+}
+
+/// Run hybrid SVF over a buffer. `mode`: 0 LP, 1 BP, 2 HP, 3 NOTCH, 4 PEAK.
+pub fn hsvf_run_q(c: &HsvfCoefQ, x: &mut [i32], st: &mut [i32; 2], mode: u32) {
+    let mut ic1 = st[0];
+    let mut ic2 = st[1];
+    let (a1, a2, a3, k) = (c.a1, c.a2, c.a3, c.k);
+    for sample in x.iter_mut() {
+        let input = *sample;
+        let v3 = input - ic2;
+        let v1 = (a1 * ic1 + a2 * v3) >> 13;
+        let v2 = ic2 + ((a2 * ic1 + a3 * v3) >> 13);
+        ic1 = hsvf_sat(2 * v1 - ic1);
+        ic2 = hsvf_sat(2 * v2 - ic2);
+        *sample = match mode {
+            0 => v2,
+            1 => v1,
+            2 => input - ((k * v1) >> 12) - v2,
+            3 => input - ((k * v1) >> 12),
+            _ => 2 * v2 - input + ((k * v1) >> 12),
+        };
+    }
+    st[0] = ic1;
+    st[1] = ic2;
+}
+
+/// Clipper `acid_block_k`: DECAY_K[idx]^32 in Q16 (five squarings).
+#[inline]
+pub fn acid_block_k(idx: u32) -> i32 {
+    let mut k = super::tables::DECAY_K[(idx & 127) as usize] as u32;
+    for _ in 0..5 {
+        k = (k.wrapping_mul(k)) >> 16;
+    }
+    k as i32
+}
+
 /// Convert a Q15-ish Clipper voice sample (already × VOICE_FS scaled in-engine) to f32.
 #[inline]
 pub fn q15_to_f32(x: i32) -> f32 {

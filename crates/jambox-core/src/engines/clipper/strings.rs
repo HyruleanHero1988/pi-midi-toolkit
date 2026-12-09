@@ -55,7 +55,7 @@ pub fn strings_spread(v: &mut StringsVoiceState, r: u32) {
 }
 
 #[inline]
-fn str_reg(ph: u32, inc: u32, x: i32) -> i32 {
+pub(crate) fn str_reg(ph: u32, inc: u32, x: i32) -> i32 {
     let a = hy_saw(ph, inc);
     if x == 0 {
         return a;
