@@ -1020,13 +1020,15 @@ impl FmSynth {
         }
     }
 
-    /// One cycle of the current patch at full sustain — for the on-screen scope.
+    /// One cycle of the current patch for the on-screen WAVE scope.
     ///
-    /// Mirrors the live voice: each operator is scaled by its sustain level
-    /// (a sustain-0 modulator has died away while the key is held), the
-    /// one-sample-delayed modulation runs oversampled so it behaves like the
-    /// audio-rate render, and one settling cycle runs before capture so the
-    /// feedback loop doesn't start from silence.
+    /// Shows the **algorithm shape** (carriers + modulators that matter), not
+    /// the post-decay held state. Sustain-0 strike ops (PLUCK, BELL tines, …)
+    /// used to scale to silence and leave WAVE empty or unmodulated while LIVE
+    /// still sounded rich on the attack. Held ops keep their sustain level;
+    /// strike/die-away ops in the used graph render at peak so FM sidebands
+    /// stay visible. One-sample-delayed modulation is oversampled like before,
+    /// with a settling cycle so feedback does not start from silence.
     pub fn preview_cycle(patch: FmPatch, out: &mut [f32]) {
         const OVERSAMPLE: usize = 8;
         if out.is_empty() {
@@ -1039,11 +1041,19 @@ impl FmSynth {
             *sample = (i as f32 * tau / SINE_SIZE as f32).sin();
         }
         let size = SINE_SIZE as f32;
+        let used = used_ops(&patch);
         let mut inc = [0.0f32; FM_OP_COUNT];
         let mut level = [0.0f32; FM_OP_COUNT];
         for i in 0..FM_OP_COUNT {
             inc[i] = clang_ratio(patch.ops[i].ratio) * size / steps as f32;
-            level[i] = patch.ops[i].sustain.clamp(0.0, 1.0);
+            if !used[i] {
+                level[i] = 0.0;
+                continue;
+            }
+            let sus = patch.ops[i].sustain.clamp(0.0, 1.0);
+            // Held character when sustain is set; otherwise peak so strike FM
+            // still draws a cycle (PLUCK carrier was sustain 0 → "NO WAVE").
+            level[i] = if sus > 0.05 { sus } else { 1.0 };
         }
         let mut phase = [0.0f32; FM_OP_COUNT];
         let mut last = [0.0f32; FM_OP_COUNT];
@@ -1418,6 +1428,57 @@ mod tests {
         FmSynth::preview_cycle(patch, &mut cycle);
         let peak = cycle.iter().fold(0.0f32, |m, v| m.max(v.abs()));
         assert!(peak > 0.15, "preview peak={peak}");
+    }
+
+    #[test]
+    fn preview_cycle_nonzero_for_every_stock_recipe() {
+        for i in 0..FM_RECIPE_COUNT {
+            let patch = fm_recipe_patch(i);
+            let mut cycle = [0.0f32; 256];
+            FmSynth::preview_cycle(patch, &mut cycle);
+            let peak = cycle.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+            assert!(
+                peak > 0.08,
+                "recipe {} ({}) WAVE must not be empty, peak={peak}",
+                i,
+                fm_recipe(i).id
+            );
+        }
+    }
+
+    #[test]
+    fn preview_cycle_shows_strike_fm_not_just_sustain() {
+        // BELL: sustain-0 tines into D. Sustain-only preview was a near-sine;
+        // peak modulators must bend the cycle.
+        let with_mods = fm_recipe_patch(0);
+        let mut rich = [0.0f32; 256];
+        FmSynth::preview_cycle(with_mods, &mut rich);
+        let mut dry = with_mods;
+        dry.matrix = [[0.0; FM_OP_COUNT]; FM_OP_COUNT];
+        dry.ops[0].audio = 0.0;
+        dry.ops[1].audio = 0.0;
+        let mut plain = [0.0f32; 256];
+        FmSynth::preview_cycle(dry, &mut plain);
+        let edge = |buf: &[f32]| {
+            buf.windows(2)
+                .map(|w| (w[1] - w[0]).abs())
+                .fold(0.0f32, f32::max)
+        };
+        assert!(
+            edge(&rich) > edge(&plain) * 1.5,
+            "BELL WAVE must show FM from strike mods, rich={} plain={}",
+            edge(&rich),
+            edge(&plain)
+        );
+    }
+
+    #[test]
+    fn preview_cycle_pluck_is_audible_on_scope() {
+        // PLUCK carrier + mods are all sustain 0 — old preview was silence.
+        let mut cycle = [0.0f32; 256];
+        FmSynth::preview_cycle(fm_recipe_patch(6), &mut cycle);
+        let peak = cycle.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        assert!(peak > 0.2, "PLUCK WAVE peak={peak}");
     }
 
     #[test]
