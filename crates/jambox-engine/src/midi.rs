@@ -1219,6 +1219,11 @@ fn pick_output_name(filter: &str) -> Option<String> {
 /// Watch MIDI inputs and connect when matching ports appear (or return).
 ///
 /// An empty filter opens every class-compliant hardware USB MIDI device.
+/// Hardware MIDI → audio command ring.
+///
+/// The `Mutex` serializes multiple midir port callbacks onto one `rtrb`
+/// producer. It is never held by the audio callback; UI MIDI does not take it
+/// (socket notes use the control ring).
 pub fn spawn_input(
     io: Arc<MidiIo>,
     side: Arc<std::sync::Mutex<MidiInSide>>,

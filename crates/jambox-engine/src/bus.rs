@@ -1,5 +1,8 @@
 //! Lock-free plumbing between the audio thread and everything else.
 //!
+//! Behringer KICK lesson: UI and MIDI changes cross into the audio callback only
+//! through SPSC rings (`rtrb`) / atomics — never mutexes.
+//!
 //! Rules this module exists to enforce:
 //!
 //! * The audio thread never locks, allocates, frees, or does I/O.
@@ -8,6 +11,22 @@
 //! * MIDI out is queued, not written, from the callback; a sender thread does the
 //!   syscall.
 //! * Continuous XY uses [`LatestMailbox`], not the reliable command ring.
+//!
+//! # Audio-callback audit (locks / alloc / log)
+//!
+//! | Path | Mechanism | Notes |
+//! |------|-----------|-------|
+//! | UI commands / socket MIDI | `ControlSide.commands` → `rtrb` | Single producer: IPC thread |
+//! | Hardware MIDI | `MidiInSide.commands` → `rtrb` | Producer fan-in: midir ports share a Mutex **off** the audio thread |
+//! | Clip / DJ / preview swaps | dedicated `rtrb` rings | Heap lives on control; audio swaps pointers |
+//! | Touch XY moves | [`LatestMailbox`] atomics | Reliable edges still use the command ring |
+//! | Status / xruns | `rtrb` status | Dropped when full (lossy OK) |
+//! | Mic capture | [`crate::capture::CaptureRing`] atomics | Separate input callback writes; output drains |
+//! | Scope tap | atomics | Control thread builds the picture |
+//! | Device name strings on [`crate::audio::AudioHealth`] | `Mutex<String>` | Supervisor / Settings only — **never** from the callback |
+//!
+//! Soft-RT clocks (`Instant` / `now_ms`) in the callback are intentional for
+//! xrun and stall detection (vdso `clock_gettime` on Linux).
 
 use std::sync::Arc;
 
@@ -113,7 +132,11 @@ impl ControlSide {
     }
 }
 
-/// Producer half held by the MIDI input thread.
+/// Producer half held by the hardware MIDI input path.
+///
+/// `rtrb::Producer` is single-producer, so multiple midir port callbacks share
+/// this behind a `Mutex` in `midi::spawn_input`. That lock is never taken from
+/// the audio callback. UI / socket MIDI uses [`ControlSide`] instead.
 pub struct MidiInSide {
     pub commands: Producer<Command>,
 }
@@ -199,6 +222,17 @@ mod tests {
         assert_eq!(audio.control_commands.pop().unwrap(), Command::AllNotesOff);
         assert_eq!(audio.control_commands.pop().unwrap(), Command::Panic);
         assert!(audio.control_commands.pop().is_err());
+    }
+
+    #[test]
+    fn ui_and_hardware_midi_use_separate_spsc_rings() {
+        let (mut control, mut midi_in, _midi_out, mut audio) = channel();
+        assert!(control.send(Command::AllNotesOff));
+        assert!(midi_in.send(Command::Panic));
+        // Audio drains hardware MIDI before UI so a played note is never behind
+        // a knob move — see `audio::drain`.
+        assert_eq!(audio.midi_commands.pop().unwrap(), Command::Panic);
+        assert_eq!(audio.control_commands.pop().unwrap(), Command::AllNotesOff);
     }
 
     #[test]

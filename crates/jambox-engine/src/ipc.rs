@@ -15,7 +15,7 @@ use jambox_core::{note_from_hw_repeat_owner, pack_xy, Command, LatestTouch, DRUM
 use tracing::{debug, info, warn};
 
 use crate::audio::{self, AudioHealth};
-use crate::bus::{ClipUpdate, ControlSide, MidiInSide};
+use crate::bus::{ClipUpdate, ControlSide};
 use crate::midi::{ingest, MidiIo, MidiMap};
 use crate::protocol::{decode, Decoded, MidiNotice, Request, Response, StatusReply};
 use crate::scope::ScopeTap;
@@ -236,7 +236,6 @@ fn serve_client<R: BufRead>(
     running: &AtomicBool,
     hub: &ClientHub,
     map: &MidiMap,
-    midi_in: &Mutex<MidiInSide>,
     midi_io: &MidiIo,
     health: &AudioHealth,
     scope: &ScopeTap,
@@ -270,7 +269,6 @@ fn serve_client<R: BufRead>(
                 cache,
                 hub,
                 map,
-                midi_in,
                 midi_io,
                 health,
                 scope,
@@ -336,7 +334,6 @@ pub fn handle_line(
     cache: &mut StatusCache,
     hub: &ClientHub,
     map: &MidiMap,
-    midi_in: &Mutex<MidiInSide>,
     midi_io: &MidiIo,
     health: &AudioHealth,
     scope: &ScopeTap,
@@ -395,7 +392,9 @@ pub fn handle_line(
             Response::Ok
         }
         Ok(Decoded::MidiIn(event)) => {
-            let mut side = midi_in.lock().unwrap_or_else(|p| p.into_inner());
+            // UI / socket MIDI shares the control SPSC ring — never the hardware
+            // midi_in Mutex. That Mutex is only multi-port midir fan-in; the
+            // audio callback never takes it.
             ingest(
                 event,
                 0,
@@ -403,7 +402,7 @@ pub fn handle_line(
                 hub,
                 map,
                 &midi_core::ControllerProfile::generic(),
-                |c| side.send(c),
+                |c| send_or_drop(control, cache, c),
             );
             Response::Ok
         }
@@ -701,7 +700,6 @@ pub fn serve(
     control: ControlSide,
     hub: Arc<ClientHub>,
     map: Arc<MidiMap>,
-    midi_in: Arc<Mutex<MidiInSide>>,
     midi_io: Arc<MidiIo>,
     health: Arc<AudioHealth>,
     scope: Arc<ScopeTap>,
@@ -729,7 +727,7 @@ pub fn serve(
                 }
                 match stream {
                     Ok(stream) => spawn_client(
-                        stream, &shared, &hub, &map, &midi_in, &midi_io, &health, &scope, &running,
+                        stream, &shared, &hub, &map, &midi_io, &health, &scope, &running,
                     ),
                     Err(err) => warn!(%err, "control: accept failed"),
                 }
@@ -751,7 +749,7 @@ pub fn serve(
                 }
                 match stream {
                     Ok(stream) => spawn_client(
-                        stream, &shared, &hub, &map, &midi_in, &midi_io, &health, &scope, &running,
+                        stream, &shared, &hub, &map, &midi_io, &health, &scope, &running,
                     ),
                     Err(err) => warn!(%err, "control: accept failed"),
                 }
@@ -789,7 +787,6 @@ fn spawn_client<S: ClientStream>(
     shared: &Shared,
     hub: &Arc<ClientHub>,
     map: &Arc<MidiMap>,
-    midi_in: &Arc<Mutex<MidiInSide>>,
     midi_io: &Arc<MidiIo>,
     health: &Arc<AudioHealth>,
     scope: &Arc<ScopeTap>,
@@ -808,7 +805,6 @@ fn spawn_client<S: ClientStream>(
     let running = Arc::clone(running);
     let hub = Arc::clone(hub);
     let map = Arc::clone(map);
-    let midi_in = Arc::clone(midi_in);
     let midi_io = Arc::clone(midi_io);
     let health = Arc::clone(health);
     let scope = Arc::clone(scope);
@@ -821,7 +817,6 @@ fn spawn_client<S: ClientStream>(
             &running,
             &hub,
             &map,
-            &midi_in,
             &midi_io,
             &health,
             &scope,
@@ -896,7 +891,6 @@ mod tests {
         line: &str,
         control: &mut ControlSide,
         cache: &mut StatusCache,
-        midi_in: &Mutex<MidiInSide>,
         session: &mut ClientSession,
     ) -> Response {
         handle_line(
@@ -905,7 +899,6 @@ mod tests {
             cache,
             &ClientHub::default(),
             &MidiMap::default(),
-            midi_in,
             &MidiIo::default(),
             &AudioHealth::new(),
             &ScopeTap::new(),
@@ -915,22 +908,20 @@ mod tests {
 
     #[test]
     fn a_note_request_reaches_the_audio_ring() {
-        let (mut control, midi_in, _midi_out, mut audio) = bus::channel();
-        let midi_in = Mutex::new(midi_in);
+        let (mut control, _midi_in, _midi_out, mut audio) = bus::channel();
         let mut cache = StatusCache::default();
         let mut session = ClientSession::new();
         let response = call(
             r#"{"cmd":"note_on","channel":0,"note":60,"velocity":100}"#,
             &mut control,
             &mut cache,
-            &midi_in,
             &mut session,
         );
         assert!(matches!(response, Response::Ok));
-        // JSON note-ons share the MIDI ingest path, so FULL VEL (on by default)
-        // rewrites 100 → 127 before the command hits the ring.
+        // UI note-ons ride the control SPSC ring (not the hardware midi_in Mutex).
+        // FULL VEL (on by default) rewrites 100 → 127 before the command hits the ring.
         assert_eq!(
-            audio.midi_commands.pop().unwrap(),
+            audio.control_commands.pop().unwrap(),
             Command::NoteOn {
                 channel: 0,
                 note: 60,
@@ -944,8 +935,7 @@ mod tests {
         session: &mut ClientSession,
         line: &str,
     ) {
-        let (mut control, midi_in, _midi_out, _audio) = bus::channel();
-        let midi_in = Mutex::new(midi_in);
+        let (mut control, _midi_in, _midi_out, _audio) = bus::channel();
         let mut cache = StatusCache::default();
         let response = handle_line(
             line,
@@ -953,7 +943,6 @@ mod tests {
             &mut cache,
             hub,
             &MidiMap::default(),
-            &midi_in,
             &MidiIo::default(),
             &AudioHealth::new(),
             &ScopeTap::new(),
@@ -1005,15 +994,13 @@ mod tests {
 
     #[test]
     fn malformed_json_is_answered_not_fatal() {
-        let (mut control, midi_in, _midi_out, _audio) = bus::channel();
-        let midi_in = Mutex::new(midi_in);
+        let (mut control, _midi_in, _midi_out, _audio) = bus::channel();
         let mut cache = StatusCache::default();
         let mut session = ClientSession::new();
         let response = call(
             "{not json",
             &mut control,
             &mut cache,
-            &midi_in,
             &mut session,
         );
         assert!(matches!(response, Response::Error { .. }));
@@ -1021,8 +1008,7 @@ mod tests {
 
     #[test]
     fn status_reports_what_audio_published() {
-        let (mut control, midi_in, _midi_out, mut audio) = bus::channel();
-        let midi_in = Mutex::new(midi_in);
+        let (mut control, _midi_in, _midi_out, mut audio) = bus::channel();
         audio
             .status
             .push(crate::bus::StatusPacket {
@@ -1043,7 +1029,6 @@ mod tests {
             r#"{"cmd":"status"}"#,
             &mut control,
             &mut cache,
-            &midi_in,
             &mut session,
         ) {
             Response::Status(reply) => {
@@ -1059,8 +1044,7 @@ mod tests {
 
     #[test]
     fn clip_load_is_queued_as_a_pointer_swap() {
-        let (mut control, midi_in, _midi_out, mut audio) = bus::channel();
-        let midi_in = Mutex::new(midi_in);
+        let (mut control, _midi_in, _midi_out, mut audio) = bus::channel();
         let mut cache = StatusCache::default();
         let mut session = ClientSession::new();
         let response = call(
@@ -1068,7 +1052,6 @@ mod tests {
                 "events":[{"tick":0,"on":true,"channel":0,"note":60,"velocity":90}]}"#,
             &mut control,
             &mut cache,
-            &midi_in,
             &mut session,
         );
         assert!(matches!(response, Response::Ok));
@@ -1079,15 +1062,14 @@ mod tests {
 
     #[test]
     fn a_full_ring_is_reported_to_the_ui() {
-        let (mut control, midi_in, _midi_out, _audio) = bus::channel();
-        let midi_in = Mutex::new(midi_in);
+        let (mut control, _midi_in, _midi_out, _audio) = bus::channel();
         let mut cache = StatusCache::default();
         let mut session = ClientSession::new();
         let line = r#"{"cmd":"panic"}"#;
         let mut saw_error = false;
         for _ in 0..2048 {
             if let Response::Error { .. } =
-                call(line, &mut control, &mut cache, &midi_in, &mut session)
+                call(line, &mut control, &mut cache, &mut session)
             {
                 saw_error = true;
                 break;
@@ -1099,15 +1081,13 @@ mod tests {
 
     #[test]
     fn touch_moves_do_not_enter_the_command_ring() {
-        let (mut control, midi_in, _midi_out, mut audio) = bus::channel();
-        let midi_in = Mutex::new(midi_in);
+        let (mut control, _midi_in, _midi_out, mut audio) = bus::channel();
         let mut cache = StatusCache::default();
         let mut session = ClientSession::new();
         call(
             r#"{"cmd":"touch","gesture":9,"phase":"down","x":0.1,"y":0.8}"#,
             &mut control,
             &mut cache,
-            &midi_in,
             &mut session,
         );
         for i in 0..100 {
@@ -1116,7 +1096,6 @@ mod tests {
                 &format!(r#"{{"cmd":"touch","gesture":9,"phase":"move","x":{x},"y":0.8}}"#),
                 &mut control,
                 &mut cache,
-                &midi_in,
                 &mut session,
             );
         }
@@ -1124,7 +1103,6 @@ mod tests {
             r#"{"cmd":"touch","gesture":9,"phase":"up","x":0.9,"y":0.8}"#,
             &mut control,
             &mut cache,
-            &midi_in,
             &mut session,
         );
         assert!(matches!(
@@ -1148,29 +1126,25 @@ mod tests {
 
     #[test]
     fn disconnect_cancels_owned_gestures_only() {
-        let (mut control, midi_in, _midi_out, mut audio) = bus::channel();
-        let midi_in = Mutex::new(midi_in);
+        let (mut control, _midi_in, _midi_out, mut audio) = bus::channel();
         let mut cache = StatusCache::default();
         let mut session = ClientSession::new();
         call(
             r#"{"cmd":"hello","protocol":1,"client":"slice","realtime_owner":true}"#,
             &mut control,
             &mut cache,
-            &midi_in,
             &mut session,
         );
         call(
             r#"{"cmd":"touch","gesture":4,"phase":"down","x":0.2,"y":0.5}"#,
             &mut control,
             &mut cache,
-            &midi_in,
             &mut session,
         );
         call(
             r#"{"cmd":"repeat","gesture":41,"phase":"down","note":36}"#,
             &mut control,
             &mut cache,
-            &midi_in,
             &mut session,
         );
         let _ = audio.control_commands.pop();
@@ -1192,8 +1166,7 @@ mod tests {
 
     #[test]
     fn audio_reopen_sets_health_flag() {
-        let (mut control, midi_in, _midi_out, _audio) = bus::channel();
-        let midi_in = Mutex::new(midi_in);
+        let (mut control, _midi_in, _midi_out, _audio) = bus::channel();
         let mut cache = StatusCache::default();
         let mut session = ClientSession::new();
         let health = AudioHealth::new();
@@ -1203,7 +1176,6 @@ mod tests {
             &mut cache,
             &ClientHub::default(),
             &MidiMap::default(),
-            &midi_in,
             &MidiIo::default(),
             &health,
             &ScopeTap::new(),
@@ -1215,8 +1187,7 @@ mod tests {
 
     #[test]
     fn midi_select_updates_filters_and_lists_ports() {
-        let (mut control, midi_in, _midi_out, _audio) = bus::channel();
-        let midi_in = Mutex::new(midi_in);
+        let (mut control, _midi_in, _midi_out, _audio) = bus::channel();
         let mut cache = StatusCache::default();
         let mut session = ClientSession::new();
         let io = MidiIo::new("MPK".into(), String::new());
@@ -1226,7 +1197,6 @@ mod tests {
             &mut cache,
             &ClientHub::default(),
             &MidiMap::default(),
-            &midi_in,
             &io,
             &AudioHealth::new(),
             &ScopeTap::new(),

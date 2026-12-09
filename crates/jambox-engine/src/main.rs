@@ -279,7 +279,6 @@ fn run(
             control_side,
             hub,
             midi_map,
-            midi_in_bus,
             midi_io,
             ipc_health,
             scope,
