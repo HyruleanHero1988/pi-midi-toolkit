@@ -480,3 +480,49 @@ fn ctrlc_set(running: Arc<AtomicBool>) -> Result<(), Box<dyn std::error::Error>>
     })?;
     Ok(())
 }
+
+#[cfg(test)]
+mod smoke_tests {
+    use midi_core::fixtures::{self, GoldenThru, GOLDEN_THRU};
+    use midi_core::{ChannelMapMode, EnginePreset};
+
+    #[test]
+    fn smoke_preset_json_parses_and_validates() {
+        for json in [
+            fixtures::KEYS_TO_CH3_JSON,
+            fixtures::THRU_JSON,
+            fixtures::REMAP_CH0_TO_CH2_JSON,
+            fixtures::FANOUT_CH0_JSON,
+        ] {
+            let preset = EnginePreset::from_json(json).expect("parse");
+            preset.validate().expect("validate");
+            let _ = preset.to_chain();
+        }
+    }
+
+    #[test]
+    fn smoke_process_event_golden_bytes() {
+        for GoldenThru { label, preset_json, input, outputs } in GOLDEN_THRU {
+            let chain = fixtures::chain_from_json(preset_json);
+            let got = fixtures::transform_wire(&chain, input);
+            let got_slices: Vec<&[u8]> = got.iter().map(|v| v.as_slice()).collect();
+            assert_eq!(got_slices.as_slice(), *outputs, "golden mismatch: {label}");
+        }
+    }
+
+    #[test]
+    fn smoke_channel_map_modes() {
+        let keys = EnginePreset::from_json(fixtures::KEYS_TO_CH3_JSON).unwrap();
+        assert!(matches!(keys.channel_map, ChannelMapMode::AllTo { channel: 2 }));
+        let thru = EnginePreset::from_json(fixtures::THRU_JSON).unwrap();
+        assert_eq!(thru.channel_map.map_channel(3), 3);
+        let remap = EnginePreset::from_json(fixtures::REMAP_CH0_TO_CH2_JSON).unwrap();
+        assert!(matches!(remap.channel_map, ChannelMapMode::Remap { .. }));
+        assert_eq!(remap.channel_map.map_channel(0), 2);
+        let fanout = EnginePreset::from_json(fixtures::FANOUT_CH0_JSON).unwrap();
+        assert!(matches!(fanout.channel_map, ChannelMapMode::Fanout { .. }));
+        let chain = fanout.to_chain();
+        let got = fixtures::transform_wire(&chain, &[0x90, 60, 80]);
+        assert_eq!(got.len(), 2);
+    }
+}
