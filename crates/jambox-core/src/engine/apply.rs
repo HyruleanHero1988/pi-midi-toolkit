@@ -21,6 +21,7 @@ use crate::punch::PunchSource;
 use crate::transport::Quantize;
 use crate::DRUM_CHANNEL;
 
+impl JamboxEngine {
     pub(in crate::engine) fn apply(
         &mut self,
         command: Command,
@@ -890,3 +891,4 @@ use crate::DRUM_CHANNEL;
         }
         slot.set_params(params);
     }
+}

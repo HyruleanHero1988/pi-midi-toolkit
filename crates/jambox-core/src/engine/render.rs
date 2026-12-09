@@ -12,6 +12,7 @@ use crate::repeat::MAX_REPEAT_EVENTS_PER_BLOCK;
 use crate::voice::{VoiceContext, MAX_VOICES};
 
     /// Render one block. Allocation-free: every buffer was sized in `new`.
+impl JamboxEngine {
     pub fn render(
         &mut self,
         out: &mut [f32],
@@ -638,3 +639,4 @@ use crate::voice::{VoiceContext, MAX_VOICES};
             }
         }
     }
+}
