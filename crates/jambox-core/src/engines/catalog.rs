@@ -52,6 +52,9 @@ pub const CLIPPER_MACRO_PARAM_LABELS: [&'static str; 8] =
 pub const CLIPPER_VECTOR_PARAM_LABELS: [&'static str; 8] =
     ["A", "B", "C", "D", "X", "Y", "MOVE", "CUT"];
 
+pub const CLIPPER_SAMPLE_PARAM_LABELS: [&'static str; 8] =
+    ["SET", "TUNE", "BITS", "LOOP", "CUT", "-", "DRV", "-"];
+
 pub const CLIPPER_PHYS_PARAM_LABELS: [&'static str; 8] =
     ["MODEL", "STRC", "BRIT", "DAMP", "POS", "ACC", "BOW", "EXC"];
 
@@ -75,7 +78,7 @@ pub const CLIPPER_ENGINE_CATALOG: [ClipperEngineCatalogEntry; 23] = [
     entry(ClipperEngineId::Digital, 1, "DIGITAL", "Done"),
     entry(ClipperEngineId::Phase, 2, "PHASE", "Done"),
     entry(ClipperEngineId::Lofi, 3, "LOFI", "Done"),
-    entry(ClipperEngineId::Sample, 4, "SAMPLE", "Large — RAM + pitch"),
+    entry(ClipperEngineId::Sample, 4, "SAMPLE", "Done (IMA ADPCM ROM)"),
     entry(ClipperEngineId::Formant, 5, "FORMANT", "Done"),
     entry(ClipperEngineId::Trio, 6, "TRIO", "Done"),
     entry(ClipperEngineId::Drawbar, 7, "DRAWBAR", "Done"),
@@ -128,6 +131,7 @@ const fn entry(
                 | ClipperEngineId::Vector
                 | ClipperEngineId::Wseq
                 | ClipperEngineId::Phys
+                | ClipperEngineId::Sample
         ),
         effort_note,
     }

@@ -60,6 +60,7 @@ Constraints: no `dyn` or heap allocs in `render`; use pre-sized scratch inside `
 | **MACRO** | 16 | `engines/clipper/macro_osc.rs` | Plaits-style CHORD/SWARM/ADDTV/SPEECH + LPG; Q15; `macro_spread` + per-part `mac_t`. Default: **CHORD STAB**. |
 | **VECTOR** | 22 | `engines/clipper/vector.rs` | 4-corner morph over Clipper `VEC_WAVE` mips; MOVE paths; SVF. Default: **VS PAD**. |
 | **WSEQ** | 20 | `engines/clipper/wseq.rs` | Wave sequencing over Clipper FMX waves; XFADE/LOOP; 120 BPM default; `wseq_spread`. Default: **WAVE STEPS**. |
+| **SAMPLE** | 4 | `engines/clipper/sample.rs` | IMA ADPCM over Clipper VOX/GLASS/PAD/AIR ROM. Default: **SAMPLE CHOIR**. |
 | **PHYS** | 10 | `engines/clipper/phys.rs` | Modal / KS / membrane / sympathetic; Clipper `phys_dsp.c`/`phys_symp.c` fixed-point. Default: **BELL TREE**. |
 
 ## All 23 Clipper engines (effort hints)
@@ -72,7 +73,7 @@ Indices match Clipper `ENGINES[]` / editor protocol (`core.h`).
 | 1 | DIGITAL | **yes** | Done |
 | 2 | PHASE | **yes** | Done |
 | 3 | LOFI | **yes** | Done |
-| 4 | SAMPLE | | Large — RAM + pitch |
+| 4 | SAMPLE | **yes** | Done (IMA ADPCM ROM) |
 | 5 | FORMANT | **yes** | Done |
 | 6 | TRIO | **yes** | Done |
 | 7 | DRAWBAR | **yes** | Done |
