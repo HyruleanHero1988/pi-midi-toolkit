@@ -29,6 +29,10 @@ use crate::scope::ScopeTap;
 
 /// Conservative first explicit period; architecture primary target is 512.
 pub const PREFERRED_BLOCK: u32 = 512;
+/// Lock playback (and mirrored HiFiBerry capture) to one clock. Synth/DSP box
+/// default is 48 kHz — do not let the first open settle on 44.1 and force
+/// resampling everywhere else (HiFiBerry practice / Trello ZKLTzBJE).
+pub const PREFERRED_SAMPLE_RATE: u32 = 48_000;
 const SCRATCH_FRAMES: usize = MAX_RENDER_BLOCK;
 
 const HOTPLUG_POLL: Duration = Duration::from_millis(400);
@@ -480,7 +484,7 @@ fn supervisor(
                 continue;
             }
         };
-        let sample_rate = supported.sample_rate().0;
+        let sample_rate = pick_output_sample_rate(&device, supported.sample_rate().0);
         let channels = supported.channels();
 
         let render = match state.as_mut() {
@@ -643,6 +647,22 @@ fn restore_mixer() {
     }
 }
 
+/// Prefer [`PREFERRED_SAMPLE_RATE`] when the device advertises it; else keep
+/// the ALSA/cpal default so headphones / odd USB gadgets still open.
+pub(crate) fn pick_output_sample_rate(device: &Device, fallback: u32) -> u32 {
+    let Ok(configs) = device.supported_output_configs() else {
+        return fallback;
+    };
+    for range in configs {
+        let min = range.min_sample_rate().0;
+        let max = range.max_sample_rate().0;
+        if min <= PREFERRED_SAMPLE_RATE && PREFERRED_SAMPLE_RATE <= max {
+            return PREFERRED_SAMPLE_RATE;
+        }
+    }
+    fallback
+}
+
 /// Probe which explicit period sizes the device will accept, then open for real.
 fn open_stream(
     device: &Device,
@@ -653,7 +673,7 @@ fn open_stream(
     let supported = device
         .default_output_config()
         .map_err(|e| AudioError::Config(e.to_string()))?;
-    let sample_rate = supported.sample_rate().0;
+    let sample_rate = pick_output_sample_rate(device, supported.sample_rate().0);
     let channels = supported.channels();
     let format = supported.sample_format();
     state.prepare_for_device(sample_rate, channels);
@@ -1030,6 +1050,11 @@ fn drain(state: &mut RenderState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preferred_sample_rate_is_48k() {
+        assert_eq!(PREFERRED_SAMPLE_RATE, 48_000);
+    }
 
     #[test]
     fn hdmi_names_are_detected() {
