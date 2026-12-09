@@ -431,16 +431,7 @@ impl MidiMap {
 
     fn repeat_division_for_note(&self, note: u8) -> Option<RepeatDivision> {
         let slot = self.repeat_div[drum_model_for_note(note).index()].load(Ordering::Relaxed);
-        match slot {
-            1 => Some(RepeatDivision::Quarter),
-            2 => Some(RepeatDivision::Eighth),
-            3 => Some(RepeatDivision::EighthTriplet),
-            4 => Some(RepeatDivision::Sixteenth),
-            5 => Some(RepeatDivision::Eighth), // legacy “triple” slot
-            6 => Some(RepeatDivision::Half),
-            7 => Some(RepeatDivision::Whole),
-            _ => None,
-        }
+        jambox_core::repeat_division_from_ui_slot(slot)
     }
 
     pub fn apply_velocity(&self, event: MidiEvent) -> MidiEvent {

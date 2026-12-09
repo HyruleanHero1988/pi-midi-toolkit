@@ -33,6 +33,7 @@ mod tempo_fx;
 mod mix;
 mod osc;
 mod punch;
+mod protocol_repeat;
 mod repeat;
 mod seq_cue;
 mod track_preview;
@@ -137,6 +138,7 @@ pub use kaoss::{
     BEND_CENTER_DEADZONE, BEND_SLEW_SEMIS_PER_SEC, DEFAULT_KAOSS_SCALE_INDEX, DEFAULT_ROOT_MIDI,
     KAOSS_SCALES, MAX_TOUCH_VOICES, NOTE_NAMES, PITCH_BEND_RANGE_SEMIS,
 };
+pub use protocol_repeat::repeat_division_from_ui_slot;
 pub use repeat::{
     hw_repeat_owner, note_from_hw_repeat_owner, RepeatDivision, RepeatEvent, RepeatRack,
     HW_REPEAT_OWNER_BASE, MAX_REPEAT_EVENTS_PER_BLOCK, MAX_REPEAT_LANES,

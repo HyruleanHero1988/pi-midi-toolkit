@@ -6,6 +6,7 @@ license.workspace = true
 description = "Jambox soft-synth DSP and sample-accurate sequencer (no I/O, no alloc on the audio path)"
 
 [dependencies]
+jambox-protocol = { workspace = true }
 midi-core = { workspace = true }
 clipper-phys-sys = { workspace = true }
 clipper-fm6-sys = { workspace = true }
