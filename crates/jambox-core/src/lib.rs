@@ -121,8 +121,8 @@ pub use fm::{
     FM_OP_COUNT, LEGACY_FM_OP_COUNT, FM_RECIPES, FM_RECIPE_COUNT, MAX_FM_VOICES, OP_COLORS, OP_NAMES,
 };
 pub use fx::{
-    FxParams, FxUnit, DELAY_TIME_SEC_MIN, DELAY_TIME_SEC_SPAN, FLANGER_RATE_HZ_MIN,
-    FLANGER_RATE_HZ_SPAN,
+    flush_denormal, one_pole_dc_block, FxParams, FxUnit, DELAY_TIME_SEC_MIN,
+    DELAY_TIME_SEC_SPAN, FLANGER_RATE_HZ_MIN, FLANGER_RATE_HZ_SPAN,
 };
 pub use tempo_fx::{
     tempo_fx_delay_sec, tempo_fx_delay_unit, tempo_fx_flanger_rate_unit, tempo_fx_grid_index,
@@ -144,7 +144,12 @@ pub use repeat::{
 pub use seq_cue::SeqCueClick;
 pub use track_preview::TrackPreview;
 pub use transport::{Quantize, Transport, PPQ};
-pub use voice::{release_drift_semis, VoiceContext, VoicePool, MAX_VOICES};
+pub use voice::{
+    cents_to_ratio, release_drift_semis, voice_random_table_phase, voice_unison_mix,
+    voice_unison_spread_half_cents, voice_unison_voice_cents, VoiceContext, VoicePool,
+    MAX_VOICES, VOICE_UNISON_DEFAULT, VOICE_UNISON_DETUNE_DEFAULT, VOICE_UNISON_MAX,
+    VOICE_UNISON_MILD, VOICE_UNISON_SPREAD_MAX_CENTS,
+};
 pub use wavetable::{WaveBank, TABLE_MASK, TABLE_PEAK, TABLE_SIZE};
 
 /// MIDI channel used for drum voices (channel 10, zero-based).

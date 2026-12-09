@@ -387,6 +387,9 @@ struct FmVoice {
     pedal: bool,
     /// Current sounding pitch (MIDI note float) while gliding in mono mode.
     glide_note: f32,
+    /// DC blocker after wavefold sum (cheap alias/hygiene insurance).
+    dc_x: f32,
+    dc_y: f32,
 }
 
 impl FmVoice {
@@ -412,6 +415,8 @@ impl FmVoice {
             release_age: 0.0,
             pedal: false,
             glide_note: 0.0,
+            dc_x: 0.0,
+            dc_y: 0.0,
         }
     }
 }
@@ -652,6 +657,8 @@ impl FmSynth {
             v.release_age = 0.0;
             v.pedal = false;
             v.glide_note = note as f32;
+            v.dc_x = 0.0;
+            v.dc_y = 0.0;
             return;
         }
 
@@ -677,6 +684,8 @@ impl FmSynth {
             release_age: 0.0,
             pedal: false,
             glide_note: note as f32,
+            dc_x: 0.0,
+            dc_y: 0.0,
         };
     }
 
@@ -831,6 +840,8 @@ impl FmSynth {
             tone_lfo_phase: 0.0,
             stereo_width: 0.0,
             morph: 0.0,
+        unison: 0.0,
+        unison_detune: 0.0,
         };
         self.render_split(out, &mut unused, ctx);
     }
@@ -954,6 +965,8 @@ impl FmSynth {
                     v.glide_note += (target_note - v.glide_note) * glide_coef;
                 }
                 let pitch_ratio = (midi_to_hz_f(v.glide_note) / base_hz).max(0.01) as f32;
+                // Cheap FM alias insurance: scale fold/index as pitch rises (not BR).
+                let alias = fm_alias_scale(v.glide_note);
                 let mut mix = 0.0f32;
                 let prev = v.last;
                 for i in 0..FM_OP_COUNT {
@@ -970,9 +983,9 @@ impl FmSynth {
                         dec[i],
                         rel[i],
                     );
-                    let mod_phase = phase_mod(&prev, &patch.matrix, i) * vel_mod;
+                    let mod_phase = phase_mod(&prev, &patch.matrix, i) * vel_mod * alias;
                     let s = sine_at(&self.sine, v.phase[i] + mod_phase);
-                    let wave = waveshape(s, patch.ops[i].fold);
+                    let wave = waveshape(s, patch.ops[i].fold * alias);
                     v.last[i] = wave * v.amp[i];
                     mix += v.last[i] * patch.ops[i].audio;
                     v.phase[i] += inc[i] * scale * pitch_ratio;
@@ -999,6 +1012,7 @@ impl FmSynth {
                         sample_rate,
                     );
                 }
+                mix = crate::fx::one_pole_dc_block(mix, &mut v.dc_x, &mut v.dc_y);
                 let out = mix
                     * VOICE_AMP
                     * crate::mix::note_presence(v.note)
@@ -1165,6 +1179,14 @@ fn sine_at(table: &[f32; SINE_SIZE], phase: f32) -> f32 {
     a + (b - a) * frac
 }
 
+
+/// Scale FM fold / mod index down above C4 so wavefold aliases less on highs.
+#[inline]
+fn fm_alias_scale(note: f32) -> f32 {
+    let above = (note - 60.0).max(0.0) / 24.0;
+    (1.0 / (1.0 + above.powf(1.25))).clamp(0.45, 1.0)
+}
+
 /// Sine → wavefold → pushed square. FIRST LOVE's operator shaper, cheaply.
 #[inline]
 fn waveshape(s: f32, fold: f32) -> f32 {
@@ -1237,6 +1259,8 @@ mod tests {
             tone_lfo_phase: 0.0,
             stereo_width: 0.0,
             morph: 0.0,
+        unison: 0.0,
+        unison_detune: 0.0,
         }
     }
 
