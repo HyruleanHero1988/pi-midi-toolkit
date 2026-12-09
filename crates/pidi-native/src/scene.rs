@@ -3492,7 +3492,15 @@ fn draw_fm_graph(scene: &mut Scene, model: &NativeModel) {
                 let (x0, y0) = model.layout.fm_op_center(src);
                 let (x1, y1) = model.layout.fm_op_center(dst);
                 stroke_fm_link(
-                    scene, x0 as f32, y0 as f32, x1 as f32, y1 as f32, r, amount, color,
+                    scene,
+                    x0 as f32,
+                    y0 as f32,
+                    x1 as f32,
+                    y1 as f32,
+                    r,
+                    amount,
+                    color,
+                    model.frame,
                 );
             }
         }
@@ -3500,13 +3508,18 @@ fn draw_fm_graph(scene: &mut Scene, model: &NativeModel) {
 
     if let Some((from, px, py)) = model.fm_drag() {
         let (x0, y0) = model.layout.fm_op_center(from);
-        stroke_scope_seg(
+        let dist = ((px - x0) as f32).hypot((py - y0) as f32);
+        let preview = model.layout.fm_link_amount_from_drag(dist);
+        stroke_fm_link(
             scene,
             x0 as f32,
             y0 as f32,
             px as f32,
             py as f32,
+            r * 0.35,
+            preview,
             jambox_core::OP_COLORS[from],
+            model.frame,
         );
         scene.fill_disc(px as f32, py as f32, 5.0, jambox_core::OP_COLORS[from]);
     }
@@ -3540,6 +3553,11 @@ fn draw_fm_graph(scene: &mut Scene, model: &NativeModel) {
     }
 }
 
+/// Animated FM modulation wire.
+///
+/// Defaults: traveling dash period = 24 frames (~0.4 s at 60 Hz); dash pattern
+/// is 4 samples on / 2 off along the quadratic; width pulses ±15% with a slow
+/// sin (phase = frame * 0.12). No heap alloc — just skips gap samples.
 fn stroke_fm_link(
     scene: &mut Scene,
     x0: f32,
@@ -3549,6 +3567,7 @@ fn stroke_fm_link(
     radius: f32,
     amount: f32,
     color: u32,
+    frame: u64,
 ) {
     let dx = x1 - x0;
     let dy = y1 - y0;
@@ -3562,18 +3581,29 @@ fn stroke_fm_link(
     let mx = (sx + ex) * 0.5 - uy * 28.0;
     let my = (sy + ey) * 0.5 + ux * 28.0;
     let steps = ((len * 0.7) as i32).clamp(12, 48);
+    // Advance one dash cell every 2 frames → full cycle in 24 frames.
+    let phase = ((frame / 2) % 24) as i32;
+    let pulse = 1.0 + 0.15 * ((frame as f32) * 0.12).sin();
     let mut prev_x = sx;
     let mut prev_y = sy;
+    let mut prev_on = true;
     for i in 1..=steps {
         let t = i as f32 / steps as f32;
         let u = 1.0 - t;
         let x = u * u * sx + 2.0 * u * t * mx + t * t * ex;
         let y = u * u * sy + 2.0 * u * t * my + t * t * ey;
-        let w = 2.0 + amount * 3.0;
-        scene.fill(x - w * 0.5, y - w * 0.5, w, w, color);
-        stroke_scope_seg(scene, prev_x, prev_y, x, y, color);
+        let slot = (i + phase) % 6;
+        let on = slot < 4;
+        if on {
+            let w = (2.0 + amount * 3.0) * pulse;
+            scene.fill(x - w * 0.5, y - w * 0.5, w, w, color);
+            if prev_on {
+                stroke_scope_seg(scene, prev_x, prev_y, x, y, color);
+            }
+        }
         prev_x = x;
         prev_y = y;
+        prev_on = on;
     }
     scene.fill(ex - 3.0, ey - 3.0, 7.0, 7.0, color);
 }
@@ -7059,6 +7089,63 @@ mod tests {
                 let d = (((ax - bx).pow(2) + (ay - by).pow(2)) as f32).sqrt();
                 assert!(d >= 2.0 * reach, "ops {a}/{b} can overlap: d={d} reach={reach}");
             }
+        }
+    }
+
+    #[test]
+    fn fm_graph_draws_all_six_ops_and_animated_links() {
+        for keys in [true, false] {
+            let mut model = fm_model(FontStyle::Retro, false, keys);
+            // Clear recipe wires, then add a long A→B link so dash animation paints.
+            model.fm_matrix = [[0.0; 6]; 6];
+            model.fm_matrix[0][1] = 0.9;
+            model.frame = 12;
+            let scene = build(&model);
+            let graph = model.layout.fm_graph();
+            for (i, name) in jambox_core::OP_NAMES.iter().enumerate() {
+                let (cx, cy) = model.layout.fm_op_center(i);
+                let label = Rect {
+                    x: cx - 10,
+                    y: cy - 8,
+                    w: 20,
+                    h: 16,
+                };
+                assert!(
+                    label.x >= graph.x
+                        && label.x + label.w <= graph.x + graph.w
+                        && label.y >= graph.y
+                        && label.y + label.h <= graph.y + graph.h,
+                    "op {name} label box leaves graph (keys={keys})"
+                );
+                let glyphs = scene
+                    .glyphs
+                    .iter()
+                    .filter(|g| center_in(g, label))
+                    .count();
+                assert!(
+                    glyphs >= 1,
+                    "op {name} letter missing on FM graph (keys={keys})"
+                );
+            }
+            // Animated link must leave colored quads of A's color inside the graph.
+            let link_color = jambox_core::OP_COLORS[0];
+            let painted = scene
+                .color
+                .iter()
+                .filter(|q| q.color == link_color)
+                .filter(|q| {
+                    let cx = q.x + q.w * 0.5;
+                    let cy = q.y + q.h * 0.5;
+                    cx >= graph.x as f32
+                        && cx <= (graph.x + graph.w) as f32
+                        && cy >= graph.y as f32
+                        && cy <= (graph.y + graph.h) as f32
+                })
+                .count();
+            assert!(
+                painted > 8,
+                "expected animated A→B wire samples, got {painted} (keys={keys})"
+            );
         }
     }
 

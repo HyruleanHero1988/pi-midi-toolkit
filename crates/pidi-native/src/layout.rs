@@ -2567,26 +2567,39 @@ impl Layout {
         }
     }
 
-    /// 2×2 operator graph. Swipe one circle into another to patch.
+    /// 3×2 operator graph (A B C / D E F). Swipe one circle into another to patch.
+    ///
+    /// Compact height (keys visible) is tall enough that the bottom-row discs
+    /// for E and F stay fully on the 7″ 800×480 panel with selection/feedback
+    /// halos; when keys hide, the graph grows into the freed strip.
     pub fn fm_graph(&self) -> Rect {
         let y = self.content.y + 60;
         Rect {
             x: 12,
             y,
+            // 220px clears the on-screen keyboard (keys start ~HUD+316) while
+            // giving the lower row (D/E/F) room that the old 170px packing stole.
             w: 400,
-            h: self.fm_expanded_h(y, 170, 0),
+            h: self.fm_expanded_h(y, 220, 0),
         }
     }
 
-    pub const FM_OP_RADIUS: i32 = 32;
+    pub const FM_OP_RADIUS: i32 = 30;
+
+    /// Inset from the graph edges so a selected disc + feedback ring never clips.
+    const FM_OP_EDGE_PAD: i32 = 8;
 
     pub fn fm_op_center(&self, index: usize) -> (i32, i32) {
         let g = self.fm_graph();
-        // Six ops in a 3×2 grid: A B C on top, D E F below.
+        // Six ops in a 3×2 grid: A B C on top, D E F below. Pack inside an
+        // inset so radius + halo stay on-screen (E/F were the ones that clipped).
+        let pad = Self::FM_OP_EDGE_PAD + Self::FM_OP_RADIUS;
+        let inner_w = (g.w - 2 * pad).max(1);
+        let inner_h = (g.h - 2 * pad).max(1);
         let col = (index % 3) as i32;
         let row = (index / 3) as i32;
-        let x = g.x + g.w * (1 + col * 2) / 6;
-        let y = g.y + g.h * (1 + row * 2) / 4;
+        let x = g.x + pad + inner_w * (1 + col * 2) / 6;
+        let y = g.y + pad + inner_h * (1 + row * 2) / 4;
         (x, y)
     }
 
@@ -2595,7 +2608,22 @@ impl Layout {
     /// never be covered by each other's decoration or spill out of the graph.
     pub fn fm_op_extent(&self) -> f32 {
         let g = self.fm_graph();
-        ((g.h / 4).min(g.w / 6) - 1) as f32
+        let pad = Self::FM_OP_EDGE_PAD + Self::FM_OP_RADIUS;
+        let inner_w = (g.w - 2 * pad).max(1);
+        let inner_h = (g.h - 2 * pad).max(1);
+        // Half the cell step (centres sit on odd sixths / fourths of the inset).
+        ((inner_h / 4).min(inner_w / 6) - 1).max(Self::FM_OP_RADIUS) as f32
+    }
+
+    /// Map a swipe length (px) to a modulation amount.
+    ///
+    /// Default: `clamp(drag_px / (3 * fm_op_extent()), 0.02, 0.99)`.
+    /// Uses 3× (not 2×) so a neighbour-centre swipe lands ~0.65–0.75 and only
+    /// longer / diagonal swipes saturate — otherwise every successful A→B link
+    /// would peg at 0.99 because packing puts neighbours ~2×extent apart.
+    pub fn fm_link_amount_from_drag(&self, drag_px: f32) -> f32 {
+        let denom = (3.0 * self.fm_op_extent()).max(1.0);
+        (drag_px.max(0.0) / denom).clamp(0.02, 0.99)
     }
 
     pub fn fm_op_hit(&self, px: i32, py: i32) -> Option<usize> {
@@ -2651,7 +2679,7 @@ impl Layout {
             x: 420,
             y,
             w: Self::FM_SCOPE_W,
-            h: self.fm_expanded_h(y, 170, 0),
+            h: self.fm_expanded_h(y, 220, 0),
         }
     }
 
@@ -5605,18 +5633,48 @@ mod tests {
 
     #[test]
     fn six_fm_ops_sit_inside_the_graph_without_overlap() {
-        let layout = Layout::new();
-        let g = layout.fm_graph();
-        let r = Layout::FM_OP_RADIUS;
-        let centers: Vec<_> = (0..jambox_core::FM_OP_COUNT)
-            .map(|i| layout.fm_op_center(i))
-            .collect();
-        for (i, &(x, y)) in centers.iter().enumerate() {
-            assert!(x - r >= g.x && x + r <= g.x + g.w && y >= g.y && y <= g.y + g.h, "op {i}");
-            assert_eq!(layout.fm_op_hit(x, y), Some(i));
-            for &(x2, y2) in &centers[i + 1..] {
-                assert!((x - x2).pow(2) + (y - y2).pow(2) >= (2 * r).pow(2));
+        for keys in [true, false] {
+            let mut layout = Layout::new();
+            layout.show_on_screen_keys = keys;
+            let g = layout.fm_graph();
+            let r = Layout::FM_OP_RADIUS;
+            // Selected + fold halo can grow a few px beyond the solid radius.
+            let halo = r + 5;
+            let centers: Vec<_> = (0..jambox_core::FM_OP_COUNT)
+                .map(|i| layout.fm_op_center(i))
+                .collect();
+            for (i, &(x, y)) in centers.iter().enumerate() {
+                assert!(
+                    x - halo >= g.x
+                        && x + halo <= g.x + g.w
+                        && y - halo >= g.y
+                        && y + halo <= g.y + g.h,
+                    "op {i} (keys={keys}) disc clips graph: center=({x},{y}) graph={g:?}"
+                );
+                assert!(
+                    x - halo >= 0 && x + halo <= SCREEN_W && y - halo >= 0 && y + halo <= SCREEN_H,
+                    "op {i} (keys={keys}) off 7\" screen"
+                );
+                assert_eq!(layout.fm_op_hit(x, y), Some(i));
+                for &(x2, y2) in &centers[i + 1..] {
+                    assert!((x - x2).pow(2) + (y - y2).pow(2) >= (2 * r).pow(2));
+                }
             }
+            // E and F are ops 4 and 5 — explicitly assert the bottom-right pair.
+            for i in [4usize, 5] {
+                let (x, y) = layout.fm_op_center(i);
+                assert_eq!(layout.hit(UiMode::Fm, x, y), Hit::FmOp(i), "E/F hit keys={keys}");
+                assert!(y > g.y + g.h / 2, "op {i} must sit on the lower row");
+            }
+            let extent = layout.fm_op_extent();
+            assert!(extent >= Layout::FM_OP_RADIUS as f32);
+            assert!((layout.fm_link_amount_from_drag(0.0) - 0.02).abs() < 0.001);
+            assert!((layout.fm_link_amount_from_drag(3.0 * extent) - 0.99).abs() < 0.001);
+            let third = layout.fm_link_amount_from_drag(extent);
+            assert!(
+                (third - 1.0 / 3.0).abs() < 0.02,
+                "one-extent drag → ~0.33, got {third}"
+            );
         }
     }
 
@@ -6255,6 +6313,10 @@ mod tests {
         assert_eq!(layout.hit(UiMode::Fm, ax, ay), Hit::FmOp(0));
         let (dx, dy) = layout.fm_op_center(3);
         assert_eq!(layout.hit(UiMode::Fm, dx, dy), Hit::FmOp(3));
+        let (ex, ey) = layout.fm_op_center(4);
+        assert_eq!(layout.hit(UiMode::Fm, ex, ey), Hit::FmOp(4));
+        let (fx, fy) = layout.fm_op_center(5);
+        assert_eq!(layout.hit(UiMode::Fm, fx, fy), Hit::FmOp(5));
         let clear = layout.fm_clear();
         assert_eq!(
             layout.hit(UiMode::Fm, clear.x + 4, clear.y + 4),
