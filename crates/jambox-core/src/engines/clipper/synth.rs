@@ -19,6 +19,7 @@ use super::q15::{fm_model_clamp, FM_SVF};
 use super::wave::{wave_note_on, wave_render_block_model, wave_spread};
 use super::juno::{juno_note_on, juno_render_block, juno_spread};
 use super::vps::{vps_note_on, vps_render_block, vps_spread};
+use super::terrain::{terrain_note_on, terrain_render_block, terrain_spread};
 use super::noise::{noise_note_on, noise_render_block};
 use super::phase::{phase_note_on, phase_render_block, phase_spread};
 use super::strings::{
@@ -28,8 +29,8 @@ use crate::engines::catalog::{
     CLIPPER_ACID_PARAM_LABELS, CLIPPER_ANALOG_PARAM_LABELS, CLIPPER_DIGITAL_PARAM_LABELS,
     CLIPPER_DRAWBAR_PARAM_LABELS, CLIPPER_FORMANT_PARAM_LABELS, CLIPPER_JUNO_PARAM_LABELS,
     CLIPPER_LOFI_PARAM_LABELS, CLIPPER_NOISE_PARAM_LABELS, CLIPPER_PHASE_PARAM_LABELS,
-    CLIPPER_STRINGS_PARAM_LABELS, CLIPPER_TRIO_PARAM_LABELS, CLIPPER_VPS_PARAM_LABELS,
-    CLIPPER_WAVE_PARAM_LABELS,
+    CLIPPER_STRINGS_PARAM_LABELS, CLIPPER_TERRAIN_PARAM_LABELS, CLIPPER_TRIO_PARAM_LABELS,
+    CLIPPER_VPS_PARAM_LABELS, CLIPPER_WAVE_PARAM_LABELS,
 };
 use crate::engines::BenchReport;
 
@@ -118,6 +119,7 @@ impl ClipperEngineId {
             Self::Wave => CLIPPER_WAVE_PARAM_LABELS,
             Self::Juno => CLIPPER_JUNO_PARAM_LABELS,
             Self::Vps => CLIPPER_VPS_PARAM_LABELS,
+            Self::Terrain => CLIPPER_TERRAIN_PARAM_LABELS,
             _ => ["", "", "", "", "", "", "", ""],
         }
     }
@@ -150,6 +152,8 @@ impl ClipperEngineId {
             Self::Juno => [2, 40, 40, 0, 1, 88, 20, 1],
             // VPS LEAD (VENV mid=0 → 64)
             Self::Vps => [40, 40, 64, 0, 112, 10, 0, 0],
+            // TERRAIN pad
+            Self::Terrain => [0, 50, 0, 0, 64, 20, 110, 0],
             _ => [64; CLIPPER_PARAM_COUNT],
         }
     }
@@ -170,6 +174,7 @@ impl ClipperEngineId {
                 | Self::Wave
                 | Self::Juno
                 | Self::Vps
+                | Self::Terrain
         )
     }
 }
@@ -491,6 +496,25 @@ impl Default for VpsVoiceState {
 }
 
 #[derive(Clone, Copy)]
+pub struct TerrainVoiceState {
+    pub ph: [u32; 2],
+    pub ic1: i32,
+    pub ic2: i32,
+    pub dc: i32,
+}
+
+impl Default for TerrainVoiceState {
+    fn default() -> Self {
+        Self {
+            ph: [0; 2],
+            ic1: 0,
+            ic2: 0,
+            dc: 0,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 struct ClipperVoice {
     active: bool,
     channel: u8,
@@ -514,6 +538,7 @@ struct ClipperVoice {
     wave: WaveVoiceState,
     juno: JunoVoiceState,
     vps: VpsVoiceState,
+    terrain: TerrainVoiceState,
 }
 
 impl ClipperVoice {
@@ -541,6 +566,7 @@ impl ClipperVoice {
             wave: WaveVoiceState::default(),
             juno: JunoVoiceState::default(),
             vps: VpsVoiceState::default(),
+            terrain: TerrainVoiceState::default(),
         }
     }
 }
@@ -726,6 +752,7 @@ impl ClipperSynth {
                 | ClipperEngineId::Wave
                 | ClipperEngineId::Juno
                 | ClipperEngineId::Vps
+                | ClipperEngineId::Terrain
         ) {
             self.unison_n.max(1)
         } else {
@@ -848,6 +875,17 @@ impl ClipperSynth {
                         vps_spread(&mut v.vps, seed, self.params[6] as i32);
                     }
                 }
+                ClipperEngineId::Terrain => {
+                    terrain_note_on(&mut v.terrain, note, true);
+                    if ui > 0 {
+                        self.unison_seed = self
+                            .unison_seed
+                            .wrapping_mul(1_664_525)
+                            .wrapping_add(1_013_904_223);
+                        let seed = self.unison_seed;
+                        terrain_spread(&mut v.terrain, seed);
+                    }
+                }
                 _ => {}
             }
             if nv == 1 {
@@ -925,6 +963,7 @@ impl ClipperSynth {
                 | ClipperEngineId::Wave
                 | ClipperEngineId::Juno
                 | ClipperEngineId::Vps
+                | ClipperEngineId::Terrain
         ) {
             if n <= MAX_CLIPPER_BLOCK {
                 for v in self.voices.iter_mut() {
@@ -997,6 +1036,14 @@ impl ClipperSynth {
                             ),
                             ClipperEngineId::Vps => vps_render_block(
                                 &mut v.vps,
+                                &self.params,
+                                note,
+                                sr,
+                                adsr,
+                                &mut self.scratch[..chunk],
+                            ),
+                            ClipperEngineId::Terrain => terrain_render_block(
+                                &mut v.terrain,
                                 &self.params,
                                 note,
                                 sr,
@@ -1127,7 +1174,8 @@ impl ClipperSynth {
                     | ClipperEngineId::Trio
                     | ClipperEngineId::Wave
                     | ClipperEngineId::Juno
-                    | ClipperEngineId::Vps => {}
+                    | ClipperEngineId::Vps
+                    | ClipperEngineId::Terrain => {}
                     _ => {}
                 }
                 for i in 0..n {
@@ -1456,6 +1504,28 @@ mod tests {
             "VPS should produce audible output, peak={peak}"
         );
     }
+
+    #[test]
+    fn terrain_bench_headroom_pi4_block() {
+        let r = bench_terrain(48_000, 256, 3.0, 8);
+        eprintln!(
+            "clipper terrain bench: {:.2}% CPU worst {:.0}µs / {:.0}µs",
+            r.cpu_percent_one_core, r.worst_block_us, r.block_us_budget
+        );
+        assert!(
+            r.cpu_percent_one_core < 80.0,
+            "TERRAIN should fit Pi 4 budget"
+        );
+    }
+
+    #[test]
+    fn terrain_renders_nonzero() {
+        let peak = render_peak(ClipperEngineId::Terrain);
+        assert!(
+            peak > 1e-4,
+            "TERRAIN should produce audible output, peak={peak}"
+        );
+    }
 }
 
 fn bench_clipper(
@@ -1565,4 +1635,8 @@ pub fn bench_juno(sample_rate: u32, block: usize, seconds: f64, voices: u8) -> B
 
 pub fn bench_vps(sample_rate: u32, block: usize, seconds: f64, voices: u8) -> BenchReport {
     bench_clipper(ClipperEngineId::Vps, sample_rate, block, seconds, voices)
+}
+
+pub fn bench_terrain(sample_rate: u32, block: usize, seconds: f64, voices: u8) -> BenchReport {
+    bench_clipper(ClipperEngineId::Terrain, sample_rate, block, seconds, voices)
 }
