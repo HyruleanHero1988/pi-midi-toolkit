@@ -262,6 +262,13 @@ impl ControllerProfile {
         self.transport_notes.iter().any(|&n| n == note)
     }
 
+    /// Transport / shift pads live on wire ch10. Keybed pitches that reuse
+    /// those numbers (SMK notes 76 / 80–87 / 91–95 when the octave is shifted)
+    /// must still sound — never treat them as transport on another channel.
+    pub fn is_transport_pad_hit(&self, channel: u8, note: u8) -> bool {
+        is_wire_pad_channel(channel) && self.is_transport_note(note)
+    }
+
     pub fn knob_index(&self, controller: u8) -> Option<usize> {
         self.knob_ccs
             .iter()
@@ -504,6 +511,18 @@ mod tests {
             Some(4),
             "MPK Bank A bottom-left stays SEND"
         );
+    }
+
+    #[test]
+    fn smk_transport_notes_only_hit_on_pad_channel() {
+        let p = ControllerProfile::smk_37_elite();
+        assert!(p.is_transport_note(91));
+        assert!(p.is_transport_pad_hit(WIRE_PAD_CHANNEL, 91));
+        assert!(
+            !p.is_transport_pad_hit(0, 91),
+            "keybed note 91 must not be swallowed as transport"
+        );
+        assert!(!p.is_transport_pad_hit(0, 76));
     }
 
     #[test]

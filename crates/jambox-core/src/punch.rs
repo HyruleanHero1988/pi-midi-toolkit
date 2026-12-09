@@ -32,6 +32,10 @@ pub const PUNCH_LABELS: [&str; PUNCH_PAD_COUNT] =
 /// MPK mini factory knobs 1–8 (Prog Select → Pad 1).
 pub const PUNCH_KNOB_CCS: [u8; PUNCH_PAD_COUNT] = [70, 71, 72, 73, 74, 75, 76, 77];
 /// MPK factory Bank A pads, row-swapped to match the FX grid.
+///
+/// Live routing must use [`midi_core::ControllerProfile::punch_index_for_pad`]
+/// (SMK Elite is straight 36–43; MPK keeps this row swap). This table is the
+/// MPK-only legacy map kept for tests / docs — do not call it for SMK pads.
 pub const PUNCH_PAD_NOTES: [u8; PUNCH_PAD_COUNT] = [40, 41, 42, 43, 36, 37, 38, 39];
 
 /// Which mix bus a punch buffer records and plays.
@@ -367,6 +371,8 @@ pub fn punch_index_for_knob_cc(controller: u8) -> Option<usize> {
     PUNCH_KNOB_CCS.iter().position(|cc| *cc == controller)
 }
 
+/// MPK Bank A note → punch slot. Prefer the live controller profile for
+/// hardware routing; SMK Elite does not use this row-swapped map.
 pub fn punch_index_for_pad_note(note: u8) -> Option<usize> {
     PUNCH_PAD_NOTES.iter().position(|n| *n == note)
 }
