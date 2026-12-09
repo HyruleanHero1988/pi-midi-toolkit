@@ -26,6 +26,7 @@ use super::wseq::{wseq_note_on, wseq_render_block, wseq_spread};
 use super::phys::{phys_note_on, phys_render_block, PhysArena};
 use super::sample::{sample_note_on, sample_render_block, sample_spread};
 use super::grain::{grain_block, grain_note_on, grain_render_block, GrainArena};
+use super::hybrid::{hybrid_note_on, hybrid_render_block, hybrid_spread};
 use super::noise::{noise_note_on, noise_render_block};
 use super::phase::{phase_note_on, phase_render_block, phase_spread};
 use super::strings::{
@@ -37,7 +38,7 @@ use crate::engines::catalog::{
     CLIPPER_LOFI_PARAM_LABELS, CLIPPER_NOISE_PARAM_LABELS, CLIPPER_PHASE_PARAM_LABELS,
     CLIPPER_MACRO_PARAM_LABELS, CLIPPER_STRINGS_PARAM_LABELS, CLIPPER_TERRAIN_PARAM_LABELS,
     CLIPPER_TRIO_PARAM_LABELS, CLIPPER_VECTOR_PARAM_LABELS, CLIPPER_VPS_PARAM_LABELS,
-    CLIPPER_WAVE_PARAM_LABELS, CLIPPER_PHYS_PARAM_LABELS, CLIPPER_SAMPLE_PARAM_LABELS, CLIPPER_GRAIN_PARAM_LABELS, CLIPPER_WSEQ_PARAM_LABELS,
+    CLIPPER_WAVE_PARAM_LABELS, CLIPPER_PHYS_PARAM_LABELS, CLIPPER_SAMPLE_PARAM_LABELS, CLIPPER_GRAIN_PARAM_LABELS, CLIPPER_HYBRID_PARAM_LABELS, CLIPPER_WSEQ_PARAM_LABELS,
 };
 use crate::engines::BenchReport;
 
@@ -133,6 +134,7 @@ impl ClipperEngineId {
             Self::Phys => CLIPPER_PHYS_PARAM_LABELS,
             Self::Sample => CLIPPER_SAMPLE_PARAM_LABELS,
             Self::Grain => CLIPPER_GRAIN_PARAM_LABELS,
+            Self::Hybrid => CLIPPER_HYBRID_PARAM_LABELS,
             _ => ["", "", "", "", "", "", "", ""],
         }
     }
@@ -179,6 +181,8 @@ impl ClipperEngineId {
             Self::Sample => [0, 0, 0, 1, 108, 0, 0, 0],
             // VOX CLOUD
             Self::Grain => [0, 85, 96, 92, 0, 30, 8, 96],
+            // CLIPPER (PTCH=0)
+            Self::Hybrid => [64, 40, 40, 0, 50, 50, 0, 0],
             _ => [64; CLIPPER_PARAM_COUNT],
         }
     }
@@ -206,6 +210,7 @@ impl ClipperEngineId {
                 | Self::Phys
                 | Self::Sample
                 | Self::Grain
+                | Self::Hybrid
         )
     }
 }
@@ -588,6 +593,41 @@ pub struct GrainVoiceState {
     pub voice_idx: u8,
 }
 
+#[derive(Clone, Copy)]
+pub struct HybridVoiceState {
+    pub ph: [u32; 3],
+    pub sph: [[u32; 6]; 3],
+    pub fb: [i32; 3],
+    pub nlp: [i32; 3],
+    pub ic1: i32,
+    pub ic2: i32,
+    pub nz: i32,
+    pub env2: i32,
+    pub env2_st: u8,
+    pub drift: i32,
+    pub dtgt: i32,
+    pub rs: u32,
+}
+
+impl Default for HybridVoiceState {
+    fn default() -> Self {
+        Self {
+            ph: [0; 3],
+            sph: [[0; 6]; 3],
+            fb: [0; 3],
+            nlp: [0; 3],
+            ic1: 0,
+            ic2: 0,
+            nz: 0x51FEED,
+            env2: 1 << 24,
+            env2_st: 0,
+            drift: 0,
+            dtgt: 0,
+            rs: 1,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 pub struct SampleVoiceState {
     pub zone: u16,
@@ -664,6 +704,7 @@ struct ClipperVoice {
     phys: PhysVoiceState,
     sample: SampleVoiceState,
     grain: GrainVoiceState,
+    hybrid: HybridVoiceState,
 }
 
 impl ClipperVoice {
@@ -698,6 +739,7 @@ impl ClipperVoice {
             phys: PhysVoiceState::default(),
             sample: SampleVoiceState::default(),
             grain: GrainVoiceState::default(),
+            hybrid: HybridVoiceState::default(),
         }
     }
 }
@@ -988,6 +1030,17 @@ impl ClipperSynth {
                         sample_spread(&mut v.sample, &self.params, pitch16, seed);
                     }
                 }
+                ClipperEngineId::Hybrid => {
+                    let from_silence = v.amp < 1e-4;
+                    hybrid_note_on(&mut v.hybrid, &self.params, from_silence);
+                    if ui > 0 {
+                        self.unison_seed = self
+                            .unison_seed
+                            .wrapping_mul(1_664_525)
+                            .wrapping_add(1_013_904_223);
+                        hybrid_spread(&mut v.hybrid, self.unison_seed);
+                    }
+                }
                 ClipperEngineId::Lofi => lofi_note_on(&mut v.lofi, self.params[3]),
                 ClipperEngineId::Noise => noise_note_on(&mut v.noise, note),
                 ClipperEngineId::Acid => {
@@ -1214,6 +1267,7 @@ impl ClipperSynth {
                 | ClipperEngineId::Phys
                 | ClipperEngineId::Sample
                 | ClipperEngineId::Grain
+                | ClipperEngineId::Hybrid
         ) {
             if n <= MAX_CLIPPER_BLOCK {
                 for v in self.voices.iter_mut() {
@@ -1375,6 +1429,15 @@ impl ClipperSynth {
                                     !v.releasing,
                                     &mut scratch[..chunk],
                                 ),
+                                ClipperEngineId::Hybrid => hybrid_render_block(
+                                    &mut v.hybrid,
+                                    &params,
+                                    note,
+                                    sr,
+                                    adsr,
+                                    !v.releasing,
+                                    &mut scratch[..chunk],
+                                ),
                                 _ => {}
                             }
                             for i in 0..chunk {
@@ -1506,7 +1569,7 @@ impl ClipperSynth {
                     | ClipperEngineId::Vector
                     | ClipperEngineId::Wseq
                     | ClipperEngineId::Phys
-                    | ClipperEngineId::Sample | ClipperEngineId::Grain => {}
+                    | ClipperEngineId::Sample | ClipperEngineId::Grain | ClipperEngineId::Hybrid => {}
                     _ => {}
                 }
                 for i in 0..n {
@@ -1934,6 +1997,24 @@ mod tests {
     }
 
     #[test]
+    fn hybrid_renders_nonzero() {
+        let peak = render_peak(ClipperEngineId::Hybrid);
+        assert!(peak > 1e-5, "hybrid peak {peak}");
+    }
+
+    #[test]
+    fn hybrid_bench_headroom_pi4_block() {
+        let r = bench_hybrid(48_000, 256, 3.0, 8);
+        assert!(
+            r.cpu_percent_one_core < 80.0,
+            "clipper hybrid bench: {:.2}% CPU worst {:.0}µs / {:.0}µs",
+            r.cpu_percent_one_core,
+            r.worst_block_us,
+            r.block_us_budget * 1e6
+        );
+    }
+
+    #[test]
     fn grain_renders_nonzero() {
         let peak = render_peak(ClipperEngineId::Grain);
         assert!(peak > 1e-5, "GRAIN peak {peak}");
@@ -2090,4 +2171,8 @@ pub fn bench_sample(sample_rate: u32, block: usize, seconds: f64, voices: u8) ->
 
 pub fn bench_grain(sample_rate: u32, block: usize, seconds: f64, voices: u8) -> BenchReport {
     bench_clipper(ClipperEngineId::Grain, sample_rate, block, seconds, voices)
+}
+
+pub fn bench_hybrid(sample_rate: u32, block: usize, seconds: f64, voices: u8) -> BenchReport {
+    bench_clipper(ClipperEngineId::Hybrid, sample_rate, block, seconds, voices)
 }
