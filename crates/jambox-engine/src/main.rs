@@ -12,6 +12,7 @@ mod ipc;
 mod mailbox;
 mod midi;
 mod protocol;
+mod record;
 mod rt;
 mod scope;
 mod waves;
@@ -206,6 +207,7 @@ fn run(
 
     let (control_side, midi_in_side, midi_out_side, audio_side) = bus::channel();
     let scope = scope::ScopeTap::new();
+    let record = record::RecordTap::new();
     let hub = Arc::new(ipc::ClientHub::default());
     let midi_map = Arc::new(midi::MidiMap::default());
     let midi_in_bus = Arc::new(std::sync::Mutex::new(midi_in_side));
@@ -218,6 +220,7 @@ fn run(
     if null_audio {
         let running = running.clone();
         let scope = Arc::clone(&scope);
+        let record = Arc::clone(&record);
         std::thread::spawn(move || {
             headless::run(
                 48_000,
@@ -225,6 +228,7 @@ fn run(
                 audio_side,
                 bank,
                 scope,
+                record,
                 running,
             );
         });
@@ -242,6 +246,7 @@ fn run(
             Arc::clone(&audio_health),
             Arc::clone(&capture),
             Arc::clone(&scope),
+            Arc::clone(&record),
             running.clone(),
         );
         capture::spawn_input(input, capture, Arc::clone(&audio_health), running.clone());
@@ -283,6 +288,7 @@ fn run(
             midi_io,
             ipc_health,
             scope,
+            record,
             ipc_running,
         );
     });

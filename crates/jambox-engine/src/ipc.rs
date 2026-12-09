@@ -18,6 +18,7 @@ use crate::audio::{self, AudioHealth};
 use crate::bus::{ClipUpdate, ControlSide, MidiInSide};
 use crate::midi::{ingest, MidiIo, MidiMap};
 use crate::protocol::{decode, Decoded, MidiNotice, Request, Response, StatusReply};
+use crate::record::{RecordControl, RecordTap, DEFAULT_MAX_SECS};
 use crate::scope::ScopeTap;
 use jambox_protocol::{HelloReply, RepeatPhase, TouchPhase, NATIVE_FEATURES, PROTOCOL_VERSION};
 use midi_core::MidiEvent;
@@ -101,16 +102,36 @@ impl Endpoint {
 }
 
 /// Shared status the control thread keeps fresh for `status` requests.
-#[derive(Default)]
 pub struct StatusCache {
     last: Option<crate::bus::StatusPacket>,
     dropped_commands: u64,
     emergency_releases: u64,
     pub dj: crate::dj_loader::DjState,
+    pub record: RecordControl,
+}
+
+impl Default for StatusCache {
+    fn default() -> Self {
+        Self {
+            last: None,
+            dropped_commands: 0,
+            emergency_releases: 0,
+            dj: crate::dj_loader::DjState::default(),
+            record: RecordControl::new(RecordTap::new()),
+        }
+    }
 }
 
 impl StatusCache {
-    fn reply(&self, touch_overwrites: u64) -> StatusReply {
+    pub fn with_record(tap: Arc<RecordTap>) -> Self {
+        Self {
+            record: RecordControl::new(tap),
+            ..Self::default()
+        }
+    }
+
+    fn reply(&mut self, touch_overwrites: u64) -> StatusReply {
+        self.record.poll();
         let packet = self.last.unwrap_or_default();
         let s = packet.engine;
         StatusReply {
@@ -138,6 +159,8 @@ impl StatusCache {
             br_out_peak: s.br_out_peak,
             dj: dj_status_reply(&s.dj, self.dj.gen()),
             preview_playing: s.preview_playing,
+            recording: self.record.busy(),
+            record_secs: self.record.elapsed_secs(),
         }
     }
 }
@@ -493,6 +516,28 @@ pub fn handle_line(
             let _ = control.send_preview(crate::bus::PreviewUpdate::Stop);
             Response::Ok
         }
+        Ok(Decoded::RecordStart { path, max_secs }) => {
+            let rate = match health.output_sample_rate() {
+                0 => 48_000,
+                r => r,
+            };
+            let max = if max_secs > 0.0 {
+                max_secs
+            } else {
+                DEFAULT_MAX_SECS
+            };
+            match cache
+                .record
+                .start(std::path::PathBuf::from(path), rate, max)
+            {
+                Ok(()) => Response::Ok,
+                Err(message) => Response::Error { message },
+            }
+        }
+        Ok(Decoded::RecordStop) => {
+            cache.record.stop();
+            Response::Ok
+        }
         Ok(Decoded::AudioReopen) => {
             info!("control: audio reopen requested");
             health.request_reopen();
@@ -705,9 +750,10 @@ pub fn serve(
     midi_io: Arc<MidiIo>,
     health: Arc<AudioHealth>,
     scope: Arc<ScopeTap>,
+    record: Arc<RecordTap>,
     running: Arc<AtomicBool>,
 ) {
-    let shared: Shared = Arc::new(Mutex::new((control, StatusCache::default())));
+    let shared: Shared = Arc::new(Mutex::new((control, StatusCache::with_record(record))));
     crate::dj_loader::spawn(Arc::clone(&shared), |cache| &mut cache.dj, Arc::clone(&health));
     info!(endpoint = %endpoint.describe(), "control: listening");
 

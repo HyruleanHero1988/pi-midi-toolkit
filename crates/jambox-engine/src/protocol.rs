@@ -131,6 +131,12 @@ pub enum Request {
         max_secs: f32,
     },
     TrackPreviewStop,
+    RecordStart {
+        path: String,
+        #[serde(default = "default_record_max_secs")]
+        max_secs: f32,
+    },
+    RecordStop,
     DjLoad {
         deck: u8,
         path: String,
@@ -328,6 +334,10 @@ pub enum Request {
     Ui {
         action: String,
     },
+}
+
+fn default_record_max_secs() -> f32 {
+    30.0 * 60.0
 }
 
 fn default_preview_secs() -> f32 {
@@ -609,6 +619,10 @@ pub struct StatusReply {
     pub dj: jambox_protocol::DjStatusReply,
     #[serde(default)]
     pub preview_playing: bool,
+    #[serde(default)]
+    pub recording: bool,
+    #[serde(default)]
+    pub record_secs: f32,
 }
 
 /// What the control thread decides to do with a request.
@@ -704,6 +718,11 @@ pub enum Decoded {
         max_secs: f32,
     },
     TrackPreviewStop,
+    RecordStart {
+        path: String,
+        max_secs: f32,
+    },
+    RecordStop,
     /// Decode on the DJ loader thread; an empty path ejects.
     DjLoad {
         deck: u8,
@@ -1026,6 +1045,11 @@ pub fn decode(request: Request) -> Result<Decoded, String> {
             max_secs: max_secs.clamp(1.0, 120.0),
         },
         Request::TrackPreviewStop => Decoded::TrackPreviewStop,
+        Request::RecordStart { path, max_secs } => Decoded::RecordStart {
+            path,
+            max_secs: max_secs.clamp(1.0, 30.0 * 60.0),
+        },
+        Request::RecordStop => Decoded::RecordStop,
         Request::DjLoad { deck, path, title } => {
             if deck as usize >= jambox_core::DJ_DECKS {
                 return Err(format!("dj deck {deck} out of range"));

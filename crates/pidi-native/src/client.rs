@@ -480,6 +480,17 @@ impl Outbox {
         self.reliable.push_back(Request::TrackPreviewStop);
     }
 
+    pub fn record_start(&mut self, path: &Path, max_secs: f32) {
+        self.reliable.push_back(Request::RecordStart {
+            path: path.to_string_lossy().into_owned(),
+            max_secs,
+        });
+    }
+
+    pub fn record_stop(&mut self) {
+        self.reliable.push_back(Request::RecordStop);
+    }
+
     /// Decode `path` into a DJ deck on the engine. Empty `path` ejects.
     pub fn dj_load(&mut self, deck: u8, path: &Path, title: &str) {
         self.reliable.push_back(Request::DjLoad {

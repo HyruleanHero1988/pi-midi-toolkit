@@ -2751,10 +2751,17 @@ impl NativeModel {
         }
         self.tick_browser_hold(outbox);
         self.library.set_engine_previewing(self.status.preview_playing);
+        if self.library.set_engine_recording(self.status.recording) {
+            self.status_line = self.library.status_line.clone();
+        }
         let library_changed = self.library.poll_copy();
         if self.mode == UiMode::Library {
             if library_changed {
                 self.status_line = self.library.status_line.clone();
+            }
+            if self.library.recording() && self.status.recording {
+                let secs = self.status.record_secs.max(0.0) as u32;
+                self.status_line = format!("REC {:02}:{:02}", secs / 60, secs % 60);
             }
             for line in self.library.tick_usb() {
                 self.push_log(line);
