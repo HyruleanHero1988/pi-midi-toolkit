@@ -16,6 +16,10 @@
 #   - jambox-engine.service --output hifiberry (if unit present)
 #   - unmute Digital / Analogue when the card is already loaded
 #
+# Sample rate: jambox-engine prefers 48 kHz when the card advertises it
+# (see PREFERRED_SAMPLE_RATE). Do not open first at 44.1.
+# Global UI → Digital HW volume is still a follow-up (no volume chrome yet).
+#
 # Overlay changes need a reboot to take exclusive effect.
 set -euo pipefail
 

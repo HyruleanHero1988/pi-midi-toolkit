@@ -80,6 +80,18 @@ It sets `dtparam=audio=off`, `dtoverlay=vc4-kms-v3d,noaudio`,
 `dtoverlay=hifiberry-dacplusadcpro`, forces `--output hifiberry` on the unit,
 and unmutes Digital when the card is already loaded.
 
+### HiFiBerry practices checklist (Trello ZKLTzBJE)
+
+| Practice | Status |
+|----------|--------|
+| `dtparam=audio=off` | Done (`enable-hifiberry.sh` + SD prep / firstboot) |
+| `dtoverlay=vc4-kms-v3d,noaudio` | Done |
+| `dtoverlay=hifiberry-dacplusadcpro` | Done (`force_eeprom_read=0` only if EEPROM fights — not default) |
+| Lock play+capture to **48 kHz** | Done in `jambox-engine` (`PREFERRED_SAMPLE_RATE`; capture mirrors output on the HAT) |
+| Drive DAC **Digital** from a global UI volume slider | **Not yet** — no global volume chrome; engine unmutes Digital to 0 dB / 85% on open |
+| Line-in mixes with synth (no auto-pause) | Done (`CaptureRing` → engine `input_level`) |
+| Direct ALSA (no desktop PipeWire mixer) | Done (`cpal` / ALSA; unit `--output hifiberry`) |
+
 ## Still open (later OS-image tickets)
 
 These are **not** part of the dual-arch / HiFiBerry bring-up:
