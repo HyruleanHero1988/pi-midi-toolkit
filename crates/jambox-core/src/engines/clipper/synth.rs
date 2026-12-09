@@ -5,7 +5,8 @@ use crate::voice::VoiceContext;
 use crate::clip::MAX_CLIPS;
 
 use super::acid::{acid_note_on, acid_render_block};
-use super::analog::{analog_note_on, analog_render_block};
+use super::analog::{analog_note_on, analog_render_block_model, analog_spread};
+use super::q15::{fm_model_clamp, FM_SVF};
 use super::lofi::{lofi_note_on, lofi_render_block, lofi_spread, lofi_step_amp_scale};
 use super::noise::{noise_note_on, noise_render_block, noise_spread};
 use super::strings::{
@@ -258,21 +259,27 @@ pub enum AcidVoiceMode {
 
 #[derive(Clone, Copy)]
 pub struct AnalogVoiceState {
-    pub ph0: f32,
-    pub ph1: f32,
-    pub ic1: f32,
-    pub ic2: f32,
+    /// Q32 phase accumulators (`v->ph[0]`, `v->ph[1]`).
+    pub ph0: u32,
+    pub ph1: u32,
+    /// Trapezoidal SVF states (`v->s[0]`, `v->s[1]`).
+    pub ic1: i32,
+    pub ic2: i32,
+    /// Noise LFSR (`v->s[2]`).
     pub rng: i32,
+    /// Moog ladder stages Q12 (`v->s[3..6]`).
+    pub ladder: [i32; 4],
 }
 
 impl Default for AnalogVoiceState {
     fn default() -> Self {
         Self {
-            ph0: 0.0,
-            ph1: 0.25,
-            ic1: 0.0,
-            ic2: 0.0,
+            ph0: 0,
+            ph1: 0x4000_0000,
+            ic1: 0,
+            ic2: 0,
             rng: 0x0123_4567,
+            ladder: [0; 4],
         }
     }
 }
@@ -366,11 +373,12 @@ impl ClipperVoice {
                 gate: false,
             },
             analog: AnalogVoiceState {
-                ph0: 0.0,
-                ph1: 0.25,
-                ic1: 0.0,
-                ic2: 0.0,
+                ph0: 0,
+                ph1: 0x4000_0000,
+                ic1: 0,
+                ic2: 0,
                 rng: 0x0123_4567,
+                ladder: [0; 4],
             },
             strings: StringsVoiceState {
                 ph: [0; 3],
@@ -404,6 +412,8 @@ pub struct ClipperSynth {
     acid_glmode_time: bool,
     /// Sequencer slide flag (`slide_glide`).
     acid_slide_glide: bool,
+    /// Clipper track `P_FMODEL` (FX > FILTER > MODL) for ANALOG / WAVE / VECTOR.
+    filter_model: i32,
     sustain: bool,
     level: f32,
     serial: u64,
@@ -438,6 +448,7 @@ impl ClipperSynth {
             acid_glide: 0,
             acid_glmode_time: true,
             acid_slide_glide: false,
+            filter_model: FM_SVF,
             sustain: false,
             level: 0.85,
             serial: 0,
@@ -473,6 +484,7 @@ impl ClipperSynth {
         self.acid_nmono = 0;
         self.acid_mono_note = 0;
         self.acid_slide_glide = false;
+        self.filter_model = FM_SVF;
         // Factory ACID: mono→V_LEGATO, GLMODE TIME, GLIDE 0 (slides use SLIDE_T).
         if id == ClipperEngineId::Acid {
             self.acid_voice_mode = AcidVoiceMode::Legato;
@@ -530,6 +542,15 @@ impl ClipperSynth {
     /// ACID: Clipper sequencer `slide_glide` (acid-style TIME slide when GLIDE=0).
     pub fn set_acid_slide_glide(&mut self, on: bool) {
         self.acid_slide_glide = on;
+    }
+
+    /// Clipper `P_FMODEL` (`FM_SVF`..=`FM_HP`) for engines that call `fmod_*`.
+    pub fn set_filter_model(&mut self, model: i32) {
+        self.filter_model = fm_model_clamp(model);
+    }
+
+    pub fn filter_model(&self) -> i32 {
+        self.filter_model
     }
 
     pub fn set_param(&mut self, index: usize, unit: f32) {
@@ -620,7 +641,10 @@ impl ClipperSynth {
         }
         let nv = if matches!(
             self.engine,
-            ClipperEngineId::Strings | ClipperEngineId::Lofi | ClipperEngineId::Noise
+            ClipperEngineId::Strings
+                | ClipperEngineId::Lofi
+                | ClipperEngineId::Noise
+                | ClipperEngineId::Analog
         ) {
             self.unison_n.max(1)
         } else {
@@ -670,6 +694,16 @@ impl ClipperSynth {
                 ClipperEngineId::Analog => {
                     let from_silence = v.amp < 1e-4;
                     analog_note_on(&mut v.analog, from_silence);
+                    if ui > 0 {
+                        self.unison_seed = self
+                            .unison_seed
+                            .wrapping_mul(1_664_525)
+                            .wrapping_add(1_013_904_223);
+                        let seed = self.unison_seed;
+                        let pitch16 = (note as i32) * 16;
+                        let det = self.params[1] as i32;
+                        analog_spread(&mut v.analog, seed, pitch16, det);
+                    }
                 }
                 ClipperEngineId::Strings => {
                     let from_silence = true;
@@ -1088,12 +1122,13 @@ impl ClipperSynth {
                     adsr,
                     &mut self.scratch[..n],
                 ),
-                ClipperEngineId::Analog => analog_render_block(
+                ClipperEngineId::Analog => analog_render_block_model(
                     &mut v.analog,
                     &self.params,
                     note,
                     sr,
                     adsr,
+                    self.filter_model,
                     &mut self.scratch[..n],
                 ),
                 ClipperEngineId::Strings => strings_render_block(
