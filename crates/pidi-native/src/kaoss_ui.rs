@@ -1,5 +1,7 @@
 //! Kaoss program / picker / gate helpers (parity with `apps/pidi/pidi/kaoss.py`).
 
+use serde::{Deserialize, Serialize};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KaossPicker {
     Program,
@@ -1196,5 +1198,860 @@ mod tests {
         assert!(by_id("expr").wet_engage_mixes().is_empty(), "MIDI gesture");
         assert!(KAOSS_WET_ENGAGE > 0.3 && KAOSS_WET_ENGAGE < 1.0);
         assert!(KAOSS_FX_RELEASE_SEC > 0.05 && KAOSS_FX_RELEASE_SEC < 1.0);
+    }
+
+    #[test]
+    fn user_program_midi_category_and_defaults() {
+        let mut u = UserKaossProgram::default_new("user_1");
+        assert!(u.note);
+        assert_eq!(u.category(), KaossProgramCategory::Note);
+        u.note = false;
+        u.y = KaossAxisSource::MidiCc {
+            cc: 11,
+            rest: KaossCcRest::Full,
+        };
+        assert_eq!(u.category(), KaossProgramCategory::Midi);
+        assert_eq!(u.y.axis_chrome_label("Y"), "Y EXPR");
+        assert_eq!(KaossParamId::Tone.engine_name(), "tone");
+        assert!(!KAOSS_PARAM_CATALOG.is_empty());
+        assert!(!KAOSS_MIDI_CC_CATALOG.is_empty());
+    }
+
+    #[test]
+    fn picker_appends_user_programs_after_builtins() {
+        let users = [UserKaossProgram::default_new("u0")];
+        let builtins = program_count(true, KaossProgramFilter::All);
+        assert_eq!(
+            program_count_with_users(true, KaossProgramFilter::All, &users),
+            builtins + 1
+        );
+        match program_ref_at(true, KaossProgramFilter::All, &users, builtins) {
+            ActiveKaossRef::User(0) => {}
+            other => panic!("expected user 0, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn user_program_serde_roundtrip_and_defaults() {
+        let mut u = UserKaossProgram::default_new("user_1");
+        u.note = false;
+        u.x_axis_name = "RATE".into();
+        u.y = KaossAxisSource::MidiCc {
+            cc: 74,
+            rest: KaossCcRest::Full,
+        };
+        let json = serde_json::to_string(&u).unwrap();
+        let back: UserKaossProgram = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, u);
+        let minimal = r#"{"id":"u","name":"X","note":true,"x":{"kind":"none"},"y":{"kind":"none"}}"#;
+        let m: UserKaossProgram = serde_json::from_str(minimal).unwrap();
+        assert!(m.curated);
+        assert!(m.x_axis_name.is_empty());
+    }
+
+    #[test]
+    fn user_program_chrome_labels_prefer_custom_names() {
+        let mut u = UserKaossProgram::default_new("u");
+        assert_eq!(u.x_chrome(), "X PITCH");
+        assert_eq!(u.y_chrome(), "Y TONE");
+        u.y_axis_name = "BITE".into();
+        assert_eq!(u.y_chrome(), "Y BITE");
+    }
+
+    #[test]
+    fn user_program_engine_view_hides_cc_axes() {
+        let mut u = UserKaossProgram::default_new("u");
+        u.note = false;
+        u.x = KaossAxisSource::MidiCc {
+            cc: 1,
+            rest: KaossCcRest::Zero,
+        };
+        let p = u.as_program();
+        assert_eq!(p.x_param, None);
+        assert_eq!(p.y_param, "tone");
+        u.y = KaossAxisSource::None;
+        assert_eq!(u.as_program().y_param, "none");
+    }
+
+    #[test]
+    fn user_program_axis_catalog_roundtrips() {
+        for i in 0..axis_catalog_len() {
+            assert_eq!(axis_catalog_index(&axis_catalog_at(i)), i);
+            assert!(!axis_catalog_label(i).is_empty());
+        }
+    }
+
+    #[test]
+    fn axis_range_map_and_fav_encode_user() {
+        assert!((map_axis_raw(0.0, 0) - 0.0).abs() < 0.001);
+        assert!((map_axis_raw(1.0, 0) - 1.0).abs() < 0.001);
+        let mid = map_axis_raw(0.5, 3); // MID 25-75%
+        assert!((mid - 0.5).abs() < 0.001);
+        let base = KAOSS_PROGRAMS.len() as u16;
+        assert_eq!(
+            fav_from_active(ActiveKaossRef::User(2)),
+            base + 2
+        );
+        assert_eq!(fav_to_active(base + 1), Some(ActiveKaossRef::User(1)));
+        assert_eq!(fav_to_active(3), Some(ActiveKaossRef::Builtin(3)));
+    }
+
+    #[test]
+    fn user_program_clipper_and_slider_serde_defaults() {
+        let json = r#"{"id":"u","name":"X","note":true,"x":{"kind":"none"},"y":{"kind":"none"}}"#;
+        let m: UserKaossProgram = serde_json::from_str(json).unwrap();
+        assert_eq!(m.slider, KaossAxisSource::None);
+        assert_eq!(m.x_range_idx, 0);
+        let knob = KaossAxisSource::ClipperKnob { index: 2 };
+        assert_eq!(knob.short_label(), "K3");
+    }
+
+    #[test]
+    fn user_program_picker_index_follows_builtins() {
+        let users = [UserKaossProgram::default_new("a"), UserKaossProgram::default_new("b")];
+        let all = KaossProgramFilter::All;
+        let n = program_count(true, all);
+        assert_eq!(
+            program_picker_index_with_users(true, all, &users, ActiveKaossRef::User(1)),
+            Some(n + 1)
+        );
+        assert_eq!(
+            program_picker_index_with_users(true, all, &users, ActiveKaossRef::Builtin(0)),
+            Some(0)
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// User Kaoss programs (editable; persisted in session)
+// ---------------------------------------------------------------------------
+
+/// Lift / program-change rest policy for a user MIDI CC axis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum KaossCcRest {
+    #[default]
+    Hold,
+    Zero,
+    Center,
+    Full,
+}
+
+impl KaossCcRest {
+    pub fn value(self) -> u8 {
+        match self {
+            Self::Hold => 0, // unused — caller keeps last
+            Self::Zero => 0,
+            Self::Center => 64,
+            Self::Full => 127,
+        }
+    }
+}
+
+/// Curated device params a user program may bind (MVP set).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KaossParamId {
+    Tone,
+    Morph,
+    Vib,
+    ToneLfo,
+    Level,
+    Attack,
+    Release,
+    Drive,
+    Width,
+    Sweep,
+    DelayMix,
+    DelayTime,
+    DelayFb,
+    ReverbMix,
+    ReverbSize,
+    FlangerMix,
+    FlangerRate,
+    PitchBend,
+    Isolator,
+    PunchCrush,
+    PunchTape,
+    PunchDrop,
+}
+
+impl KaossParamId {
+    pub const ALL: [Self; 22] = [
+        Self::Tone,
+        Self::Morph,
+        Self::Vib,
+        Self::ToneLfo,
+        Self::Level,
+        Self::Attack,
+        Self::Release,
+        Self::Drive,
+        Self::Width,
+        Self::Sweep,
+        Self::DelayMix,
+        Self::DelayTime,
+        Self::DelayFb,
+        Self::ReverbMix,
+        Self::ReverbSize,
+        Self::FlangerMix,
+        Self::FlangerRate,
+        Self::PitchBend,
+        Self::Isolator,
+        Self::PunchCrush,
+        Self::PunchTape,
+        Self::PunchDrop,
+    ];
+
+    pub fn engine_name(self) -> &'static str {
+        match self {
+            Self::Tone => "tone",
+            Self::Morph => "morph",
+            Self::Vib => "vib",
+            Self::ToneLfo => "tone_lfo",
+            Self::Level => "level",
+            Self::Attack => "attack",
+            Self::Release => "release",
+            Self::Drive => "drive",
+            Self::Width => "width",
+            Self::Sweep => "sweep",
+            Self::DelayMix => "delay_mix",
+            Self::DelayTime => "delay_time",
+            Self::DelayFb => "delay_fb",
+            Self::ReverbMix => "reverb_mix",
+            Self::ReverbSize => "reverb_size",
+            Self::FlangerMix => "flanger_mix",
+            Self::FlangerRate => "flanger_rate",
+            Self::PitchBend => "pitch_bend",
+            Self::Isolator => "isolator",
+            Self::PunchCrush => "punch_crush",
+            Self::PunchTape => "punch_tape",
+            Self::PunchDrop => "punch_drop",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Tone => "TONE",
+            Self::Morph => "MORPH",
+            Self::Vib => "VIB",
+            Self::ToneLfo => "RATE",
+            Self::Level => "LEVEL",
+            Self::Attack => "ATTACK",
+            Self::Release => "DECAY",
+            Self::Drive => "DRIVE",
+            Self::Width => "WIDTH",
+            Self::Sweep => "L/R",
+            Self::DelayMix => "DLY MIX",
+            Self::DelayTime => "DLY T",
+            Self::DelayFb => "FB",
+            Self::ReverbMix => "REVERB",
+            Self::ReverbSize => "SIZE",
+            Self::FlangerMix => "FLANGE",
+            Self::FlangerRate => "FL RATE",
+            Self::PitchBend => "BEND",
+            Self::Isolator => "ISOL",
+            Self::PunchCrush => "CRUSH",
+            Self::PunchTape => "TAPE",
+            Self::PunchDrop => "DROP",
+        }
+    }
+}
+
+/// One axis of a user Kaoss program.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum KaossAxisSource {
+    None,
+    Param {
+        id: KaossParamId,
+    },
+    /// Clipper engine K1–K8 (`SynthParam::ClipperParam` / `pack_clipper_param`).
+    ClipperKnob {
+        /// 0..7 (K1 = 0).
+        index: u8,
+    },
+    MidiCc {
+        cc: u8,
+        #[serde(default)]
+        rest: KaossCcRest,
+    },
+}
+
+impl Default for KaossAxisSource {
+    fn default() -> Self {
+        Self::None
+    }
+}
+
+impl KaossAxisSource {
+    pub fn is_active(&self) -> bool {
+        !matches!(self, Self::None)
+    }
+
+    pub fn short_label(&self) -> String {
+        match self {
+            Self::None => "NONE".into(),
+            Self::Param { id } => id.label().into(),
+            Self::ClipperKnob { index } => format!("K{}", index + 1),
+            Self::MidiCc { cc, .. } => format!("CC{}", cc),
+        }
+    }
+
+    pub fn axis_chrome_label(&self, axis: &str) -> String {
+        match self {
+            Self::None => String::new(),
+            Self::Param { id } => format!("{axis} {}", id.label()),
+            Self::ClipperKnob { index } => format!("{axis} K{}", index + 1),
+            Self::MidiCc { cc, .. } => {
+                let name = KAOSS_MIDI_CC_CATALOG
+                    .iter()
+                    .find(|(c, _, _)| *c == *cc)
+                    .map(|(_, n, _)| *n)
+                    .unwrap_or("CC");
+                format!("{axis} {name}")
+            }
+        }
+    }
+
+    pub fn engine_param(&self) -> Option<&'static str> {
+        match self {
+            Self::Param { id } => Some(id.engine_name()),
+            _ => None,
+        }
+    }
+
+    pub fn midi_cc(&self) -> Option<(u8, KaossCcRest)> {
+        match self {
+            Self::MidiCc { cc, rest } => Some((*cc, *rest)),
+            _ => None,
+        }
+    }
+
+    pub fn clipper_knob(&self) -> Option<u8> {
+        match self {
+            Self::ClipperKnob { index } => Some(*index),
+            _ => None,
+        }
+    }
+}
+
+/// Usable span presets for pad X / Y / slider (min..max in pad units).
+pub const AXIS_RANGE_PRESETS: &[(&str, f32, f32)] = &[
+    ("FULL", 0.0, 1.0),
+    ("TOP ½", 0.5, 1.0),
+    ("BOT ½", 0.0, 0.5),
+    ("MID", 0.25, 0.75),
+    ("NARROW", 0.35, 0.65),
+];
+
+pub fn axis_range_preset_count() -> usize {
+    AXIS_RANGE_PRESETS.len()
+}
+
+pub fn axis_range_preset_label(index: usize) -> &'static str {
+    AXIS_RANGE_PRESETS[index % AXIS_RANGE_PRESETS.len()].0
+}
+
+pub fn axis_range_lo_hi(index: usize) -> (f32, f32) {
+    let (_, lo, hi) = AXIS_RANGE_PRESETS[index % AXIS_RANGE_PRESETS.len()];
+    (lo, hi)
+}
+
+/// Map raw pad position 0..1 through a range preset.
+pub fn map_axis_raw(raw: f32, range_idx: u8) -> f32 {
+    let (lo, hi) = axis_range_lo_hi(range_idx as usize);
+    (lo + raw.clamp(0.0, 1.0) * (hi - lo)).clamp(0.0, 1.0)
+}
+
+pub fn axis_range_row_label(range_idx: u8) -> String {
+    let (lo, hi) = axis_range_lo_hi(range_idx as usize);
+    format!(
+        "{} ({:.0}-{:.0}%)",
+        axis_range_preset_label(range_idx as usize),
+        lo * 100.0,
+        hi * 100.0
+    )
+}
+
+/// Owned Kaoss program the user can edit on one scrollable page.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UserKaossProgram {
+    pub id: String,
+    pub name: String,
+    pub note: bool,
+    pub x: KaossAxisSource,
+    pub y: KaossAxisSource,
+    /// Right-edge vertical slider (when Punch link is off).
+    #[serde(default)]
+    pub slider: KaossAxisSource,
+    #[serde(default)]
+    pub x_axis_name: String,
+    #[serde(default)]
+    pub y_axis_name: String,
+    #[serde(default)]
+    pub slider_axis_name: String,
+    #[serde(default)]
+    pub x_range_idx: u8,
+    #[serde(default)]
+    pub y_range_idx: u8,
+    #[serde(default)]
+    pub slider_range_idx: u8,
+    #[serde(default = "default_true")]
+    pub curated: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl UserKaossProgram {
+    pub fn default_new(id: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            name: "USER".into(),
+            note: true,
+            x: KaossAxisSource::None,
+            y: KaossAxisSource::Param {
+                id: KaossParamId::Tone,
+            },
+            slider: KaossAxisSource::None,
+            x_axis_name: String::new(),
+            y_axis_name: String::new(),
+            slider_axis_name: String::new(),
+            x_range_idx: 0,
+            y_range_idx: 0,
+            slider_range_idx: 0,
+            curated: true,
+        }
+    }
+
+    pub fn category(&self) -> KaossProgramCategory {
+        if self.note {
+            KaossProgramCategory::Note
+        } else if self.x.midi_cc().is_some()
+            || self.y.midi_cc().is_some()
+            || self.slider.midi_cc().is_some()
+        {
+            KaossProgramCategory::Midi
+        } else {
+            KaossProgramCategory::Fx
+        }
+    }
+
+    pub fn family_tag(&self) -> &'static str {
+        match self.category() {
+            KaossProgramCategory::Note => "NOTE",
+            KaossProgramCategory::Fx => "FX",
+            KaossProgramCategory::Midi => "MIDI",
+        }
+    }
+
+    pub fn display_label(&self) -> String {
+        self.name.clone()
+    }
+
+    pub fn x_chrome(&self) -> String {
+        if !self.x_axis_name.is_empty() {
+            format!("X {}", self.x_axis_name)
+        } else if self.note {
+            "X PITCH".into()
+        } else {
+            self.x.axis_chrome_label("X")
+        }
+    }
+
+    pub fn y_chrome(&self) -> String {
+        if !self.y_axis_name.is_empty() {
+            format!("Y {}", self.y_axis_name)
+        } else {
+            self.y.axis_chrome_label("Y")
+        }
+    }
+
+    pub fn slider_chrome(&self) -> String {
+        if !self.slider_axis_name.is_empty() {
+            format!("S {}", self.slider_axis_name)
+        } else {
+            self.slider.axis_chrome_label("S")
+        }
+    }
+
+    pub fn matches_filter(&self, show_all: bool, filter: KaossProgramFilter) -> bool {
+        (show_all || self.curated) && filter.matches(self.category())
+    }
+
+    pub fn uses_sweep(&self) -> bool {
+        matches!(
+            self.y,
+            KaossAxisSource::Param {
+                id: KaossParamId::Sweep
+            }
+        ) || matches!(
+            self.x,
+            KaossAxisSource::Param {
+                id: KaossParamId::Sweep
+            }
+        )
+    }
+
+    pub fn uses_punch_destroy(&self) -> bool {
+        let punch = |a: &KaossAxisSource| {
+            matches!(
+                a,
+                KaossAxisSource::Param {
+                    id: KaossParamId::PunchCrush
+                        | KaossParamId::PunchTape
+                        | KaossParamId::PunchDrop
+                        | KaossParamId::Isolator
+                }
+            )
+        };
+        punch(&self.x) || punch(&self.y)
+    }
+
+    pub fn drives_param(&self, name: &str) -> bool {
+        self.y.engine_param() == Some(name) || self.x.engine_param() == Some(name)
+    }
+
+    pub fn wet_engage_mixes(&self) -> Vec<&'static str> {
+        if self.note || self.x.midi_cc().is_some() || self.y.midi_cc().is_some() {
+            return Vec::new();
+        }
+        let delay = self.drives_param("delay_mix")
+            || self.drives_param("delay_time")
+            || self.drives_param("delay_fb");
+        let reverb = self.drives_param("reverb_mix") || self.drives_param("reverb_size");
+        let flange = self.drives_param("flanger_mix") || self.drives_param("flanger_rate");
+        let mut out = Vec::new();
+        if delay && !self.drives_param("delay_mix") {
+            out.push("delay_mix");
+        }
+        if reverb && !self.drives_param("reverb_mix") {
+            out.push("reverb_mix");
+        }
+        if flange && !self.drives_param("flanger_mix") {
+            out.push("flanger_mix");
+        }
+        out
+    }
+}
+
+/// Builtin absolute index or user-list index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActiveKaossRef {
+    Builtin(usize),
+    User(usize),
+}
+
+/// Params shown in the editor's source picker (MVP curated set).
+pub const KAOSS_PARAM_CATALOG: &[KaossParamId] = &KaossParamId::ALL;
+
+/// MIDI CC choices: (cc, default axis name, default rest).
+pub const KAOSS_MIDI_CC_CATALOG: &[(u8, &str, KaossCcRest)] = &[
+    (1, "MOD", KaossCcRest::Zero),
+    (5, "GLIDE T", KaossCcRest::Hold),
+    (7, "VOL", KaossCcRest::Hold),
+    (10, "PAN", KaossCcRest::Center),
+    (11, "EXPR", KaossCcRest::Full),
+    (64, "SUST", KaossCcRest::Zero),
+    (71, "RESO", KaossCcRest::Zero),
+    (74, "BRIGHT", KaossCcRest::Full),
+];
+
+pub fn program_count_with_users(
+    show_all: bool,
+    filter: KaossProgramFilter,
+    users: &[UserKaossProgram],
+) -> usize {
+    program_count(show_all, filter)
+        + users
+            .iter()
+            .filter(|u| u.matches_filter(show_all, filter))
+            .count()
+}
+
+pub fn program_ref_at(
+    show_all: bool,
+    filter: KaossProgramFilter,
+    users: &[UserKaossProgram],
+    index: usize,
+) -> ActiveKaossRef {
+    let builtins: Vec<usize> = KAOSS_PROGRAMS
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| program_matches(p, show_all, filter))
+        .map(|(i, _)| i)
+        .collect();
+    if index < builtins.len() {
+        return ActiveKaossRef::Builtin(builtins[index]);
+    }
+    let user_idxs: Vec<usize> = users
+        .iter()
+        .enumerate()
+        .filter(|(_, u)| u.matches_filter(show_all, filter))
+        .map(|(i, _)| i)
+        .collect();
+    if user_idxs.is_empty() {
+        return ActiveKaossRef::Builtin(0);
+    }
+    let u = user_idxs[(index - builtins.len()) % user_idxs.len()];
+    ActiveKaossRef::User(u)
+}
+
+pub fn program_picker_index_with_users(
+    show_all: bool,
+    filter: KaossProgramFilter,
+    users: &[UserKaossProgram],
+    active: ActiveKaossRef,
+) -> Option<usize> {
+    let mut row = 0usize;
+    for (i, p) in KAOSS_PROGRAMS.iter().enumerate() {
+        if !program_matches(p, show_all, filter) {
+            continue;
+        }
+        if matches!(active, ActiveKaossRef::Builtin(b) if b == i) {
+            return Some(row);
+        }
+        row += 1;
+    }
+    for (i, u) in users.iter().enumerate() {
+        if !u.matches_filter(show_all, filter) {
+            continue;
+        }
+        if matches!(active, ActiveKaossRef::User(ui) if ui == i) {
+            return Some(row);
+        }
+        row += 1;
+    }
+    None
+}
+
+impl KaossProgramCategory {
+    pub fn tag(self) -> &'static str {
+        match self {
+            Self::Note => "NOTE",
+            Self::Fx => "FX",
+            Self::Midi => "MIDI",
+        }
+    }
+
+    pub fn picker_color(self) -> u32 {
+        match self {
+            Self::Note => 0x458588,
+            Self::Fx => 0xd65d0e,
+            Self::Midi => 0xb16286,
+        }
+    }
+
+    pub fn picker_selected_color(self) -> u32 {
+        match self {
+            Self::Note => 0x689d6a,
+            Self::Fx => 0xfe8019,
+            Self::Midi => 0xd3869b,
+        }
+    }
+
+    pub fn picker_dim_color(self) -> u32 {
+        match self {
+            Self::Note => 0x2a4a4c,
+            Self::Fx => 0x6a3a18,
+            Self::Midi => 0x5a3450,
+        }
+    }
+}
+
+/// Longest program / axis name the on-screen keyboard accepts.
+pub const KAOSS_NAME_MAX: usize = 12;
+/// Cap on saved user programs.
+pub const KAOSS_USER_PROGRAM_MAX: usize = 24;
+
+/// What the Kaoss name keyboard is editing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KaossNameTarget {
+    Program,
+    XAxis,
+    YAxis,
+    SliderAxis,
+}
+
+/// Which axis the nested source picker is editing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KaossAxisPickerTarget {
+    X,
+    Y,
+    Slider,
+}
+
+/// Rows on the one-page program editor, top to bottom.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KaossEdRow {
+    Name,
+    Note,
+    XSource,
+    XName,
+    XRange,
+    YSource,
+    YName,
+    YRange,
+    SliderSource,
+    SliderName,
+    SliderRange,
+    Curated,
+    Save,
+    Cancel,
+    Delete,
+}
+
+impl KaossEdRow {
+    pub const ALL: [Self; 15] = [
+        Self::Name,
+        Self::Note,
+        Self::XSource,
+        Self::XName,
+        Self::XRange,
+        Self::YSource,
+        Self::YName,
+        Self::YRange,
+        Self::SliderSource,
+        Self::SliderName,
+        Self::SliderRange,
+        Self::Curated,
+        Self::Save,
+        Self::Cancel,
+        Self::Delete,
+    ];
+
+    pub fn index(self) -> usize {
+        Self::ALL.iter().position(|r| *r == self).unwrap_or(0)
+    }
+}
+
+pub const CLIPPER_KNOB_CATALOG_LEN: usize = jambox_core::CLIPPER_PARAM_COUNT;
+
+/// Axis-source picker rows: NONE, params, Clipper K1–K8, MIDI CCs.
+pub fn axis_catalog_len() -> usize {
+    1 + KAOSS_PARAM_CATALOG.len() + CLIPPER_KNOB_CATALOG_LEN + KAOSS_MIDI_CC_CATALOG.len()
+}
+
+pub fn axis_catalog_at(index: usize) -> KaossAxisSource {
+    if index == 0 {
+        return KaossAxisSource::None;
+    }
+    let i = index - 1;
+    if i < KAOSS_PARAM_CATALOG.len() {
+        return KaossAxisSource::Param {
+            id: KAOSS_PARAM_CATALOG[i],
+        };
+    }
+    let i = i - KAOSS_PARAM_CATALOG.len();
+    if i < CLIPPER_KNOB_CATALOG_LEN {
+        return KaossAxisSource::ClipperKnob { index: i as u8 };
+    }
+    let (cc, _, rest) =
+        KAOSS_MIDI_CC_CATALOG[(i - CLIPPER_KNOB_CATALOG_LEN).min(KAOSS_MIDI_CC_CATALOG.len() - 1)];
+    KaossAxisSource::MidiCc { cc, rest }
+}
+
+pub fn axis_catalog_label(index: usize) -> String {
+    match axis_catalog_at(index) {
+        KaossAxisSource::None => "NONE".into(),
+        KaossAxisSource::Param { id } => format!("PARAM · {}", id.label()),
+        KaossAxisSource::ClipperKnob { index } => format!("CLIP · K{}", index + 1),
+        KaossAxisSource::MidiCc { cc, .. } => {
+            let name = KAOSS_MIDI_CC_CATALOG
+                .iter()
+                .find(|(c, _, _)| *c == cc)
+                .map(|(_, n, _)| *n)
+                .unwrap_or("CC");
+            format!("MIDI · CC{cc} {name}")
+        }
+    }
+}
+
+pub fn axis_catalog_index(src: &KaossAxisSource) -> usize {
+    (0..axis_catalog_len())
+        .find(|i| match (&axis_catalog_at(*i), src) {
+            (KaossAxisSource::MidiCc { cc: a, .. }, KaossAxisSource::MidiCc { cc: b, .. }) => {
+                a == b
+            }
+            (a, b) => a == b,
+        })
+        .unwrap_or(0)
+}
+
+/// Encode builtin / user active program into a fav slot (`KAOSS_FAV_EMPTY` = unset).
+pub fn fav_from_active(active: ActiveKaossRef) -> u16 {
+    match active {
+        ActiveKaossRef::Builtin(i) => i as u16,
+        ActiveKaossRef::User(u) => KAOSS_PROGRAMS.len() as u16 + u as u16,
+    }
+}
+
+pub fn fav_to_active(fav: u16) -> Option<ActiveKaossRef> {
+    if fav == KAOSS_FAV_EMPTY {
+        return None;
+    }
+    let base = KAOSS_PROGRAMS.len() as u16;
+    if fav < base {
+        Some(ActiveKaossRef::Builtin(fav as usize))
+    } else {
+        Some(ActiveKaossRef::User((fav - base) as usize))
+    }
+}
+
+pub fn fav_program_label(fav: u16, users: &[UserKaossProgram]) -> String {
+    match fav_to_active(fav) {
+        None => String::new(),
+        Some(ActiveKaossRef::Builtin(i)) => program(i).display_label(),
+        Some(ActiveKaossRef::User(i)) => users
+            .get(i)
+            .map(|u| u.display_label())
+            .unwrap_or_else(|| format!("USER{}", i + 1)),
+    }
+}
+
+/// Next free `user_N` id.
+pub fn next_user_program_id(users: &[UserKaossProgram]) -> String {
+    let mut n = users.len() + 1;
+    loop {
+        let id = format!("user_{n}");
+        if !users.iter().any(|u| u.id == id) {
+            return id;
+        }
+        n += 1;
+    }
+}
+
+impl UserKaossProgram {
+    /// Engine-facing view so the shared note/gate/param paths keep working.
+    /// MIDI CC axes carry no engine param (they are emitted separately).
+    pub fn as_program(&self) -> KaossProgram {
+        KaossProgram {
+            id: "user",
+            label: "USER",
+            note: self.note,
+            y_param: self.y.engine_param().unwrap_or("none"),
+            x_param: if self.note {
+                None
+            } else {
+                self.x.engine_param()
+            },
+            curated: self.curated,
+        }
+    }
+}
+
+/// Clean a typed name: trim, upper-case, cap length. Empty falls back to `fallback`.
+pub fn clean_user_kaoss_name(raw: &str, fallback: &str) -> String {
+    let t: String = raw
+        .trim()
+        .chars()
+        .take(KAOSS_NAME_MAX)
+        .collect::<String>()
+        .to_ascii_uppercase();
+    if t.is_empty() {
+        fallback.to_string()
+    } else {
+        t
     }
 }

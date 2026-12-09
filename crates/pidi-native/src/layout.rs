@@ -282,6 +282,12 @@ pub enum Hit {
     KaossPickerClose,
     /// PROG picker filter chip (NOTE / FX / MIDI / ALL).
     KaossProgFilter(crate::kaoss_ui::KaossProgramFilter),
+    /// PROG picker NEW / EDIT user-program buttons.
+    KaossProgNew,
+    KaossProgEdit,
+    KaossNameOk,
+    KaossNameCancel,
+    KaossNameKey(u8),
     SeqRec,
     SeqPlay,
     SeqKeep,
@@ -2141,6 +2147,72 @@ impl Layout {
         }
     }
 
+    pub const KAOSS_ED_TOP: i32 = 40;
+    pub const KAOSS_ED_PITCH: i32 = 56;
+    pub const KAOSS_ED_ROW_H: i32 = 48;
+
+    /// Rows shown on the editor page (DELETE only when editing a saved program).
+    pub fn kaoss_prog_editor_rows(editing: bool) -> usize {
+        if editing {
+            crate::kaoss_ui::KaossEdRow::ALL.len()
+        } else {
+            crate::kaoss_ui::KaossEdRow::ALL.len() - 1
+        }
+    }
+
+    pub fn kaoss_prog_editor_content_h(editing: bool) -> i32 {
+        Self::KAOSS_ED_TOP + Self::kaoss_prog_editor_rows(editing) as i32 * Self::KAOSS_ED_PITCH + 8
+    }
+
+    pub fn kaoss_axis_picker_content_h() -> i32 {
+        Self::KAOSS_ED_TOP + crate::kaoss_ui::axis_catalog_len() as i32 * Self::KAOSS_ED_PITCH + 8
+    }
+
+    pub fn kaoss_prog_editor_max_scroll(&self, editing: bool, axis_picker: bool) -> i32 {
+        let h = if axis_picker {
+            Self::kaoss_axis_picker_content_h()
+        } else {
+            Self::kaoss_prog_editor_content_h(editing)
+        };
+        (h - self.content.h).max(0)
+    }
+
+    /// One fat 48px row on the editor / axis picker (row index from the top).
+    pub fn kaoss_prog_ed_row(&self, index: usize, scroll: i32) -> Rect {
+        Rect {
+            x: self.content.x + 8,
+            y: self.content.y + Self::KAOSS_ED_TOP + index as i32 * Self::KAOSS_ED_PITCH - scroll,
+            w: self.content.w - 16,
+            h: Self::KAOSS_ED_ROW_H,
+        }
+    }
+
+    pub fn kaoss_prog_editor_control_at(
+        &self,
+        px: i32,
+        py: i32,
+        scroll: i32,
+        editing: bool,
+    ) -> Option<crate::kaoss_ui::KaossEdRow> {
+        if !self.content.contains(px, py) {
+            return None;
+        }
+        let rows = Self::kaoss_prog_editor_rows(editing);
+        crate::kaoss_ui::KaossEdRow::ALL
+            .iter()
+            .take(rows)
+            .copied()
+            .find(|r| self.kaoss_prog_ed_row(r.index(), scroll).contains(px, py))
+    }
+
+    pub fn kaoss_axis_picker_index_at(&self, px: i32, py: i32, scroll: i32) -> Option<usize> {
+        if !self.content.contains(px, py) {
+            return None;
+        }
+        (0..crate::kaoss_ui::axis_catalog_len())
+            .find(|i| self.kaoss_prog_ed_row(*i, scroll).contains(px, py))
+    }
+
     pub fn kaoss_color_pick_cell(&self, index: usize) -> Rect {
         let cols = 4i32;
         let n = crate::kaoss_viz::pad_color_count() as i32;
@@ -3728,7 +3800,8 @@ impl Layout {
     /// Height of the NOTE/FX/MIDI/ALL chip row on the PROG picker.
     pub const KAOSS_PROG_FILTER_H: i32 = 36;
     /// Hint line under the chips (or alone for non-program pickers).
-    pub const KAOSS_PICKER_HINT_H: i32 = 18;
+    /// (PROG picker: hint text plus the NEW / EDIT action row.)
+    pub const KAOSS_PICKER_HINT_H: i32 = 44;
 
     /// Filter chip strip across the top of the pad when PROG picker is open.
     pub fn kaoss_prog_filter_bar(&self) -> Rect {
@@ -3751,6 +3824,33 @@ impl Layout {
             w: cw - 2,
             h: bar.h - 4,
         }
+    }
+
+    pub fn kaoss_prog_new_btn(&self) -> Rect {
+        Rect {
+            x: self.kaoss.x + 4,
+            y: self.kaoss.y + Self::KAOSS_PROG_FILTER_H + 2,
+            w: 112,
+            h: 40,
+        }
+    }
+
+    pub fn kaoss_prog_edit_btn(&self) -> Rect {
+        let new = self.kaoss_prog_new_btn();
+        Rect {
+            x: new.x + new.w + 8,
+            ..new
+        }
+    }
+
+    pub fn hit_kaoss_prog_actions(&self, px: i32, py: i32) -> Option<Hit> {
+        if self.kaoss_prog_new_btn().contains(px, py) {
+            return Some(Hit::KaossProgNew);
+        }
+        if self.kaoss_prog_edit_btn().contains(px, py) {
+            return Some(Hit::KaossProgEdit);
+        }
+        None
     }
 
     pub fn hit_kaoss_prog_filter(&self, px: i32, py: i32) -> Option<Hit> {
@@ -5494,6 +5594,8 @@ pub enum Surface {
     KaossPunchStrip {
         index: usize,
     },
+    /// Program-defined vertical slider (right strip when Punch link is off).
+    KaossProgSlider,
     Drum {
         note: u8,
         repeat: bool,

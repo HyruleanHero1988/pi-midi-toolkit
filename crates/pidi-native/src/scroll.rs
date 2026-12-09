@@ -25,6 +25,8 @@ pub enum ScrollKind {
     SynthMorphPick,
     KaossPicker,
     KaossSettings,
+    /// Full-page Kaoss program editor (and its nested axis-source list).
+    KaossProgEditor,
     Log,
     Home,
     FmPatches,
