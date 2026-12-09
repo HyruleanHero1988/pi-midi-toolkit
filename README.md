@@ -204,7 +204,7 @@ Edit `presets/active.json` on the device for the live map (port name changes nee
 
 ## Roadmap
 
-See [PLAN.md](PLAN.md). After Phase 1 feels solid on hardware: drum retrigger → phrase loop → optional arp. Touch UI stays off the MIDI hot path.
+See [PLAN.md](PLAN.md). **Shipped in the native kiosk:** SEQ overdub looper, phrase pads, Kaoss, Songs, Chords, and key-relative **ARP**. **In progress:** deepening Map/preset UX on top of `midi-engine`, and finishing jambox-engine parity (wavetable hot-reload, long-soak timing). **Next thru features:** drum retrigger (Phase 2), MIDI filters, richer mapper rules. Touch UI stays off the MIDI thru hot path.
 
 ## License
 

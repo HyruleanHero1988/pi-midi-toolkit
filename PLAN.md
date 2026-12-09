@@ -64,6 +64,17 @@ isProject: false
 
 # Pi MIDI Toolkit
 
+## Current status (synced with `master`)
+
+| Area | State |
+|------|--------|
+| **Kiosk** | **Shipped:** `pidi-native` (SDL/KMSDRM + GLES2) on **Pi TFT70** (`--touch evdev`). Screen catalog: [docs/index.html](docs/index.html), slice notes: [NATIVE_KIOSK.md](NATIVE_KIOSK.md). |
+| **Jambox runtime** | **In progress:** `jambox-engine` owns realtime audio, MIDI ingest, clips, SEQ/PADS/KAOSS/ARP clocks. `pidi-native` is the thin client over `jambox-protocol`. Python Tk `tools/midi-tone` is **archived** (branch `cursor/python-kiosk-archive-dfc2`). |
+| **Jambox modes** | **Shipped in native UI:** Home, Synth, Drums (kit), Seq, Pads, Kaoss, Chords, **Arp**, Songs, Presets, Mix, FX / Effects, Settings, Log, **Map** (thru on/off + ports). |
+| **Thru / remap** | **Engine shipped:** `midi-engine` CLI + JSON presets (`--rt`, learn, stuck-note flush). **Kiosk Map** lists ports and starts/stops thru; full preset/learn UX still thinner than CLI — see Phase 1. |
+| **Deploy loop** | **Shipped:** cross-build `deploy/build-pi-bins.sh` → committed **`dist/aarch64`**; `deploy_master.py` / SET→UPDATE; user data under `~/.local/share/pidi/`. Lab target: **Pi 4B Bookworm aarch64** ([docs/AARCH64.md](docs/AARCH64.md)). |
+| **Still open** | Drum retrigger (Phase 2); richer Map editing (filters, CC learn in UI); MIDI-domain SEQ FX / force-to-scale (SEQ Lite ideas); held-chord “pool” arp as a **separate** mode; retire any remaining Python-audio fallback paths once engine parity is proven. |
+
 ## Scope clarity
 
 **This is not part of play-my-synth.** No shared repo, relay, WebRTC, or bridge code. That project is only a **feature wishlist reference** (CC remap, full velocity, channel remap, etc.). This is a standalone Pi appliance.
@@ -83,12 +94,13 @@ Power on → SDL/KMSDRM kiosk (`pidi-native`) → modes. The soft-synth path sta
 
 | Mode (UI) | Pillar | Job |
 |-----------|--------|-----|
-| **Home** | Both | Tile launcher for every mode (top-bar HOME); jam shortcuts stay SYNTH/SEQ/PADS/KAOSS/CHORDS |
+| **Home** | Both | Tile launcher for every mode (top-bar HOME); jam shortcuts include SYNTH/SEQ/PADS/KAOSS/CHORDS/**ARP** |
 | **Synth** | Jambox | Wavetable morph synth + scopes |
 | **Drums** | Jambox | Analog-style kit + kick repeats |
 | **Seq** | Jambox | Free-timing backbone loop + 808-style overdub layers (drums, keys, chords) |
 | **Phrases / Pads** | Jambox (+ MIDI out) | 16 clip-launch cells; touch **and** MPK pads |
 | **Kaoss** | Both | XY pad: scale notes + factory Kaoss CCs; LOCAL and/or USB→DIN |
+| **Arp** | Jambox | Authored relative-step pattern; latch; retarget root while latched |
 | **Chords** | Both | Omnichord-style buttons, wide strumplate, 2×4 palette, progressions |
 | **Songs** | Both | `.mid` library; tempo; LOCAL and/or USB→DIN |
 | **Presets** | Jambox | Synth slots + session autosave |
@@ -165,7 +177,7 @@ These are different modes; don’t collapse them into one “arp”:
 **Phrase loop vs arp:** same family (repeating notes in time), different input model.
 - Sequencer = “record this lick, repeat it, then keep adding to it.”
 - Arp = “here’s a pattern in scale degrees; play a root and I’ll spell it.”
-You likely want **both** eventually; the **sequencer shipped first** (matches “record a note sequence and loop it”), and key-relative arp stays a later distinct mode.
+You likely want **both** eventually; the **sequencer shipped first** (matches “record a note sequence and loop it”), then the **authored-step ARP** mode shipped in `pidi-native`. The separate **held-chord pool** arp remains a later distinct mode.
 
 Drum retrigger can share the engine’s RT timer infrastructure with the sequencer/arp, but it’s a separate processor (per-note rate table, not a multi-step sequence).
 
@@ -182,7 +194,7 @@ CME’s PC/Mac app **configures their USB MIDI interfaces**. Filters, routes, an
 | Channel remap | **Have** (`channel_map` in Rust presets) |
 | CC remap + learn | **Have** (`cc_map` + `learn` CLI) |
 | Velocity reshape | **Have** (full / clamp / curve) |
-| Presets save/load/recall | **Have** as JSON on disk (Rust engine maps + midi-tone synth slots); kiosk Map UI next |
+| Presets save/load/recall | **Have** as JSON on disk (`presets/` for thru; `user-presets/` + settings under `PIDI_DATA_ROOT` for jambox) |
 | MIDI filter (block ch / msg types) | **Natural next** on Rust hot path |
 | Rich mapper (msg-type transform, invert, min/max, compress/expand, keep original, note transpose, multi-rule banks) | **Doable**; bigger than current remap — good Map-mode target |
 | Thru / merge / multi-port matrix | **Partial:** 1→1 thru today; merge/split matrix = later multi-port work |
@@ -190,7 +202,7 @@ CME’s PC/Mac app **configures their USB MIDI interfaces**. Filters, routes, an
 | Bluetooth MIDI | Optional later |
 | Settings stored *in the cable*, works without a computer | **Out of scope** — our box *is* the computer |
 
-**Near-term thru targets inspired by CME:** filters + richer mapper rules + Map mode in the kiosk.  
+**Near-term thru targets inspired by CME:** filters + richer mapper rules + **deeper Map editing** in the kiosk (learn / cc_map UI beyond today's thru toggle).  
 **Not chasing:** emulating “config lives in the adapter” or BLE unless needed.
 
 ## Inspiration: MIDIbox SEQ V4 Lite
@@ -276,19 +288,17 @@ We have Songs BPM and a sample-accurate *internal* clip clock. No MIDI-clock mas
 
 **If we steal one thing:** MIDI-FX presets on the running loop (groove + echo first; force-to-scale so echo/LFO stay musical). Everything else above is optional color once that feels good.
 
-## Phase 0 — Jambox surface (`midi-tone`) — active, first-class
+## Phase 0 — Jambox surface — **shipped (native); `midi-tone` is archival**
 
 **Origin story:** prove **MPK → Pi** with a tiny soft synth (no DIN required).  
-**Present tense:** this *is* half the product — the personal jambox.
+**Present tense:** half the product — the personal jambox — runs as **`pidi-native` + `jambox-engine`**, not Tk/Python audio.
 
-Live surface in `tools/midi-tone`:
-- Wavetable voices, A/B morph, MPK knobs, drum kit, scopes
-- Modes: Synth / Seq / Pads / Kaoss / Songs / Presets / Log
-- Kiosk session (`kiosk.sh` / Openbox) so the box boots into the UI
-- **Session autosave** → `tools/midi-tone/settings.json` every ~2s when dirty and on quit
-- **Named presets** → `tools/midi-tone/user-presets/slot-01.json` … `slot-08.json`
-- **Songs** → `tools/midi-tone/songs/` with tempo + LOCAL/USB/BOTH out (Phase 3b)
-- **Phrases** → `tools/midi-tone/phrases/pad-NN.json` (Phase 3c + pad-enhance)
+| Era | Surface | Notes |
+|-----|---------|--------|
+| **Now (master)** | `crates/pidi-native` | KMSDRM kiosk; data under `${PIDI_DATA_ROOT:-~/.local/share/pidi}/` (`settings.json`, `songs/`, `phrases/`, `user-presets/`, `user-wavetables/`) |
+| **Archived** | `tools/midi-tone` | Openbox/Tk prototype; features were ported mode-by-mode into Rust. Frozen on `cursor/python-kiosk-archive-dfc2`. |
+
+Capabilities below were proven in `midi-tone` first; paths in older bullets refer to that tree — on the appliance, the same filenames live under `PIDI_DATA_ROOT`.
 
 This is **not** MIDI-out thru. It is the creative local instrument. Real use already includes recording a beat, playing synth melody over it, and performing for someone — that is the success bar for this pillar, not “notes appear in a log.”
 
@@ -324,7 +334,7 @@ This is **not** MIDI-out thru. It is the creative local instrument. Real use alr
 
 The diagnostic framing did **not** paint a software dead-end. Limits will show up as **CPU, audio xruns, or latency feel** — measurable — not as “we called it Phase 0.” SET→PROBE appends those counters to `probe.log` while you play.
 
-### Effects (insert + kit group + bus) — **shipped in Python on `cursor/midi-tone-per-voice-fx-1052`**
+### Effects (insert + kit group + bus) — **shipped** (Python `midi-tone`, then **`jambox-core`** inserts + native **EFFECTS** / punch-in **FX**)
 
 Same cheap DSP chain (drive → delay → light reverb), different routing:
 
@@ -342,9 +352,9 @@ Knob focus is mutually exclusive across FX MODE / BUS FX / DRUM MODE. Amounts pe
 | **Echo / delay** | Done | 50–750 ms, feedback + mix |
 | **Reverb** | Done (light) | Short multi-tap recirculating tank — not a lush hall |
 
-Play with these in the current `midi-tone` process **before** the Rust audio refactor so the feel is proven on hardware.
+Feel was proven in Python first; the native kiosk routes the same layered model through `jambox-core` + on-screen racks.
 
-### Rust jambox engine — **scaffolded on `cursor/rust-jambox-engine-1052`**
+### Rust jambox engine — **active on `master` (`jambox-core` + `jambox-engine` + `pidi-native`)**
 
 Dropped beats while looping (UI/GIL/wall-clock sequencer vs audio callback) are a real product risk. Same law as thru:
 
@@ -355,7 +365,7 @@ Dropped beats while looping (UI/GIL/wall-clock sequencer vs audio callback) are 
 | **Ship FX in Python** | Jam and measure so the rewrite targets a known sound | Done |
 | **`jambox-core`** | Wavetable + drums + FX + **sample-accurate** loop/phrase clock, no I/O | Done |
 | **`jambox-engine`** | Audio thread, MIDI in/out, control socket, RT hints | Done |
-| **UI cutover** | Tk is a thin client over IPC | **In progress on `feat/jambox-engine-kiosk-cutover`:** `jambox-engine` owns audio + MIDI ingest (hardware hotplug + socket-injected touch/KAOSS). Knob CC meaning lives in the engine (`MidiMap`); Tk mode buttons send `knob_map` and then display echoed MIDI. Python `SineEngine` is UI state + fallback if the daemon is absent. Lab default `--midi-in MPK` is only what is on the desk now — not a product lock-in. |
+| **UI cutover** | Kiosk is a thin client over IPC | **In progress but largely landed:** `pidi-native` owns all modes on TFT70; `jambox-engine` owns audio + MIDI ingest (hardware hotplug + socket commands for touch/KAOSS/ARP/SEQ). Knob/CC maps and clips run on the engine clock. Remaining: wavetable hot-reload edge cases, any straggling parity gaps vs Tk, and turning off null/fallback audio paths once long soak tests are clean. |
 
 #### Timing model (why this fixes dropped beats)
 
@@ -402,17 +412,17 @@ While playing hard (chords + rolling pads + looping phrase pads + FX on):
 
 We *are* chasing: **obvious controls, reliable loops/pads, a sound you want to sing over.**
 
-## Phase 1 — Remap MVP (engine CLI first; Map mode UI next)
+## Phase 1 — Remap MVP — **engine done; kiosk Map partial**
 
-Engine side is largely built: JSON presets + SSH/CLI. Prove channel/CC/velocity remap on real MIDI hardware when DIN synth is available.
+Engine side is built: JSON presets + SSH/CLI + systemd. Prove channel/CC/velocity remap on **your** DIN rig when hardware is on the desk.
 
-1. Port select (ALSA by name) + commissioning CLI (`list` / `test` / `latency`)
-2. Channel remap
-3. CC remap + Learn
-4. Always-full velocity (+ simple remap table)
-5. Stuck-note / all-notes-off on preset change or disconnect
-6. JSON presets on disk → publish into engine
-7. **Next UX step:** add a **Map** mode to the same kiosk UI (edit preset / learn / start-stop thru) talking to `midi-engine` — not a second app the user has to launch
+1. Port select (ALSA by name) + commissioning CLI (`list` / `test` / `latency`) — **done**
+2. Channel remap — **done**
+3. CC remap + Learn — **done (CLI)**
+4. Always-full velocity (+ simple remap table) — **done**
+5. Stuck-note / all-notes-off on preset change or disconnect — **done**
+6. JSON presets on disk → publish into engine — **done**
+7. **Kiosk Map** — **partial:** HOME → **MAP** lists ports, channel fan-out/remap bits, **THRU ON/OFF** via `midi-engine` on the appliance. **Still open:** preset editor, CC learn UI, filters — without launching a second app.
 
 ## Phase 2 — Drum retrigger
 
@@ -440,13 +450,13 @@ Model and transport live in `tools/midi-tone/sequencer.py`, deliberately free of
 
 Still open: quantize, per-layer mute, and moving the transport onto the Rust engine's sample-accurate clock (the layer model maps onto `jambox-core`'s clip sequencer — a layer is a clip with a span in cycles). MIDI-domain loop FX (groove / echo / humanizer / LFO / step progression), force-to-scale, and live transpose are **not** in this phase — see [Inspiration: MIDIbox SEQ V4 Lite](#inspiration-midibox-seq-v4-lite).
 
-## Phase 3b — Songs / SMF player (cheap win; in progress)
+## Phase 3b — Songs / SMF player — **done in `pidi-native`**
 
 **Why it’s basically free:** `mido` is already a dependency; Standard MIDI Files are tiny; tempo is just scaling event wait times. No DSP, no sampling, no new hardware beyond the USB→DIN adapter you already want for Map.
 
 | Piece | Behavior |
 |-------|----------|
-| Library | All `*.mid` / `*.midi` in `tools/midi-tone/songs/` (gitignored) |
+| Library | All `*.mid` / `*.midi` in `${PIDI_DATA_ROOT}/songs/` (gitignored on dev machines; seeded demo pack on deploy) |
 | Load (UI) | Chunky scrolling list + ▲ UP / ▼ DOWN; tap a row → **PLAY** |
 | Save | Export current **SEQ** sequence (all layers flattened) → new `take-NNN.mid`; or drop any `.mid` into `songs/` |
 | Demo pack | Bundled `demo-songs/` (~12 Mutopia classical MIDIs) ships with deploy; missing files seeded into `songs/` on launch. Optional `fetch_songs.py --all` when online. |
@@ -525,23 +535,26 @@ Korg manuals set the rules (not a 100-program dump):
 | **Look** | 12×7 LED field (create once, `itemconfigure` fills). Hue from X / program, finger glow + short trail, tap ripples, BPM rim pulse. Idle ~12 fps so a Pi 2 stays cheap |
 | **FULL PAD** | Hide nav + settings so the pad fills 800×480. Exit is a 0.7s hold on a top rail |
 
-Model: `tools/midi-tone/kaoss.py` (no Tk; color math is unit-tested). Tests: `test_kaoss.py`, `test_ui_kaoss.py`.
+**Native:** KAOSS runs in `jambox-engine` + `pidi-native` (full-width pad, LED field, SCALE/KEY/OCT/GATE pickers, SEQ record of gestures). **Archived Tk model:** `tools/midi-tone/kaoss.py` (+ `test_kaoss.py`, `test_ui_kaoss.py`).
 
-## Phase 4 — Key-relative arpeggiator
+## Phase 4 — Key-relative arpeggiator — **done in `pidi-native` + `jambox-core`**
 
-- **ARP** home tile (ships first): authored relative steps, MPK Mini orders (UP / DOWN / inclusive / exclusive / random / order), time division, extra octaves, gate, latch. After latch, the next key retargets the root without stopping the loop.
+- **ARP** jam tab: authored relative steps (up to 16), MPK Mini orders (UP / DOWN / IN↑ / IN↓ / EX↑ / EX↓ / RAND / ORD), time division, extra octaves, gate, **LATCH**. After latch, the next key **retargets the root** without stopping the loop.
 - Held-chord “keys are the pool” arp stays a **separate** later mode (do not collapse into one screen).
-- Pattern + walk run from the engine clock. UI stays off the MIDI hot path.
+- Pattern + walk run on the **jambox-engine** sample clock; UI sends `set_arp` over the control socket only.
+
+Implementation: `crates/jambox-core/src/arp.rs`, UI state `crates/pidi-native/src/arp.rs`, protocol `set_arp` in `jambox-protocol`.
 
 ## Repo / stack
 
 | Piece | Choice |
 |-------|--------|
-| MIDI engine | Rust, ALSA, RT thread |
-| UI | One kiosk process (`midi-tone` today; grows Map mode). Not Chromium/Electron |
-| IPC | Preset file watch now; later Unix socket or shm notify for Map ↔ engine |
-| Deploy | `systemd`: `midi-engine` (RT, when thru needed) + kiosk session autostart |
-| Day-to-day install | Stock Raspberry Pi OS + setup script — **not** a custom image every change |
+| MIDI engine | Rust `midi-engine`, ALSA/midir, RT thread |
+| Jambox engine | Rust `jambox-engine` — audio + clips + arp/seq clocks |
+| UI | **`pidi-native`** (SDL/KMSDRM). Not Chromium/Electron; Tk archived |
+| IPC | Jambox: JSON lines on Unix socket (`jambox-protocol`). Thru: preset file watch + Map hooks to `midi-engine` |
+| Deploy | `systemd`: `jambox-engine` + `pidi-native` always; `midi-engine` when thru/remap needed |
+| Day-to-day install | Stock Raspberry Pi OS + `deploy/setup-pi.sh` — **not** a custom image every change |
 
 ## Development & testing (no SD reflash loop)
 
@@ -577,7 +590,7 @@ flowchart TB
 2. **Test logic on the PC** without the Pi:
    - Pure Rust unit tests for remap, velocity tables, sequencer math, retrigger timing (fake clock).
    - Optional: run the engine on the PC with your USB MIDI devices (`midir` on Windows) to feel channel/CC/velocity; ALSA RT tuning is Linux-only, so this is functional, not final latency sign-off.
-3. **Push to the Pi over the network** — **cross-compile on the PC or cloud-agent VM** (`./deploy/build-pi-bins.sh`) and **commit `dist/armv7/`** so SET→UPDATE can install the engines. SSH `deploy/deploy.sh` still scps `bin/` for LAN deploys. On-device `cargo build` is painfully slow on Pi 2.
+3. **Push to the Pi over the network** — **cross-compile** (`./deploy/build-pi-bins.sh`, default **aarch64**) and **commit `dist/aarch64/`** so SET→UPDATE installs engines without building on the Pi. `python deploy_master.py` / `deploy/deploy.sh` overlay the repo and restart units. Legacy **`dist/armv7`** remains opt-in only.
 4. **On-Pi checks** for what the PC can’t prove: ALSA port names, realtime scheduling, later touch UI / fullscreen.
 
 Optional comfort: **Cursor/VS Code Remote SSH** into the Pi so the editor runs against the device; still no imaging.
@@ -593,12 +606,12 @@ Only when you want “flash SD → boots straight into the MIDI box” without S
 
 Not building this yet. Capture the ladder so we don’t overbuild or forget it when a second box (e.g. brother’s clone) appears.
 
-**Reality check:** daily SSH push (`tools/midi-tone/deploy_pi.py`, `deploy/deploy.sh`) already *is* the update path for a LAN appliance. True “finds the Pi anywhere” OTA is a different product tier. The instrument can stay offline forever; network is only needed **when you choose to update**.
+**Reality check:** daily SSH push (`deploy_master.py`, `deploy/deploy.sh`) already *is* the update path for a LAN appliance. True “finds the Pi anywhere” OTA is a different product tier. The instrument can stay offline forever; network is only needed **when you choose to update**.
 
 | Approach | When | Notes |
 |----------|------|-------|
 | **SSH push (now)** | 1 unit, home LAN | Keep. Highest leverage. |
-| **Kiosk SET → UPDATE (now)** | 1 unit, when online | Opt-in from HOME → SET: CHECK `master`, deploy the whole repo (kiosk + crates + presets + committed `dist/armv7` engines into `bin/`), restart kiosk and engine units. Preserves user data. Needs a GitHub token because the repo is private. Does not cargo-build on the Pi — `master` CI rebuilds `dist/armv7` and commits the ELFs after crate changes. |
+| **Kiosk SET → UPDATE (now)** | 1 unit, when online | Opt-in from SET: CHECK `master`, overlay repo + copy committed **`dist/aarch64`** (or `dist/armv7` on legacy cards) into `bin/`, restart `jambox-engine` / `pidi-native` / `midi-engine`. Preserves `PIDI_DATA_ROOT`. Needs a GitHub token (private repo). CI rebuilds aarch64 ELFs after crate changes ([`.github/workflows/build-pi-bins.yml`](.github/workflows/build-pi-bins.yml)). |
 | **Multi-host deploy list** | 2+ units on LAN | Same script, host list / `.pi-credentials` variants. Small change. |
 | **Golden SD image** | Cloning a box for someone else | Flash once → boots kiosk. Best “gift a unit” path. Not the daily loop. |
 | **Pull-on-boot / timer from Releases** | Hands-off updates when online | Tag release → Pi checks version → download tarball → swap app dir → restart kiosk. Preserve user data. |
@@ -610,37 +623,30 @@ Not building this yet. Capture the ladder so we don’t overbuild or forget it w
 - Optional version stamp in the UI so you know what’s running
 - Updates are opt-in / occasional; offline play stays first-class
 
-**High-leverage slice (shipped):** SET mode in the kiosk checks GitHub `master`, overlays the midi-tone tree without touching user data, and restarts. Host-list deploy + tagged Releases OTA can still wait until there is more than one unit. Full fleet OTA waits until there are more than two units.
+**High-leverage slice (shipped):** SET → UPDATE in **`pidi-native`** checks GitHub `master`, overlays the repo without touching user data, swaps committed engine ELFs, and re-execs the kiosk when `pidi-native` itself changed. Host-list deploy + tagged Releases OTA can still wait until there is more than one unit. Full fleet OTA waits until there are more than two units.
 
 ## OS / hardware
 
-**Compute (today):** Raspberry Pi 2 Model B v1.1. MIDI itself is tiny; the Pi 2 is enough **if we stay disciplined**. Architecture must not assume Pi 2 forever — if audio/FX/sequencer or DSI bring-up hits a wall, same software moves to Pi 4/5.
+**Compute (lab / default):** Raspberry Pi **4 Model B**, **64-bit Bookworm**, **`dist/aarch64`**. See [docs/AARCH64.md](docs/AARCH64.md). Architecture must not assume one board forever, but the Pi 2 era is **legacy** (`dist/armv7` opt-in rebuild only).
 
-**Display (ordered → target):** [BigTreeTech Pi TFT70 V2.1](https://kb-3d.com/store/controllers-displays-drivers/2677-bigtreetech-pi-tft43-tft50-tft70-v21-touchscreen-panel-for-raspberry-pi-pi-2-1734017888380.html) — 7″ DSI panel, **800×480**, **5-point capacitive** (GT911). This replaces the current scrap/resistive HDMI+ADS7846 setup (dropped taps, outdated feel). Investing in the panel is intentional: the jambox is a real instrument surface, not a temporary diagnostic.
+**Display (lab):** [BigTreeTech Pi TFT70 V2.1](https://kb-3d.com/store/controllers-displays-drivers/2677-bigtreetech-pi-tft43-tft50-tft70-v21-touchscreen-panel-for-raspberry-pi-pi-2-1734017888380.html) — 7″ DSI, **800×480**, capacitive **GT911**. `pidi-native` runs KMSDRM fullscreen with **`--touch evdev`** (prefer GT911/FT over legacy ADS7846 when autodetecting).
 
-| | Current (desk) | Target (TFT70 V2.1) |
-|--|----------------|---------------------|
+| | Legacy desk panel | **Lab (TFT70 V2.1)** |
+|--|-------------------|----------------------|
 | Size | ~5″ class | **7″** |
-| Resolution | ~800×480-ish | **800×480** native (UI already ~800×420 + fullscreen) |
-| Video | HDMI (GPIO LCD common) | **DSI** ribbon |
-| Touch | Resistive **ADS7846** (SPI) — bouncey, needs calibrate | **Capacitive GT911** — multi-touch capable, no stylus scrape |
-| Power | Panel-dependent | From Pi DSI (no separate PSU for panel) |
+| Resolution | ~800×480-ish | **800×480** native |
+| Video | HDMI / GPIO | **DSI** |
+| Touch | Resistive ADS7846 (archived scripts) | **Capacitive GT911** — `evdev` in production kiosk |
+| Kiosk | Tk / X11 (archived) | **`pidi-native`** — LightDM stopped/masked for DRM |
 
-### Display / touch bring-up (when the TFT70 arrives)
+### Display / touch notes (TFT70 on Pi 4)
 
 1. **Physical:** DSI cable seated; Pi mounting holes on panel back if using short cable; keep USB MIDI + (optional) powered hub clear of the ribbon.
 2. **OS:** Confirm Raspberry Pi OS sees DSI framebuffer + `GT911` (or equivalent) in `libinput list-devices` / `/proc/bus/input/devices`. Prefer **X11** kiosk path we already use (`raspi-config` → X11) until Wayland touch is proven.
-3. **Touch path:** Stop requiring `enable-gpio-touch.sh` / `calibrate-touch-y.sh` (ADS7846-specific). Capacitance should need little/no libinput matrix; keep those scripts as **legacy** for the old panel only.
-4. **UI:** Keep designing for **800×480 fullscreen**. 7″ at the same pixel grid means **larger physical hit targets** — good for music. Don’t invent a second layout; optional later: slightly larger fonts / pad cells if 7″ feels sparse.
-5. **Tk touch code:** `_mk_touch_btn` currently debounces for ADS7846 bounce (press-only, 180 ms). On GT911, re-tune (likely shorter debounce; still press-to-fire, not click). Do **not** depend on multi-touch gestures for v1 — 5-point is a bonus, not a UX requirement.
-
-#### Later: multi-touch (do not block the Rust engine cutover)
-
-Tk on X11 maps the GT911 to **one pointer** (`ButtonPress-1` / `B1-Motion`). The panel is 5-point capable; Linux already exposes extra contacts as `ABS_MT_SLOT`. Extra Tk bindings will not see finger 2.
-
-When we want two notes on KAOSS (or pitch + FX), add a small **evdev sidecar** that reads `/dev/input` and feeds extra contacts into the app while Tk still draws. Do **not** rewrite the kiosk in pygame/GTK/Qt for this. HOLD remains the one-finger “keep sounding” workaround until that sidecar exists. Three-finger exit gestures are a worse fit than two independent notes.
-6. **Pi 2 risk:** DSI+GT911 is widely used on Pi 3/4/BTT Pi; **verify on Pi 2 on day one**. If DSI/touch is flaky only on Pi 2, that becomes a hardware-upgrade trigger (same app → Pi 4/5), not a product rethink.
-7. **Kiosk:** `kiosk.sh --fullscreen` should fill 800×480 with no letterboxing surprises; fix geometry default `800x420` → `800x480` when we cut over.
+3. **Touch path:** Production uses **`pidi-native --touch evdev`** (Type-B `ABS_MT_*`). ADS7846 calibrate scripts are **legacy** only.
+4. **UI:** Designed for **800×480 fullscreen** on TFT70; native renderer fills the panel (see [docs/index.html](docs/index.html)).
+5. **Multi-touch:** GT911 exposes multiple slots; v1 kiosk uses one contact for performance (HOLD on KAOSS covers “keep sounding”). Optional later: sidecar or evdev fan-in for two-finger KAOSS without rewriting the GLES UI.
+6. **Idle blanking:** Backlight dims after idle timeout; touch **or hardware MIDI** (rate-limited) wakes the panel — see `pidi-native` screensaver notes in [NATIVE_KIOSK.md](NATIVE_KIOSK.md).
 
 ### First use case (concrete I/O)
 
@@ -687,7 +693,7 @@ flowchart LR
 - Touch is reliable under performance (capacitive TFT70 target; no fighting resistive dropouts)
 
 **Remap pillar**
-- Map mode configures thru without a second app
+- Map mode starts/stops thru and picks ports without a second app; full preset/learn UI catches up to CLI
 - Remap feels like a direct cable under UI abuse
 - Drum retrigger (when shipped) rolls without timing flubs
 
