@@ -3876,6 +3876,15 @@ fn draw_kit_repeat(scene: &mut Scene, model: &NativeModel) {
         scene.text_centered(cell, choice.label(), 0xffffff, 2);
     }
 
+    scene.text(24, layout.kit_repeat_offset_cell(0).y - 18, "OFFSET (4=ALT)", 0x83a598);
+    let cur_off = model.edit_drum_repeat_offset();
+    for index in 0..8u8 {
+        let cell = layout.kit_repeat_offset_cell(index as usize);
+        let active = cur_off == index;
+        scene.fill_rect(cell, if active { 0xb16286 } else { 0x3c3836 });
+        scene.text_centered(cell, &index.to_string(), 0xffffff, 2);
+    }
+
     scene.fill_rect(
         layout.kit_repeat_lock_row(),
         if model.drum_repeat_lock {
@@ -3889,7 +3898,7 @@ fn draw_kit_repeat(scene: &mut Scene, model: &NativeModel) {
         if model.drum_repeat_lock {
             "LOCK ON — tap a pad to start/stop on the grid"
         } else {
-            "HOLD — keep a pad down to repeat · LOCK latches it"
+            "HOLD — keep a pad down · OFFSET 4 alternates vs 0"
         },
         if model.drum_repeat_lock {
             0x1d2021

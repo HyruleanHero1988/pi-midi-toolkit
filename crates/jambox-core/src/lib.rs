@@ -138,8 +138,9 @@ pub use kaoss::{
     KAOSS_SCALES, MAX_TOUCH_VOICES, NOTE_NAMES, PITCH_BEND_RANGE_SEMIS,
 };
 pub use repeat::{
-    hw_repeat_owner, note_from_hw_repeat_owner, RepeatDivision, RepeatEvent, RepeatRack,
-    HW_REPEAT_OWNER_BASE, MAX_REPEAT_EVENTS_PER_BLOCK, MAX_REPEAT_LANES,
+    first_phased_frame, hw_repeat_owner, note_from_hw_repeat_owner, phase_shift_samples,
+    RepeatDivision, RepeatEvent, RepeatRack, HW_REPEAT_OWNER_BASE, MAX_REPEAT_EVENTS_PER_BLOCK,
+    MAX_REPEAT_LANES, REPEAT_OFFSET_STEPS,
 };
 pub use seq_cue::SeqCueClick;
 pub use track_preview::TrackPreview;

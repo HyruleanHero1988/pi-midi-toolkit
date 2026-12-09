@@ -291,6 +291,8 @@ pub enum Command {
         note: u8,
         velocity: u8,
         division: RepeatDivision,
+        /// Phase notch 0..7 within one division (4 = opposite / alternate).
+        offset: u8,
     },
     StopRepeat {
         owner: u32,

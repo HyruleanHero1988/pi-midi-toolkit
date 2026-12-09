@@ -373,9 +373,12 @@ pub enum Request {
     /// 1 = 1/4, 2 = 1/8, 3 = 1/8T, 4 = 1/16, 5 = legacy (→ 1/8), 6 = 1/2, 7 = 1.
     /// `latch` keeps the
     /// grid running after the pad is released.
+    /// `offsets[i]`: phase notch 0..7 within one division (4 = opposite phase).
     DrumRepeat {
         slots: [u8; 16],
         latch: bool,
+        #[serde(default)]
+        offsets: [u8; 16],
     },
     /// SEQ loop-start sine click (playback only; not recorded in clips).
     SeqCueBeep {

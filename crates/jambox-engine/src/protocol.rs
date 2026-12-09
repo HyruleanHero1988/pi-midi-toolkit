@@ -292,6 +292,8 @@ pub enum Request {
     DrumRepeat {
         slots: [u8; 16],
         latch: bool,
+        #[serde(default)]
+        offsets: [u8; 16],
     },
     SeqCueBeep {
         enabled: bool,
@@ -714,6 +716,7 @@ pub enum Decoded {
     DrumRepeat {
         slots: [u8; 16],
         latch: bool,
+        offsets: [u8; 16],
     },
     /// Relay a UI automation action to every connected client.
     Ui {
@@ -1176,7 +1179,15 @@ pub fn decode(request: Request) -> Result<Decoded, String> {
             stick_x_range,
             stick_y_range,
         },
-        Request::DrumRepeat { slots, latch } => Decoded::DrumRepeat { slots, latch },
+        Request::DrumRepeat {
+            slots,
+            latch,
+            offsets,
+        } => Decoded::DrumRepeat {
+            slots,
+            latch,
+            offsets,
+        },
         Request::Ui { action } => Decoded::Ui { action },
         Request::SeqCueBeep { enabled } => Decoded::Command(Command::SetSeqCueBeep { enabled }),
         Request::SetArp {
@@ -1611,9 +1622,14 @@ mod tests {
             r#"{"cmd":"drum_repeat","slots":[1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"latch":true}"#,
         );
         match d {
-            Decoded::DrumRepeat { slots, latch } => {
+            Decoded::DrumRepeat {
+                slots,
+                latch,
+                offsets,
+            } => {
                 assert_eq!(slots[0], 1);
                 assert!(latch);
+                assert_eq!(offsets, [0u8; 16]);
             }
             _ => panic!("wrong decode"),
         }

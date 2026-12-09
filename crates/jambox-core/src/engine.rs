@@ -1645,6 +1645,7 @@ impl JamboxEngine {
                 note,
                 velocity,
                 division,
+                offset,
             } => {
                 // Grid-locked repeat: the first hit waits for the next division
                 // line unless the press is already (just after) on it.
@@ -1655,6 +1656,7 @@ impl JamboxEngine {
                         note,
                         velocity,
                         division,
+                        offset,
                         absolute_frame,
                         &self.transport,
                     );
@@ -1674,6 +1676,7 @@ impl JamboxEngine {
                         note,
                         velocity,
                         division,
+                        offset,
                         absolute_frame,
                         &self.transport,
                     );
@@ -4019,6 +4022,7 @@ mod tests {
                 note: 36,
                 velocity: 110,
                 division: crate::RepeatDivision::Quarter,
+                offset: 0,
             })],
             &mut midi,
         );
@@ -5415,6 +5419,7 @@ mod tests {
                 note: 50,
                 velocity: 110,
                 division: RepeatDivision::Sixteenth,
+                offset: 0,
             },
         );
         apply_now(&mut e, Command::StopAllRepeats);

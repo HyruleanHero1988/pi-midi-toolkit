@@ -441,6 +441,9 @@ pub struct SessionState {
     /// `RepeatDivisionChoice::as_slot`). Missing in old sessions → all off.
     #[serde(default)]
     pub drum_repeat: Vec<u8>,
+    /// Per kit-voice repeat phase offset 0..7. Missing → all zero (on-grid).
+    #[serde(default)]
+    pub drum_repeat_offset: Vec<u8>,
     /// Touch-drawn FM graph the user saved. Missing in old sessions → none.
     /// Kept so an older file still loads; new saves live in `fm_patches`.
     #[serde(default)]
@@ -761,6 +764,7 @@ impl Default for SessionState {
             midi_aftertouch: default_midi_aftertouch(),
             drum_repeat_lock: false,
             drum_repeat: Vec::new(),
+            drum_repeat_offset: Vec::new(),
             fm_user: None,
             fm_patches: Vec::new(),
             fm_width: 0.0,
