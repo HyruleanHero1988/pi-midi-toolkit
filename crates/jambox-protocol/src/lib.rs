@@ -459,6 +459,7 @@ pub enum FxTargetSpec {
     Voice { index: u16 },
     Drum { index: u8 },
     DrumGroup,
+    Mic,
     Bus,
     Clip { slot: u8 },
 }

@@ -257,6 +257,8 @@ pub struct JamboxEngine {
     voice_fx: Vec<FxUnit>,
     drum_fx: Vec<FxUnit>,
     drum_group_fx: FxUnit,
+    /// Capture insert — drive/delay/reverb on the mic before it hits the master sum.
+    mic_fx: FxUnit,
     bus_fx: FxUnit,
     punch: [PunchRack; PunchSource::COUNT],
     clip_fx: Vec<FxUnit>,
@@ -463,6 +465,7 @@ impl JamboxEngine {
             voice_fx,
             drum_fx,
             drum_group_fx: FxUnit::new(sr),
+            mic_fx: FxUnit::new(sr),
             bus_fx: FxUnit::new(sr),
             punch: new_punch_racks(sr),
             clip_fx: (0..MAX_CLIPS).map(|_| FxUnit::new(sr)).collect(),
@@ -692,6 +695,9 @@ impl JamboxEngine {
         let group = self.drum_group_fx.params();
         self.drum_group_fx = FxUnit::new(sr);
         self.drum_group_fx.set_params(group);
+        let mic = self.mic_fx.params();
+        self.mic_fx = FxUnit::new(sr);
+        self.mic_fx.set_params(mic);
         let bus = self.bus_fx.params();
         self.bus_fx = FxUnit::new(sr);
         self.bus_fx.set_params(bus);
@@ -766,6 +772,7 @@ impl JamboxEngine {
                 .map(|f| f.params())
                 .unwrap_or_default(),
             FxTarget::DrumGroup => self.drum_group_fx.params(),
+            FxTarget::Mic => self.mic_fx.params(),
             FxTarget::Bus => self.bus_fx.params(),
             FxTarget::Clip(i) => self
                 .clip_fx
@@ -1019,6 +1026,7 @@ impl JamboxEngine {
             voice_fx,
             drum_fx,
             drum_group_fx,
+            mic_fx,
             bus_fx,
             punch,
             clip_fx,
@@ -1313,6 +1321,18 @@ impl JamboxEngine {
                 stereo_r[idx] = ir;
             }
         }
+        // Mic insert (drive / reverb / …) before punch + sum — same place as drum_group_fx.
+        if !mic_fx.params().is_bypassed() {
+            mic_fx.process(&mut group_buf[..n]);
+            // Keep the stereo capture path in sync when punch is idle (passthrough).
+            for i in 0..n {
+                let idx = off + i;
+                if idx < stereo_l.len() {
+                    stereo_l[idx] = group_buf[i];
+                    stereo_r[idx] = group_buf[i];
+                }
+            }
+        }
         punch[PunchSource::Mic as usize].process(&mut group_buf[..n], bpm);
         let mic_idle = punch[PunchSource::Mic as usize].is_idle();
         for i in 0..n {
@@ -1545,6 +1565,7 @@ impl JamboxEngine {
                     fx.reset();
                 }
                 self.drum_group_fx.reset();
+                self.mic_fx.reset();
                 self.bus_fx.reset();
                 for rack in self.punch.iter_mut() {
                     rack.reset();
@@ -2300,6 +2321,7 @@ impl JamboxEngine {
             FxTarget::Voice(i) => self.voice_fx.get_mut(i as usize),
             FxTarget::Drum(i) => self.drum_fx.get_mut(i as usize),
             FxTarget::DrumGroup => Some(&mut self.drum_group_fx),
+            FxTarget::Mic => Some(&mut self.mic_fx),
             FxTarget::Bus => Some(&mut self.bus_fx),
             FxTarget::Clip(i) => self.clip_fx.get_mut(i as usize),
         };
@@ -3294,6 +3316,42 @@ mod tests {
         assert!((e.fx_params(FxTarget::Drum(0)).delay_mix - 0.7).abs() < 1e-6);
         assert_eq!(e.fx_params(FxTarget::Bus).delay_mix, 0.0);
         assert_eq!(e.fx_params(FxTarget::Voice(0)).delay_mix, 0.0);
+    }
+
+    #[test]
+    fn mic_fx_insert_is_independent_of_voice_and_bus() {
+        let mut e = engine();
+        let mut out = vec![0.0f32; 64];
+        let mut midi = MidiOutSink::new();
+        e.render(
+            &mut out,
+            &[
+                ScheduledCommand::now(Command::SetFx {
+                    target: FxTarget::Mic,
+                    param: FxParam::Drive,
+                    value: 0.8,
+                }),
+                ScheduledCommand::now(Command::SetFx {
+                    target: FxTarget::Mic,
+                    param: FxParam::ReverbMix,
+                    value: 0.55,
+                }),
+                ScheduledCommand::now(Command::SetFx {
+                    target: FxTarget::Voice(0),
+                    param: FxParam::ReverbMix,
+                    value: 0.9,
+                }),
+            ],
+            &mut midi,
+        );
+        assert!((e.fx_params(FxTarget::Mic).drive - 0.8).abs() < 1e-6);
+        assert!((e.fx_params(FxTarget::Mic).reverb_mix - 0.55).abs() < 1e-6);
+        assert_eq!(e.fx_params(FxTarget::Bus).drive, 0.0);
+        assert_eq!(e.fx_params(FxTarget::Bus).reverb_mix, 0.0);
+        assert_eq!(e.fx_params(FxTarget::Voice(0)).drive, 0.0);
+        assert!((e.fx_params(FxTarget::Voice(0)).reverb_mix - 0.9).abs() < 1e-6);
+        // Defaults stay dry until armed.
+        assert_eq!(e.input_level(), 0.0);
     }
 
     #[test]

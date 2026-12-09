@@ -268,6 +268,14 @@ impl Outbox {
         });
     }
 
+    pub fn fx_mic(&mut self, param: &str, value: f32) {
+        self.reliable.push_back(Request::Fx {
+            target: jambox_protocol::FxTargetSpec::Mic,
+            param: param.to_string(),
+            value,
+        });
+    }
+
     pub fn fx_clip(&mut self, slot: u8, param: &str, value: f32) {
         self.reliable.push_back(Request::Fx {
             target: jambox_protocol::FxTargetSpec::Clip { slot },

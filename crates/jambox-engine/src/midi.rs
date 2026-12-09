@@ -64,6 +64,7 @@ pub const FX_VOICE: u8 = 0;
 pub const FX_DRUM: u8 = 1;
 pub const FX_DRUM_GROUP: u8 = 2;
 pub const FX_BUS: u8 = 3;
+pub const FX_MIC: u8 = 4;
 
 #[derive(Debug, thiserror::Error)]
 pub enum MidiError {
@@ -477,6 +478,7 @@ impl MidiMap {
                     "drum" => FX_DRUM,
                     "drums" | "drum_group" => FX_DRUM_GROUP,
                     "bus" => FX_BUS,
+                    "mic" => FX_MIC,
                     _ => FX_VOICE,
                 };
                 self.set_fx(kind, fx_index);
@@ -490,6 +492,7 @@ impl MidiMap {
             FX_DRUM => FxTarget::Drum(self.fx_index.load(Ordering::Relaxed) as u8),
             FX_DRUM_GROUP => FxTarget::DrumGroup,
             FX_BUS => FxTarget::Bus,
+            FX_MIC => FxTarget::Mic,
             _ => FxTarget::Voice(self.fx_index.load(Ordering::Relaxed)),
         }
     }
