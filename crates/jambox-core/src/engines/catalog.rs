@@ -40,6 +40,9 @@ pub const CLIPPER_WAVE_PARAM_LABELS: [&'static str; 8] =
 pub const CLIPPER_JUNO_PARAM_LABELS: [&'static str; 8] =
     ["WAVE", "PW", "SUB", "NOIS", "HPF", "CUT", "RES", "CHOR"];
 
+pub const CLIPPER_VPS_PARAM_LABELS: [&'static str; 8] =
+    ["D", "V", "VENV", "OSC2", "CUT", "RES", "DTN", "SUB"];
+
 #[derive(Debug, Clone, Copy)]
 pub struct ClipperEngineCatalogEntry {
     pub id: ClipperEngineId,
@@ -70,7 +73,7 @@ pub const CLIPPER_ENGINE_CATALOG: [ClipperEngineCatalogEntry; 23] = [
     entry(ClipperEngineId::Acid, 14, "ACID", "Done"),
     entry(ClipperEngineId::Strings, 15, "STRINGS", "Done"),
     entry(ClipperEngineId::Macro, 16, "MACRO", "Large — Plaits-style"),
-    entry(ClipperEngineId::Vps, 17, "VPS", "Large — phaseshaping"),
+    entry(ClipperEngineId::Vps, 17, "VPS", "Done"),
     entry(ClipperEngineId::Terrain, 18, "TERRAIN", "Large — 2D terrain"),
     entry(ClipperEngineId::Fmx, 19, "FMX", "XL — 6-op routing"),
     entry(ClipperEngineId::Wseq, 20, "WSEQ", "Large — wave seq"),
@@ -104,6 +107,7 @@ const fn entry(
                 | ClipperEngineId::Trio
                 | ClipperEngineId::Wave
                 | ClipperEngineId::Juno
+                | ClipperEngineId::Vps
         ),
         effort_note,
     }
