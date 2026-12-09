@@ -589,9 +589,36 @@ pub fn build(model: &NativeModel) -> Scene {
         }
         apply_content_shift(&mut scene, model.ui_shift, crate::layout::HUD_H);
     }
+    if model.master_vol_open && !model.screensaver_active() && !model.power_menu_open {
+        draw_master_vol_panel(&mut scene, model);
+    }
     draw_power_warn(&mut scene, model);
     let _ = (SCREEN_W, SCREEN_H);
     scene
+}
+
+fn draw_master_vol_panel(scene: &mut Scene, model: &NativeModel) {
+    let layout = model.layout;
+    let panel = layout.master_vol_panel();
+    scene.fill_rect(panel, 0x1d2021);
+    scene.button(layout.master_vol_done(), 0x504945);
+    scene.text_centered(layout.master_vol_done(), "DONE", 0xffffff, 2);
+    draw_column_slider(
+        scene,
+        layout.master_vol_slider(),
+        "VOL",
+        model.master_level.clamp(0.0, 1.0),
+        if model.master_muted { 0x9d0006 } else { 0x689d6a },
+        2,
+    );
+    let mute = layout.master_vol_mute();
+    scene.button(mute, if model.master_muted { 0x9d0006 } else { 0x3c3836 });
+    scene.text_centered(
+        mute,
+        if model.master_muted { "UNMUTE" } else { "MUTE" },
+        0xfbf1c7,
+        2,
+    );
 }
 
 fn apply_content_shift(scene: &mut Scene, shift: (i32, i32), hud_h: i32) {
@@ -964,6 +991,22 @@ fn draw_chrome(scene: &mut Scene, model: &NativeModel) {
     let (rec_label, rec_bg) = model.seq.chrome_rec_label();
     scene.button(rec, rec_bg);
     scene.text_centered(rec, rec_label, 0xffffff, 2);
+
+    let vol = layout.nav_master_vol();
+    let vol_bg = if model.master_vol_open {
+        0x458588
+    } else if model.master_muted {
+        0x9d0006
+    } else {
+        0x3c3836
+    };
+    scene.button(vol, vol_bg);
+    scene.text_centered(
+        vol,
+        if model.master_muted { "MUTE" } else { "VOL" },
+        0xffffff,
+        2,
+    );
 
         for (i, mode) in JAM_MODES.iter().enumerate() {
         let cell = layout.nav_jam(i);

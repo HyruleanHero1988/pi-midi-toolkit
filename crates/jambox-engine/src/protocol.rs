@@ -759,6 +759,8 @@ fn parse_synth_param(name: &str) -> Option<SynthParam> {
         "morph" => SynthParam::Morph,
         "tone" => SynthParam::Tone,
         "level" => SynthParam::Level,
+        "master_level" => SynthParam::MasterLevel,
+        "master_mute" => SynthParam::MasterMute,
         "attack" => SynthParam::Attack,
         "decay" => SynthParam::Decay,
         "sustain_level" => SynthParam::SustainLevel,

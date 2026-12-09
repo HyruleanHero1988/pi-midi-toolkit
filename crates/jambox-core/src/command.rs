@@ -83,6 +83,10 @@ pub enum SynthParam {
     DrumLevel,
     /// 0..1 mic / line trim onto the master bus (0 = muted, safe default).
     InputLevel,
+    /// 0..1 global software master (post-mix, after DJ). Independent of per-source LEVEL.
+    MasterLevel,
+    /// 0 = unmuted, 1 = muted. Startup defaults unmuted at 30% master level.
+    MasterMute,
     /// 0..1 left/right sweep (0 = hard left, 0.5 = center, 1 = hard right).
     Sweep,
     /// 0..1 wavetable stereo width. 0 = dual-mono, 1 = A/B split + keyboard pan.

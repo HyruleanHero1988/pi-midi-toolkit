@@ -284,6 +284,9 @@ pub struct JamboxEngine {
 
     tone: f32,
     level: f32,
+    /// Global software master (0..1), applied after synth bus + DJ.
+    master_level: f32,
+    master_muted: bool,
     drum_level: f32,
     /// Mic / line gain. Starts at 0 so a hot USB mic cannot feedback until armed.
     input_level: f32,
@@ -511,6 +514,8 @@ impl JamboxEngine {
             ),
             tone: 1.0,
             level: 1.0,
+            master_level: 0.30,
+            master_muted: false,
             drum_level: 1.0,
             input_level: 0.0,
             sweep: 0.5,
@@ -1407,6 +1412,22 @@ impl JamboxEngine {
                 }
             }
         }
+        // Global software master — last stage so keys, mic, DJ, and preview share it.
+        let master = if self.master_muted {
+            0.0
+        } else {
+            self.master_level.clamp(0.0, 1.0).powi(2)
+        };
+        if master < 0.999 {
+            for i in 0..n {
+                out[i] *= master;
+                let idx = off + i;
+                if idx < stereo_l.len() {
+                    stereo_l[idx] *= master;
+                    stereo_r[idx] *= master;
+                }
+            }
+        }
     }
 
     fn apply(
@@ -2100,6 +2121,8 @@ impl JamboxEngine {
             SynthParam::Morph => self.bank.set_morph(unit),
             SynthParam::Tone => self.tone = unit,
             SynthParam::Level => self.level = unit,
+            SynthParam::MasterLevel => self.master_level = unit,
+            SynthParam::MasterMute => self.master_muted = unit >= 0.5,
             SynthParam::Attack => {
                 self.attack_sec = map_exp_time(unit, ATTACK_SEC_MIN, ATTACK_SEC_MAX)
             }
@@ -5545,5 +5568,55 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn master_mute_silences_post_mix_output() {
+        let mut e = engine();
+        apply_now(
+            &mut e,
+            Command::SetSynth {
+                param: SynthParam::MasterMute,
+                value: 0.0,
+            },
+        );
+        apply_now(
+            &mut e,
+            Command::SetSynth {
+                param: SynthParam::MasterLevel,
+                value: 1.0,
+            },
+        );
+        apply_now(
+            &mut e,
+            Command::SetSynth {
+                param: SynthParam::Level,
+                value: 1.0,
+            },
+        );
+        let mut out = vec![0.0f32; 2048];
+        let mut midi = MidiOutSink::new();
+        e.render(
+            &mut out,
+            &[ScheduledCommand::now(Command::NoteOn {
+                channel: 0,
+                note: 60,
+                velocity: 120,
+            })],
+            &mut midi,
+        );
+        let live = peak(&out);
+        assert!(live > 1e-3, "unmuted master should pass audio, peak {live}");
+
+        apply_now(
+            &mut e,
+            Command::SetSynth {
+                param: SynthParam::MasterMute,
+                value: 1.0,
+            },
+        );
+        out.fill(0.0);
+        e.render(&mut out, &[], &mut midi);
+        assert_eq!(peak(&out), 0.0, "muted master must silence the bus");
     }
 }
