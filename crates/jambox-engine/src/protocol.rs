@@ -270,6 +270,14 @@ pub enum Request {
         #[serde(default)]
         entries: Vec<jambox_protocol::CcMapWire>,
     },
+    VelocityMode {
+        #[serde(default)]
+        mode: String,
+        #[serde(default)]
+        floor: u8,
+        #[serde(default)]
+        ceiling: u8,
+    },
     /// Scale mode: snap keybed notes into `mask` above `root` (C major if missing).
     ScaleLock {
         on: bool,
@@ -692,6 +700,11 @@ pub enum Decoded {
     },
     CcMap {
         entries: Vec<jambox_protocol::CcMapWire>,
+    },
+    VelocityMode {
+        mode: String,
+        floor: u8,
+        ceiling: u8,
     },
     ScaleLock {
         on: bool,
@@ -1173,6 +1186,15 @@ pub fn decode(request: Request) -> Result<Decoded, String> {
         Request::FullVel { on } => Decoded::FullVel { on },
         Request::Transpose { semitones } => Decoded::Transpose { semitones },
         Request::CcMap { entries } => Decoded::CcMap { entries },
+        Request::VelocityMode {
+            mode,
+            floor,
+            ceiling,
+        } => Decoded::VelocityMode {
+            mode,
+            floor,
+            ceiling,
+        },
         Request::ScaleLock { on, root, mask } => Decoded::ScaleLock { on, root, mask },
         Request::KaossYRange { bend_semis, vel_min, vel_max } => Decoded::KaossYRange {
             bend_semis,

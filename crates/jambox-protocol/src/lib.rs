@@ -354,6 +354,15 @@ pub enum Request {
         #[serde(default)]
         entries: Vec<CcMapWire>,
     },
+    /// Velocity transform: pass / full / clamp / soft / hard.
+    VelocityMode {
+        #[serde(default)]
+        mode: String,
+        #[serde(default)]
+        floor: u8,
+        #[serde(default)]
+        ceiling: u8,
+    },
     /// Scale mode: snap keybed notes (not drum pads) to the nearest note in a
     /// scale. `mask` bit `i` = semitone `i` above `root` is in the scale.
     /// Missing fields → C major.

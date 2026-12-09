@@ -554,6 +554,14 @@ pub fn handle_line(
             );
             Response::Ok
         }
+        Ok(Decoded::VelocityMode {
+            mode,
+            floor,
+            ceiling,
+        }) => {
+            map.set_velocity_mode(&mode, floor, ceiling);
+            Response::Ok
+        }
         Ok(Decoded::KaossYRange { bend_semis, vel_min, vel_max }) => {
             jambox_core::set_kaoss_y_range(bend_semis, vel_min, vel_max);
             Response::Ok

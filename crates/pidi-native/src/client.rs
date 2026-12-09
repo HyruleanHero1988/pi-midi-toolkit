@@ -449,6 +449,25 @@ impl Outbox {
         });
     }
 
+    pub fn velocity_config(&mut self, cfg: &midi_core::VelocityConfig) {
+        let (mode, floor, ceiling) = match cfg {
+            midi_core::VelocityConfig::PassThrough => ("pass", 0, 127),
+            midi_core::VelocityConfig::AlwaysFull => ("full", 0, 127),
+            midi_core::VelocityConfig::Clamp { floor, ceiling } => ("clamp", *floor, *ceiling),
+            midi_core::VelocityConfig::Curve { table }
+                if table.get(64).copied().unwrap_or(64) < 64 =>
+            {
+                ("soft", 0, 127)
+            }
+            midi_core::VelocityConfig::Curve { .. } => ("hard", 0, 127),
+        };
+        self.reliable.push_back(Request::VelocityMode {
+            mode: mode.into(),
+            floor,
+            ceiling,
+        });
+    }
+
     pub fn kaoss_y_range(&mut self, bend_semis: u8, vel_min: u8, vel_max: u8) {
         self.reliable.push_back(Request::KaossYRange {
             bend_semis,
