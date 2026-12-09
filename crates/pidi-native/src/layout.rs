@@ -183,6 +183,8 @@ pub enum Hit {
     FmRecipe(usize),
     FmOp(usize),
     FmSlider(usize),
+    /// Tap the label band on LOVE knobs K1–K4 to cycle the assignable target.
+    FmLoveLabel(usize),
     BrSlider(usize),
     EngPrev,
     EngNext,
@@ -2690,9 +2692,14 @@ impl Layout {
         }
     }
 
-    /// Clang-ratio readout under the RATIO track, one column wide.
+    /// Clang-ratio readout under a LOVE knob column (when that knob is RATIO).
     pub fn fm_ratio_readout(&self) -> Rect {
-        let track = self.fm_slider_track(0);
+        self.fm_ratio_readout_at(0)
+    }
+
+    /// Clang-ratio readout under LOVE knob `index` (0..3).
+    pub fn fm_ratio_readout_at(&self, index: usize) -> Rect {
+        let track = self.fm_slider_track(index.min(3));
         Rect {
             x: track.x,
             y: track.y + track.h + 4,
@@ -3883,6 +3890,12 @@ impl Layout {
         }
         if self.fm_graph().contains(px, py) {
             return Hit::FmGraphBg;
+        }
+        // Label band on K1–K4 cycles the L-O-V-E assignment (before the fader).
+        for index in 0..4 {
+            if self.fm_slider_label(index).contains(px, py) {
+                return Hit::FmLoveLabel(index);
+            }
         }
         for index in 0..Self::FM_SLIDER_COUNT {
             if self.fm_slider(index).contains(px, py) {
@@ -6250,6 +6263,11 @@ mod tests {
         assert_eq!(
             layout.hit(UiMode::Fm, slider.x + 4, slider.y + slider.h / 2),
             Hit::FmSlider(0)
+        );
+        let label = layout.fm_slider_label(0);
+        assert_eq!(
+            layout.hit(UiMode::Fm, label.x + 4, label.y + 4),
+            Hit::FmLoveLabel(0)
         );
         let (ax, ay) = layout.fm_op_center(0);
         assert_eq!(layout.hit(UiMode::Fm, ax, ay), Hit::FmOp(0));

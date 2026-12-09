@@ -425,6 +425,10 @@ pub struct NativeModel {
     pub fm_ops: [jambox_core::FmOpParams; jambox_core::FM_OP_COUNT],
     pub fm_matrix: [[f32; jambox_core::FM_OP_COUNT]; jambox_core::FM_OP_COUNT],
     pub fm_params: [f32; 4],
+    /// Assignable targets for MIDI/UI LOVE knobs K1–K4 (see `session::FmLoveTarget`).
+    pub fm_love_knobs: [session::FmLoveTarget; 4],
+    /// Last drawn/touched FM matrix link; LOVE knobs set to Link edit this wire.
+    fm_link_focus: Option<(usize, usize)>,
     /// FM WIDTH slider (global, not per-op). 0 = dual mono (old sound).
     pub fm_width: f32,
     /// FM mono toggle (last-note-wins legato) and GLIDE slider (0..1).
@@ -933,6 +937,8 @@ impl NativeModel {
                 fm_patch.ops[3].fold,
                 fm_patch.ops[3].env,
             ],
+            fm_love_knobs: session::default_fm_love_knobs(),
+            fm_link_focus: None,
             fm_user_live: false,
             melody_fm: false,
             melody_br: false,
@@ -3863,6 +3869,8 @@ impl NativeModel {
         self.fm_width = s.fm_width.clamp(0.0, 1.0);
         self.fm_mono = s.fm_mono;
         self.fm_glide = s.fm_glide.clamp(0.0, 1.0);
+        self.fm_love_knobs = s.fm_love_knobs;
+        self.fm_link_focus = None;
         if self.fm_patches.is_empty() {
             if let Some(old) = s.fm_user {
                 self.fm_patches.push(session::FmNamedPatch {
@@ -4078,6 +4086,7 @@ impl NativeModel {
             fm_width: self.fm_width,
             fm_mono: self.fm_mono,
             fm_glide: self.fm_glide,
+            fm_love_knobs: self.fm_love_knobs,
             wave_signals: self.wave_signals,
             wave_sub_hz: self.wave_sub_hz,
             home_tiles: self
@@ -5726,6 +5735,10 @@ impl NativeModel {
             Hit::FmUser => {
                 self.tap_ui(slot, id, gesture, px, py);
                 self.open_fm_patches();
+            }
+            Hit::FmLoveLabel(index) => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.cycle_fm_love_knob(index, outbox);
             }
             Hit::FmSlider(index) => {
                 let now = Instant::now();
@@ -8132,8 +8145,47 @@ impl NativeModel {
         match index {
             4 => self.fm_width,
             5 => self.fm_glide,
-            i if i < Layout::FM_SLIDER_COUNT => self.fm_params[i],
+            i if i < 4 => self.fm_love_value(i),
             _ => 0.0,
+        }
+    }
+
+    /// Live value for LOVE knob `index` (0..3) based on its assigned target.
+    pub fn fm_love_value(&self, index: usize) -> f32 {
+        let target = self.fm_love_knobs[index % 4];
+        match target {
+            session::FmLoveTarget::Morph => self.synth_params[0],
+            session::FmLoveTarget::Fold => self.fm_ops[self.fm_selected].fold,
+            session::FmLoveTarget::Link => {
+                let (from, to) = self.resolve_fm_link_focus();
+                self.fm_matrix[from][to]
+            }
+            session::FmLoveTarget::Wide => self.fm_width,
+            session::FmLoveTarget::Clang => self.fm_ops[self.fm_selected].ratio,
+            session::FmLoveTarget::Hit => self.fm_ops[self.fm_selected].env,
+            session::FmLoveTarget::Tail => self.fm_ops[self.fm_selected].audio,
+        }
+    }
+
+    fn resolve_fm_link_focus(&self) -> (usize, usize) {
+        if let Some(pair) = self.fm_link_focus {
+            return pair;
+        }
+        let src = self.fm_selected % jambox_core::FM_OP_COUNT;
+        let mut best = (src, src);
+        let mut best_amt = -1.0f32;
+        for dst in 0..jambox_core::FM_OP_COUNT {
+            let amt = self.fm_matrix[src][dst];
+            if amt > best_amt {
+                best_amt = amt;
+                best = (src, dst);
+            }
+        }
+        if best_amt > 0.02 {
+            best
+        } else {
+            // No wire yet: default focus is selected → carrier D.
+            (src, 3)
         }
     }
 
@@ -8307,9 +8359,6 @@ impl NativeModel {
         self.mark_dirty();
     }
 
-    const FM_PARAM_NAMES: [&'static str; 4] = ["fm_clang", "fm_tail", "fm_bright", "fm_hit"];
-    const FM_PARAM_LABELS: [&'static str; 4] = ["RATIO", "OUT", "FOLD", "ENV"];
-
     pub fn fm_patch(&self) -> jambox_core::FmPatch {
         jambox_core::FmPatch {
             ops: self.fm_ops,
@@ -8330,8 +8379,10 @@ impl NativeModel {
     }
 
     fn sync_fm_sliders_from_op(&mut self) {
-        let op = self.fm_ops[self.fm_selected];
-        self.fm_params = [op.ratio, op.audio, op.fold, op.env];
+        // Keep the legacy `fm_params` cache aligned for knobs still on op targets.
+        for i in 0..4 {
+            self.fm_params[i] = self.fm_love_value(i);
+        }
     }
 
     fn apply_fm_patch(&mut self, index: usize) {
@@ -8664,6 +8715,7 @@ impl NativeModel {
         self.remember_fm();
         let amount = amount.clamp(0.25, 0.95);
         self.fm_matrix[from][to] = amount;
+        self.fm_link_focus = Some((from, to));
         self.fm_user_live = false;
         self.fm_user_index = None;
         outbox.synth("fm_connect", jambox_core::pack_fm_link(from, to, amount));
@@ -8688,6 +8740,9 @@ impl NativeModel {
         }
         self.remember_fm();
         self.fm_matrix[from][to] = 0.0;
+        if self.fm_link_focus == Some((from, to)) {
+            self.fm_link_focus = None;
+        }
         self.fm_user_live = false;
         self.fm_user_index = None;
         self.push_fm_params(outbox);
@@ -8708,6 +8763,7 @@ impl NativeModel {
         self.fm_user_live = false;
         self.fm_user_index = None;
         self.fm_matrix = [[0.0; jambox_core::FM_OP_COUNT]; jambox_core::FM_OP_COUNT];
+        self.fm_link_focus = None;
         outbox.synth("fm_clear", 1.0);
         self.status_line = "links cleared".into();
         self.mark_dirty();
@@ -8899,23 +8955,79 @@ impl NativeModel {
             self.mark_dirty();
             return;
         }
+        self.set_fm_love_unit(index, value, outbox);
+    }
+
+    /// Cycle LOVE knob `index` (0..3) through assignable targets. Tap the label.
+    fn cycle_fm_love_knob(&mut self, index: usize, outbox: &mut Outbox) {
+        let index = index % 4;
+        let next = self.fm_love_knobs[index].next();
+        self.fm_love_knobs[index] = next;
+        self.fm_params[index] = self.fm_love_value(index);
+        let _ = outbox;
+        self.status_line = format!("K{} → {}", index + 1, next.title());
+        self.mark_dirty();
+    }
+
+    fn set_fm_love_unit(&mut self, index: usize, value: f32, outbox: &mut Outbox) {
+        let index = index % 4;
+        let value = value.clamp(0.0, 1.0);
         self.fm_params[index] = value;
-        let op = &mut self.fm_ops[self.fm_selected];
-        match index {
-            0 => op.ratio = value,
-            1 => op.audio = value,
-            2 => op.fold = value,
-            _ => op.env = value,
+        match self.fm_love_knobs[index] {
+            session::FmLoveTarget::Morph => {
+                self.synth_params[0] = value;
+                outbox.synth("morph", value);
+                self.sync_wave_bank();
+                self.status_line = format!("MORPH {:.2}", value);
+            }
+            session::FmLoveTarget::Fold => {
+                self.fm_ops[self.fm_selected].fold = value;
+                outbox.synth("fm_op", self.fm_selected as f32);
+                outbox.synth("fm_bright", value);
+                self.status_line = format!("FOLD {:.2}", value);
+            }
+            session::FmLoveTarget::Link => {
+                let (from, to) = self.resolve_fm_link_focus();
+                self.fm_link_focus = Some((from, to));
+                self.fm_matrix[from][to] = value;
+                self.fm_user_live = false;
+                self.fm_user_index = None;
+                outbox.synth("fm_connect", jambox_core::pack_fm_link(from, to, value));
+                self.status_line = if from == to {
+                    format!("{} fb {:.2}", jambox_core::OP_NAMES[from], value)
+                } else {
+                    format!(
+                        "{}→{} {:.2}",
+                        jambox_core::OP_NAMES[from],
+                        jambox_core::OP_NAMES[to],
+                        value
+                    )
+                };
+            }
+            session::FmLoveTarget::Wide => {
+                self.fm_width = value;
+                outbox.synth("fm_width", value);
+                self.status_line = format!("FM WIDTH {:.2}", value);
+            }
+            session::FmLoveTarget::Clang => {
+                self.fm_ops[self.fm_selected].ratio = value;
+                outbox.synth("fm_op", self.fm_selected as f32);
+                outbox.synth("fm_clang", value);
+                self.status_line = format!("RATIO {}", jambox_core::clang_label(value));
+            }
+            session::FmLoveTarget::Hit => {
+                self.fm_ops[self.fm_selected].env = value;
+                outbox.synth("fm_op", self.fm_selected as f32);
+                outbox.synth("fm_hit", value);
+                self.status_line = format!("ENV {:.2}", value);
+            }
+            session::FmLoveTarget::Tail => {
+                self.fm_ops[self.fm_selected].audio = value;
+                outbox.synth("fm_op", self.fm_selected as f32);
+                outbox.synth("fm_tail", value);
+                self.status_line = format!("OUT {:.2}", value);
+            }
         }
-        // Always re-select before the knob so ops E/F (4/5) cannot land on a
-        // stale engine selection if an earlier batch ended on another op.
-        outbox.synth("fm_op", self.fm_selected as f32);
-        outbox.synth(Self::FM_PARAM_NAMES[index], value);
-        self.status_line = if index == 0 {
-            format!("RATIO {}", jambox_core::clang_label(value))
-        } else {
-            format!("{} {:.2}", Self::FM_PARAM_LABELS[index], value)
-        };
         self.mark_dirty();
     }
 
@@ -20006,6 +20118,97 @@ mod tests {
             &mut out,
         );
         assert!((model.fm_params[1] - before).abs() < 0.001);
+    }
+
+    #[test]
+    fn fm_love_defaults_match_legacy_bright_clang_hit_tail_mapping() {
+        let model = NativeModel::new();
+        assert_eq!(
+            model.fm_love_knobs,
+            session::default_fm_love_knobs(),
+            "K1..K4 must stay clang/tail/fold/hit until reassigned"
+        );
+        assert_eq!(model.fm_love_knobs[0], session::FmLoveTarget::Clang); // ratio
+        assert_eq!(model.fm_love_knobs[1], session::FmLoveTarget::Tail); // audio
+        assert_eq!(model.fm_love_knobs[2], session::FmLoveTarget::Fold); // bright
+        assert_eq!(model.fm_love_knobs[3], session::FmLoveTarget::Hit); // env
+    }
+
+    #[test]
+    fn tapping_fm_love_label_cycles_assignment_and_midi_follows() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        model.switch_mode(UiMode::Fm, &mut out);
+        out.take();
+        let label = model.layout.fm_slider_label(0);
+        model.finger_down(1, label.x + 2, label.y + 2, &mut out);
+        model.finger_up(1, &mut out);
+        // ALL = Morph, Fold, Link, Wide, Clang, Hit, Tail → next(Clang) = Hit.
+        assert_eq!(model.fm_love_knobs[0], session::FmLoveTarget::Hit);
+        // Hit → Tail → Morph.
+        for _ in 0..2 {
+            model.finger_down(1, label.x + 2, label.y + 2, &mut out);
+            model.finger_up(1, &mut out);
+        }
+        assert_eq!(model.fm_love_knobs[0], session::FmLoveTarget::Morph);
+        out.take();
+        model.on_midi_notice(
+            &MidiNotice {
+                kind: "cc".into(),
+                channel: 0,
+                note: None,
+                velocity: None,
+                control: Some(70),
+                value: Some(127),
+                controller: None,
+            },
+            &mut out,
+        );
+        assert!((model.synth_params[0] - 1.0).abs() < 0.01);
+        assert!(out.take().iter().any(|r| matches!(
+            r,
+            Request::Synth { param, value, .. } if param == "morph" && *value > 0.99
+        )));
+    }
+
+    #[test]
+    fn fm_love_link_and_wide_targets_drive_matrix_and_width() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        model.switch_mode(UiMode::Fm, &mut out);
+        out.take();
+        model.fm_love_knobs[0] = session::FmLoveTarget::Link;
+        model.fm_link_focus = Some((0, 3));
+        model.set_fm_slider_unit(0, 0.8, &mut out);
+        assert!((model.fm_matrix[0][3] - 0.8).abs() < 1e-3);
+        assert!(out.take().iter().any(|r| matches!(
+            r,
+            Request::Synth { param, .. } if param == "fm_connect"
+        )));
+        model.fm_love_knobs[1] = session::FmLoveTarget::Wide;
+        model.set_fm_slider_unit(1, 0.55, &mut out);
+        assert!((model.fm_width - 0.55).abs() < 1e-3);
+        assert!(out.take().iter().any(|r| matches!(
+            r,
+            Request::Synth { param, value, .. } if param == "fm_width" && (*value - 0.55).abs() < 1e-3
+        )));
+    }
+
+    #[test]
+    fn fm_love_assignments_persist_in_session_snapshot() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        model.fm_love_knobs = [
+            session::FmLoveTarget::Morph,
+            session::FmLoveTarget::Link,
+            session::FmLoveTarget::Wide,
+            session::FmLoveTarget::Fold,
+        ];
+        let snap = model.capture_session();
+        assert_eq!(snap.fm_love_knobs[0], session::FmLoveTarget::Morph);
+        let mut other = NativeModel::new();
+        other.apply_session(&snap, &mut out);
+        assert_eq!(other.fm_love_knobs, model.fm_love_knobs);
     }
 
     #[test]
