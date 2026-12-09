@@ -500,6 +500,10 @@ pub struct NativeModel {
     pub kaoss_program: usize,
     pub kaoss_gate: usize,
     pub kaoss_show_all: bool,
+    /// Pad X usable span preset (`kaoss_ui::AXIS_SPAN_PRESETS`).
+    pub kaoss_x_span: u8,
+    /// Pad Y usable span preset.
+    pub kaoss_y_span: u8,
     /// PROG picker category chip (NOTE / FX / MIDI / ALL). Persisted in session.
     pub kaoss_prog_filter: KaossProgramFilter,
     pub kaoss_channel: u8,
@@ -992,6 +996,8 @@ impl NativeModel {
             kaoss_program: 0,
             kaoss_gate: 0,
             kaoss_show_all: false,
+            kaoss_x_span: 0,
+            kaoss_y_span: 0,
             kaoss_prog_filter: KaossProgramFilter::default(),
             kaoss_channel: 0,
             kaoss_settings_open: false,
@@ -1847,6 +1853,22 @@ impl NativeModel {
                 } else {
                     "starter programs".into()
                 };
+                self.mark_dirty();
+            }
+            Hit::KaossXRange(index) => {
+                self.kaoss_x_span = index % kaoss_ui::axis_span_count() as u8;
+                self.status_line = format!(
+                    "X RANGE: {}",
+                    kaoss_ui::axis_span_label(self.kaoss_x_span as usize)
+                );
+                self.mark_dirty();
+            }
+            Hit::KaossYRange(index) => {
+                self.kaoss_y_span = index % kaoss_ui::axis_span_count() as u8;
+                self.status_line = format!(
+                    "Y RANGE: {}",
+                    kaoss_ui::axis_span_label(self.kaoss_y_span as usize)
+                );
                 self.mark_dirty();
             }
             Hit::KaossAxes => {
@@ -3765,6 +3787,8 @@ impl NativeModel {
             .map(|i| (i as usize) % Layout::PUNCH_PAD_COUNT);
         self.input_bypass = s.input_bypass;
         self.kaoss_show_all = s.kaoss_show_all;
+        self.kaoss_x_span = s.kaoss_x_span % kaoss_ui::axis_span_count() as u8;
+        self.kaoss_y_span = s.kaoss_y_span % kaoss_ui::axis_span_count() as u8;
         self.kaoss_prog_filter = KaossProgramFilter::from_wire(&s.kaoss_prog_filter);
         self.kaoss_channel = s.kaoss_channel & 0x0f;
         self.fx_bus = [
@@ -4017,6 +4041,8 @@ impl NativeModel {
             fx_bus_chorus: self.fx_bus[4],
             fx_bus_phaser: self.fx_bus[5],
             kaoss_show_all: self.kaoss_show_all,
+            kaoss_x_span: self.kaoss_x_span,
+            kaoss_y_span: self.kaoss_y_span,
             kaoss_prog_filter: self.kaoss_prog_filter.wire().to_string(),
             kaoss_channel: self.kaoss_channel,
             vibrato_always: if self.kaoss_vib_borrowed {
@@ -6006,6 +6032,24 @@ impl NativeModel {
                 } else {
                     "starter programs".into()
                 };
+                self.mark_dirty();
+            }
+            Hit::KaossXRange(index) => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.kaoss_x_span = index % kaoss_ui::axis_span_count() as u8;
+                self.status_line = format!(
+                    "X RANGE: {}",
+                    kaoss_ui::axis_span_label(self.kaoss_x_span as usize)
+                );
+                self.mark_dirty();
+            }
+            Hit::KaossYRange(index) => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.kaoss_y_span = index % kaoss_ui::axis_span_count() as u8;
+                self.status_line = format!(
+                    "Y RANGE: {}",
+                    kaoss_ui::axis_span_label(self.kaoss_y_span as usize)
+                );
                 self.mark_dirty();
             }
             Hit::KaossSettings => {
@@ -10688,6 +10732,12 @@ impl NativeModel {
     }
 
     fn begin_kaoss_touch(&mut self, gesture: u32, x: f32, y: f32, outbox: &mut Outbox) {
+        let (x, y) = kaoss_ui::remap_pad_xy(
+            x,
+            y,
+            self.kaoss_x_span as usize,
+            self.kaoss_y_span as usize,
+        );
         let x = self.kaoss_play_x(gesture, x);
         // Count excludes this contact only if it isn't registered yet — callers
         // always arm the Finger slot before invoking us, so subtract one.
@@ -10750,6 +10800,12 @@ impl NativeModel {
     }
 
     fn move_kaoss_touch(&mut self, gesture: u32, x: f32, y: f32, outbox: &mut Outbox) {
+        let (x, y) = kaoss_ui::remap_pad_xy(
+            x,
+            y,
+            self.kaoss_x_span as usize,
+            self.kaoss_y_span as usize,
+        );
         let x = self.kaoss_play_x(gesture, x);
         self.kaoss_latched_xy = (x, y);
         self.push_kaoss_trail(x, y);
@@ -22169,6 +22225,41 @@ mod tests {
         model.finger_up(1, &mut out);
         assert_ne!(model.kaoss_show_all, before);
         assert_eq!(model.kaoss_settings_scroll, 0);
+    }
+
+    #[test]
+    fn kaoss_settings_x_y_span_tap_and_session_roundtrip() {
+        let mut model = model_on_kaoss();
+        let mut out = Outbox::new();
+        model.open_kaoss_settings();
+        assert_eq!(model.kaoss_x_span, 0);
+        assert_eq!(model.kaoss_y_span, 0);
+        let half_a = model.layout.kaoss_settings_quarter_row(
+            Layout::KAOSS_SET_X_RANGE_Y,
+            0,
+            2,
+            48,
+        );
+        model.finger_down(1, half_a.x + 4, half_a.y + 8, &mut out);
+        model.finger_up(1, &mut out);
+        assert_eq!(model.kaoss_x_span, 2);
+        let half_b = model.layout.kaoss_settings_quarter_row(
+            Layout::KAOSS_SET_Y_RANGE_Y,
+            0,
+            3,
+            48,
+        );
+        model.finger_down(2, half_b.x + 4, half_b.y + 8, &mut out);
+        model.finger_up(2, &mut out);
+        assert_eq!(model.kaoss_y_span, 3);
+
+        let snap = model.capture_session();
+        assert_eq!(snap.kaoss_x_span, 2);
+        assert_eq!(snap.kaoss_y_span, 3);
+        let mut fresh = NativeModel::new();
+        fresh.apply_session(&snap, &mut out);
+        assert_eq!(fresh.kaoss_x_span, 2);
+        assert_eq!(fresh.kaoss_y_span, 3);
     }
 
     #[test]
