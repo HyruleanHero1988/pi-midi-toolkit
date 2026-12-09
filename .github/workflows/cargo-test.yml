@@ -1,0 +1,52 @@
+name: Cargo test (host)
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches:
+      - master
+    paths:
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".github/workflows/cargo-test.yml"
+  push:
+    branches:
+      - master
+    paths:
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".github/workflows/cargo-test.yml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+
+jobs:
+  test:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install ALSA (cpal / jambox-engine)
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            libasound2-dev pkg-config
+
+      - name: Install Rust (stable, rust-toolchain.toml)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: cargo test (core crates)
+        run: |
+          set -euo pipefail
+          cargo test -p jambox-core -p jambox-protocol -p jambox-engine -p midi-core -p pidi-tracks
+          cargo test -p pidi-native
+
+      - name: clippy (warnings denied on lib targets)
+        run: |
+          set -euo pipefail
+          cargo clippy -p jambox-core -p jambox-protocol -p jambox-engine -p midi-core -p pidi-tracks -p pidi-native -- -D warnings
