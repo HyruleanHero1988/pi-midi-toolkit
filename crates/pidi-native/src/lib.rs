@@ -23,6 +23,7 @@ pub mod ota;
 pub mod paths;
 pub mod phrases;
 pub mod piano_roll;
+pub mod practice;
 pub mod presets;
 pub mod probe;
 pub mod render;

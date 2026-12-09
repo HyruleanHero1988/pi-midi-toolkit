@@ -315,6 +315,23 @@ pub enum Request {
     SetArpLen {
         len: u8,
     },
+    PracticeStart,
+    PracticeStop,
+    SetPracticeBpm {
+        bpm: f32,
+    },
+    SetPracticeSubdiv {
+        subdiv: u8,
+    },
+    SetPracticeClickVol {
+        volume: f32,
+    },
+    SetPracticeCountIn {
+        bars: u8,
+    },
+    SetPracticePreset {
+        id: u8,
+    },
     /// `wave` also returns left, right, and sub traces. `sub_hz` updates the
     /// sub low-pass when it is above zero; zero leaves the current cutoff.
     /// Left and right are the actual mix channels.
@@ -609,6 +626,8 @@ pub struct StatusReply {
     pub dj: jambox_protocol::DjStatusReply,
     #[serde(default)]
     pub preview_playing: bool,
+    #[serde(default)]
+    pub practice: jambox_protocol::PracticeStatusReply,
 }
 
 /// What the control thread decides to do with a request.
@@ -1200,6 +1219,19 @@ pub fn decode(request: Request) -> Result<Decoded, String> {
             Decoded::Command(Command::SetArpStep { index, interval })
         }
         Request::SetArpLen { len } => Decoded::Command(Command::SetArpLen { len }),
+        Request::PracticeStart => Decoded::Command(Command::PracticeStart),
+        Request::PracticeStop => Decoded::Command(Command::PracticeStop),
+        Request::SetPracticeBpm { bpm } => Decoded::Command(Command::SetPracticeBpm { bpm }),
+        Request::SetPracticeSubdiv { subdiv } => {
+            Decoded::Command(Command::SetPracticeSubdiv { subdiv })
+        }
+        Request::SetPracticeClickVol { volume } => {
+            Decoded::Command(Command::SetPracticeClickVol { volume })
+        }
+        Request::SetPracticeCountIn { bars } => {
+            Decoded::Command(Command::SetPracticeCountIn { bars })
+        }
+        Request::SetPracticePreset { id } => Decoded::Command(Command::SetPracticePreset { id }),
     })
 }
 

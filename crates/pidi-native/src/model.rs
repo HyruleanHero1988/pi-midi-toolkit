@@ -647,6 +647,7 @@ pub struct NativeModel {
     pub kaoss_out: OutMode,
     pub chords_out: OutMode,
     pub arp: ArpUi,
+    pub practice: crate::practice::PracticeUi,
     pub chords_hold: bool,
     pub chords_key: u8,
     /// Block chords + strumplate octave (−2..+2; 0 = C3 factory).
@@ -1095,6 +1096,7 @@ impl NativeModel {
             kaoss_out: OutMode::Local,
             chords_out: OutMode::Both,
             arp: ArpUi::new(),
+            practice: crate::practice::PracticeUi::new(),
             chords_hold: true,
             chords_key: 0,
             chords_octave: 0,
@@ -1382,7 +1384,7 @@ impl NativeModel {
             UiMode::Br => "br",
             UiMode::Eng => "engines",
             UiMode::Space => "space",
-            UiMode::Drums => "drums",
+            UiMode::Drums | UiMode::Practice => "drums",
             UiMode::Fx => "punch",
             UiMode::Dj if self.dj.picker.is_some() => "dj_browse",
             UiMode::Dj => "dj",
@@ -1406,6 +1408,9 @@ impl NativeModel {
         }
         if self.mode == UiMode::Arp && mode != UiMode::Arp {
             self.leave_arp_mode(outbox);
+        }
+        if self.mode == UiMode::Practice && mode != UiMode::Practice {
+            self.leave_practice_mode(outbox);
         }
         let leaving_fx = self.mode == UiMode::Fx && mode != UiMode::Fx;
         if mode == UiMode::Fm {
@@ -1448,6 +1453,9 @@ impl NativeModel {
         }
         if mode == UiMode::Arp {
             self.enter_arp_mode(outbox);
+        }
+        if mode == UiMode::Practice {
+            self.enter_practice_mode(outbox);
         }
         if mode == UiMode::Fm {
             self.status_line = if self.fm_user_live {
@@ -1533,6 +1541,7 @@ impl NativeModel {
                 | UiMode::Kaoss
                 | UiMode::Chords
                 | UiMode::Arp
+                | UiMode::Practice
                 | UiMode::Songs
                 | UiMode::Library
                 | UiMode::Dj
@@ -1704,6 +1713,56 @@ impl NativeModel {
         }
         self.disable_arp(outbox);
         outbox.all_notes_off();
+    }
+
+    fn enter_practice_mode(&mut self, outbox: &mut Outbox) {
+        self.push_practice_config(outbox);
+        self.status_line = format!(
+            "PRACTICE {} · {:.0} BPM · tap START",
+            self.practice.preset_name(),
+            self.practice.bpm
+        );
+    }
+
+    fn leave_practice_mode(&mut self, outbox: &mut Outbox) {
+        if self.practice.running {
+            outbox.practice_stop();
+            self.practice.on_stop();
+        }
+    }
+
+    fn push_practice_config(&mut self, outbox: &mut Outbox) {
+        outbox.practice_bpm(self.practice.bpm);
+        outbox.practice_subdiv(self.practice.subdivision as u8);
+        outbox.practice_click_vol(self.practice.click_volume);
+        outbox.practice_count_in(self.practice.count_in_bars);
+        outbox.practice_preset(self.practice.preset);
+        self.bpm = self.practice.bpm;
+        outbox.tempo(self.practice.bpm);
+    }
+
+    fn tick_practice(&mut self, outbox: &mut Outbox) {
+        let p = self.status.practice;
+        self.practice.running = p.active;
+        if p.active {
+            // Follow tempo ladder from the engine.
+            if (self.practice.bpm - p.bpm).abs() > 0.05 {
+                self.practice.bpm = p.bpm;
+                self.bpm = p.bpm;
+                outbox.tempo(p.bpm);
+            }
+            if p.loops_completed > self.practice.last_loops_seen {
+                self.practice.last_loops_seen = p.loops_completed;
+                self.practice.note_loop_result(p.last_score, p.bpm);
+                self.practice.log.save();
+                self.status_line = format!(
+                    "loop {} · {:.0}% · {:.0} BPM",
+                    p.loops_completed, p.last_score, p.bpm
+                );
+            }
+            self.practice.tick_autosave();
+        }
+        self.mark_dirty();
     }
 
     /// Disarm the engine arp so later note-ons are not stolen outside ARP UI.
@@ -2594,6 +2653,7 @@ impl NativeModel {
             "kao" | "kaoss" => UiMode::Kaoss,
             "chd" | "chords" => UiMode::Chords,
             "arp" => UiMode::Arp,
+            "prc" | "practice" => UiMode::Practice,
             "sng" | "songs" => UiMode::Songs,
             "lib" | "library" => UiMode::Library,
             "dj" => UiMode::Dj,
@@ -2745,6 +2805,9 @@ impl NativeModel {
         } else {
             self.dj.cancel_load_tap();
             self.dj.close_picker();
+        }
+        if self.mode == UiMode::Practice {
+            self.tick_practice(outbox);
         }
         if self.knob_map_name() != self.knob_map_sent {
             self.send_knob_map(outbox);
@@ -7153,6 +7216,97 @@ impl NativeModel {
             Hit::ChordsOverlayClose => {
                 self.tap_ui(slot, id, gesture, px, py);
                 self.chords_overlay = None;
+            }
+            Hit::PracticeStartStop => {
+                self.tap_ui(slot, id, gesture, px, py);
+                if self.practice.running {
+                    outbox.practice_stop();
+                    self.practice.on_stop();
+                    self.status_line = "PRACTICE stopped".into();
+                } else {
+                    self.push_practice_config(outbox);
+                    outbox.practice_start();
+                    self.practice.on_start();
+                    self.status_line = format!(
+                        "PRACTICE {} @ {:.0} BPM",
+                        self.practice.preset_name(),
+                        self.practice.bpm
+                    );
+                }
+            }
+            Hit::PracticePresetPrev => {
+                self.tap_ui(slot, id, gesture, px, py);
+                if self.practice.running {
+                    outbox.practice_stop();
+                    self.practice.on_stop();
+                }
+                self.practice.prev_preset();
+                self.push_practice_config(outbox);
+                self.status_line = format!("preset {}", self.practice.preset_name());
+            }
+            Hit::PracticePresetNext => {
+                self.tap_ui(slot, id, gesture, px, py);
+                if self.practice.running {
+                    outbox.practice_stop();
+                    self.practice.on_stop();
+                }
+                self.practice.next_preset();
+                self.push_practice_config(outbox);
+                self.status_line = format!("preset {}", self.practice.preset_name());
+            }
+            Hit::PracticeBpmDown => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.practice.bump_bpm(-1.0);
+                outbox.practice_bpm(self.practice.bpm);
+                outbox.tempo(self.practice.bpm);
+                self.bpm = self.practice.bpm;
+                self.status_line = format!("PRACTICE {:.0} BPM", self.practice.bpm);
+            }
+            Hit::PracticeBpmUp => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.practice.bump_bpm(1.0);
+                outbox.practice_bpm(self.practice.bpm);
+                outbox.tempo(self.practice.bpm);
+                self.bpm = self.practice.bpm;
+                self.status_line = format!("PRACTICE {:.0} BPM", self.practice.bpm);
+            }
+            Hit::PracticeSubdiv => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.practice.cycle_subdiv();
+                outbox.practice_subdiv(self.practice.subdivision as u8);
+                self.status_line = format!("click {}", self.practice.subdivision.label());
+            }
+            Hit::PracticeClickDown => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.practice.bump_click_vol(-0.05);
+                outbox.practice_click_vol(self.practice.click_volume);
+                self.status_line = format!("click vol {:.0}%", self.practice.click_volume * 100.0);
+            }
+            Hit::PracticeClickUp => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.practice.bump_click_vol(0.05);
+                outbox.practice_click_vol(self.practice.click_volume);
+                self.status_line = format!("click vol {:.0}%", self.practice.click_volume * 100.0);
+            }
+            Hit::PracticeCountIn => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.practice.cycle_count_in();
+                outbox.practice_count_in(self.practice.count_in_bars);
+                self.status_line = if self.practice.count_in_bars == 0 {
+                    "count-in off".into()
+                } else {
+                    format!("count-in {} bar", self.practice.count_in_bars)
+                };
+            }
+            Hit::PracticePad(index) => {
+                self.tap_ui(slot, id, gesture, px, py);
+                let note = match index {
+                    0 => jambox_core::NOTE_KICK,
+                    1 => jambox_core::NOTE_SNARE,
+                    _ => jambox_core::NOTE_HAT,
+                };
+                outbox.note_on(jambox_core::DRUM_CHANNEL, note, 110);
+                outbox.note_off(jambox_core::DRUM_CHANNEL, note);
             }
             Hit::ArpOrder(index) => {
                 self.tap_ui(slot, id, gesture, px, py);

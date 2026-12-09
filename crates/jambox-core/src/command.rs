@@ -364,6 +364,33 @@ pub enum Command {
         d1: u8,
         d2: u8,
     },
+    /// Finger-drumming practice mode (metronome + call/response).
+    PracticeStart,
+    PracticeStop,
+    SetPracticeBpm {
+        bpm: f32,
+    },
+    SetPracticeSubdiv {
+        subdiv: u8,
+    },
+    SetPracticeClickVol {
+        volume: f32,
+    },
+    SetPracticeCountIn {
+        bars: u8,
+    },
+    SetPracticePreset {
+        id: u8,
+    },
+    /// Internal: metronome click scheduled by the practice clock.
+    PracticeClick {
+        accent: bool,
+    },
+    /// Internal: call-phase pattern note (triggers kit, not scored as user).
+    PracticeCallNote {
+        note: u8,
+        velocity: u8,
+    },
 }
 
 /// Where clip / kaoss sound and MIDI should go.

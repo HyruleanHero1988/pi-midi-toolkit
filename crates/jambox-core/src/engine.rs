@@ -12,6 +12,7 @@ use crate::clip::{
     MAX_SLOT_RELEASES, SEQ_CLIP_SLOT, SEQ_KAOSS_MIX_SLOT,
 };
 use crate::seq_cue::SeqCueClick;
+use crate::practice::{PracticeEngine, PracticeEvent, PracticeStatus, PracticeSubdivision};
 use crate::command::{
     Command, EmitMode, FxParam, FxTarget, ScheduledCommand, SynthParam, MAX_BLOCK_COMMANDS,
 };
@@ -230,6 +231,8 @@ pub struct EngineStatus {
     pub dj: crate::dj::DjStatus,
     /// A Library preview is playing.
     pub preview_playing: bool,
+    /// Finger-drumming practice mode snapshot.
+    pub practice: PracticeStatus,
 }
 
 pub struct JamboxEngine {
@@ -320,6 +323,7 @@ pub struct JamboxEngine {
     arp_live: Option<(u8, u8)>,
     seq_cue_beep: bool,
     seq_cue_click: SeqCueClick,
+    practice: PracticeEngine,
     pub track_preview: crate::track_preview::TrackPreview,
     dj: crate::dj::DjMixer,
     seq_loop_cues: [SeqLoopCue; 8],
@@ -538,6 +542,7 @@ impl JamboxEngine {
             arp_live: None,
             seq_cue_beep: false,
             seq_cue_click: SeqCueClick::new(sr),
+            practice: PracticeEngine::new(sr),
             track_preview: crate::track_preview::TrackPreview::default(),
             dj: crate::dj::DjMixer::new(sample_rate as f32),
             seq_loop_cues: [SeqLoopCue {
@@ -921,6 +926,31 @@ impl JamboxEngine {
             }
         }
 
+        if self.practice.active() {
+            let mut practice_cmds: [(u32, Command); 64] = [(0, Command::PracticeStop); 64];
+            let mut practice_n = 0usize;
+            for event in self.practice.collect(frames as u32) {
+                if practice_n >= practice_cmds.len() {
+                    break;
+                }
+                practice_cmds[practice_n] = match *event {
+                    PracticeEvent::Click { frame, accent } => {
+                        (frame, Command::PracticeClick { accent })
+                    }
+                    PracticeEvent::CallNote {
+                        frame,
+                        note,
+                        velocity,
+                    } => (frame, Command::PracticeCallNote { note, velocity }),
+                };
+                practice_n += 1;
+            }
+            for &(frame, command) in practice_cmds.iter().take(practice_n) {
+                self.timeline
+                    .push((frame.min(frames as u32 - 1), command));
+            }
+        }
+
         self.timeline.sort_by_key(|(frame, _)| *frame);
 
         // Walk the block, splitting at every event frame.
@@ -956,6 +986,11 @@ impl JamboxEngine {
         }
 
         self.transport.advance(frames as u64);
+        if self.practice.active() {
+            self.practice.advance(frames as u32);
+            // Tempo ladder may have moved BPM; keep transport/UI in lockstep.
+            self.transport.set_bpm(self.practice.bpm() as f64);
+        }
         self.stereo_frames = frames;
 
         let peak = self.stereo_l[..frames]
@@ -993,6 +1028,7 @@ impl JamboxEngine {
                 steps[..live.len()].copy_from_slice(live);
                 steps
             },
+            practice: self.practice.status(),
         };
     }
 
@@ -1382,6 +1418,7 @@ impl JamboxEngine {
         // last_stereo(), not the mono `out` scratch.
         group_buf[..n].fill(0.0);
         self.seq_cue_click.mix_span(&mut group_buf[..n], off);
+        self.practice.mix_click_span(&mut group_buf[..n], off);
         self.track_preview.mix(&mut group_buf[..n]);
         for i in 0..n {
             let add = group_buf[i];
@@ -1422,6 +1459,12 @@ impl JamboxEngine {
                 note,
                 velocity,
             } => {
+                if channel == DRUM_CHANNEL && velocity > 0 && self.practice.active() {
+                    // `collect` has not advanced yet; position is the block start.
+                    let practice_frame =
+                        self.practice.position().saturating_add(relative_frame as u64);
+                    let _ = self.practice.on_user_hit(note, practice_frame);
+                }
                 // Capture off (latched leave / OVER): play live notes; arp keeps running.
                 if self.arp.enabled() && self.arp.capturing() && channel != DRUM_CHANNEL {
                     if velocity == 0 {
@@ -1790,6 +1833,34 @@ impl JamboxEngine {
                 if let Some(ev) = MidiEvent::parse(&[status, d1, d2]) {
                     midi_out.push(relative_frame, ev);
                 }
+            }
+            Command::PracticeStart => {
+                self.practice.start();
+                // Keep global tempo in sync so SEQ/UI BPM readouts match the ladder.
+                self.transport.set_bpm(self.practice.bpm() as f64);
+            }
+            Command::PracticeStop => self.practice.stop(),
+            Command::SetPracticeBpm { bpm } => {
+                self.practice.set_bpm(bpm);
+                self.transport.set_bpm(self.practice.bpm() as f64);
+            }
+            Command::SetPracticeSubdiv { subdiv } => {
+                self.practice
+                    .set_subdivision(PracticeSubdivision::from_u8(subdiv));
+            }
+            Command::SetPracticeClickVol { volume } => {
+                self.practice.set_click_volume(volume);
+            }
+            Command::SetPracticeCountIn { bars } => {
+                self.practice.set_count_in_bars(bars);
+            }
+            Command::SetPracticePreset { id } => self.practice.set_preset(id),
+            Command::PracticeClick { accent } => {
+                self.practice.trigger_click(relative_frame, accent);
+            }
+            Command::PracticeCallNote { note, velocity } => {
+                self.drums
+                    .trigger(drum_model_for_note(note), velocity.max(1));
             }
         }
     }

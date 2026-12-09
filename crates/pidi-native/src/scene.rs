@@ -586,6 +586,7 @@ pub fn build(model: &NativeModel) -> Scene {
             UiMode::Wave => draw_wave(&mut scene, model),
             UiMode::Chords => draw_chords(&mut scene, model),
             UiMode::Arp => draw_arp(&mut scene, model),
+            UiMode::Practice => draw_practice(&mut scene, model),
         }
         apply_content_shift(&mut scene, model.ui_shift, crate::layout::HUD_H);
     }
@@ -2405,6 +2406,109 @@ fn draw_chords(scene: &mut Scene, model: &NativeModel) {
                 scene.text_centered(cell, "+", 0x665c54, 2);
             }
         }
+    }
+}
+
+fn draw_practice(scene: &mut Scene, model: &NativeModel) {
+    use jambox_core::{NOTE_HAT, NOTE_KICK, NOTE_SNARE};
+
+    let layout = model.layout;
+    let p = &model.status.practice;
+    let ui = &model.practice;
+    let phase = crate::practice::PracticeUi::phase_label(p.phase);
+    let grade = crate::practice::PracticeUi::grade_color(p.last_grade);
+    let banner = layout.practice_banner();
+    let banner_bg = if p.your_turn {
+        0xd65d0e
+    } else if p.active {
+        0x458588
+    } else {
+        0x3c3836
+    };
+    scene.fill_rect(banner, banner_bg);
+    let banner_text = if p.active {
+        format!(
+            "PiDI  {phase}  {:.0} BPM  score {:.0}%",
+            p.bpm, p.last_score
+        )
+    } else {
+        format!("PiDI PRACTICE  {}  {:.0} BPM", ui.preset_name(), ui.bpm)
+    };
+    scene.text_centered(banner, &banner_text, 0xfbf1c7, 2);
+
+    // Preset row
+    scene.button(layout.practice_row(0, 0, 3), 0x504945);
+    scene.text_centered(layout.practice_row(0, 0, 3), "PREV", 0xfbf1c7, 1);
+    scene.fill_rect(layout.practice_row(0, 1, 3), 0x1d2021);
+    scene.text_centered(
+        layout.practice_row(0, 1, 3),
+        ui.preset_name(),
+        0xfbf1c7,
+        2,
+    );
+    scene.button(layout.practice_row(0, 2, 3), 0x504945);
+    scene.text_centered(layout.practice_row(0, 2, 3), "NEXT", 0xfbf1c7, 1);
+
+    // BPM / subdiv
+    scene.button(layout.practice_row(1, 0, 3), 0x504945);
+    scene.text_centered(layout.practice_row(1, 0, 3), "BPM-", 0xfbf1c7, 1);
+    scene.button(layout.practice_row(1, 1, 3), 0x458588);
+    scene.text_centered(
+        layout.practice_row(1, 1, 3),
+        ui.subdivision.label(),
+        0xfbf1c7,
+        2,
+    );
+    scene.button(layout.practice_row(1, 2, 3), 0x504945);
+    scene.text_centered(layout.practice_row(1, 2, 3), "BPM+", 0xfbf1c7, 1);
+
+    // Click / count-in
+    scene.button(layout.practice_row(2, 0, 3), 0x504945);
+    scene.text_centered(layout.practice_row(2, 0, 3), "CLK-", 0xfbf1c7, 1);
+    let cin = if ui.count_in_bars == 0 {
+        "NO CIN".to_string()
+    } else {
+        format!("CIN {}", ui.count_in_bars)
+    };
+    scene.button(layout.practice_row(2, 1, 3), 0x689d6a);
+    scene.text_centered(layout.practice_row(2, 1, 3), &cin, 0xfbf1c7, 1);
+    scene.button(layout.practice_row(2, 2, 3), 0x504945);
+    scene.text_centered(layout.practice_row(2, 2, 3), "CLK+", 0xfbf1c7, 1);
+
+    // Start / stop
+    let go = layout.practice_row(3, 0, 1);
+    scene.button(go, if ui.running { 0xcc241d } else { 0x689d6a });
+    scene.text_centered(
+        go,
+        if ui.running { "STOP" } else { "START" },
+        0xfbf1c7,
+        2,
+    );
+
+    // Timing flash + session stats strip above pads
+    let err = if p.last_grade == 0 {
+        "—".to_string()
+    } else {
+        format!("{:+.0} ms", p.last_error_ms)
+    };
+    let stats = ui.log.preset_stats(ui.preset_name());
+    let info = format!(
+        "{err}   best {:.0}% @ {:.0} BPM   {:.1} min",
+        stats.best_accuracy, stats.best_bpm, stats.minutes
+    );
+    scene.text(
+        layout.content.x + 12,
+        go.y + go.h + 10,
+        &info,
+        grade,
+    );
+
+    let pads = [("KICK", NOTE_KICK), ("SNARE", NOTE_SNARE), ("HAT", NOTE_HAT)];
+    for (i, (label, _note)) in pads.iter().enumerate() {
+        let cell = layout.practice_pad(i);
+        let bg = if p.your_turn { grade } else { 0x3c3836 };
+        scene.button(cell, bg);
+        scene.text_centered(cell, label, 0xfbf1c7, 2);
     }
 }
 

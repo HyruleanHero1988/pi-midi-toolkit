@@ -464,6 +464,37 @@ impl Outbox {
             .push_back(Request::SeqCueBeep { enabled });
     }
 
+    pub fn practice_start(&mut self) {
+        self.reliable.push_back(Request::PracticeStart);
+    }
+
+    pub fn practice_stop(&mut self) {
+        self.reliable.push_back(Request::PracticeStop);
+    }
+
+    pub fn practice_bpm(&mut self, bpm: f32) {
+        self.reliable.push_back(Request::SetPracticeBpm { bpm });
+    }
+
+    pub fn practice_subdiv(&mut self, subdiv: u8) {
+        self.reliable
+            .push_back(Request::SetPracticeSubdiv { subdiv });
+    }
+
+    pub fn practice_click_vol(&mut self, volume: f32) {
+        self.reliable
+            .push_back(Request::SetPracticeClickVol { volume });
+    }
+
+    pub fn practice_count_in(&mut self, bars: u8) {
+        self.reliable
+            .push_back(Request::SetPracticeCountIn { bars });
+    }
+
+    pub fn practice_preset(&mut self, id: u8) {
+        self.reliable.push_back(Request::SetPracticePreset { id });
+    }
+
     pub fn drum_repeat_map(&mut self, slots: [u8; 16], latch: bool) {
         self.reliable
             .push_back(Request::DrumRepeat { slots, latch });
