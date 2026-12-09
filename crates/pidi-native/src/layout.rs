@@ -3266,8 +3266,40 @@ impl Layout {
         }
     }
 
+    /// Bank A kit pads on the ARP page (notes 36–43). Arp authoring does not
+    /// use these; they stay playable so MPK/SMK muscle memory works on-screen.
+    pub const ARP_DRUM_PAD_COUNT: usize = 8;
+
+    pub fn arp_drums(&self) -> Rect {
+        let y = self.arp_edit(0).y + self.arp_edit(0).h + 6;
+        Rect {
+            x: self.content.x + 8,
+            y,
+            w: self.content.w - 16,
+            h: 56,
+        }
+    }
+
+    pub fn arp_drum_cell(&self, index: usize) -> Rect {
+        let row = self.arp_drums();
+        let n = Self::ARP_DRUM_PAD_COUNT as i32;
+        let i = (index as i32).clamp(0, n - 1);
+        let w = row.w / n;
+        Rect {
+            x: row.x + i * w + 1,
+            y: row.y + 2,
+            w: w - 2,
+            h: row.h - 4,
+        }
+    }
+
+    pub fn arp_drum_note(index: usize) -> u8 {
+        36 + (index % Self::ARP_DRUM_PAD_COUNT) as u8
+    }
+
     pub fn arp_keys(&self) -> Rect {
-        let top = self.arp_edit(0).y + self.arp_edit(0).h + 6;
+        let drums = self.arp_drums();
+        let top = drums.y + drums.h + 6;
         let bottom = self.content.y + self.content.h - 6;
         Rect {
             x: self.content.x + 8,
@@ -4932,6 +4964,17 @@ impl Layout {
         if self.arp_edit(3).contains(px, py) {
             return Hit::ArpDel;
         }
+        if self.arp_drums().contains(px, py) {
+            for index in 0..Self::ARP_DRUM_PAD_COUNT {
+                if self.arp_drum_cell(index).contains(px, py) {
+                    return Hit::Drum {
+                        index,
+                        note: Self::arp_drum_note(index),
+                    };
+                }
+            }
+            return Hit::None;
+        }
         if self.show_on_screen_keys {
             if self.arp_edit(4).contains(px, py) {
                 return Hit::ArpKeyOctDown;
@@ -6369,6 +6412,32 @@ mod tests {
             layout.chords_strum.y >= layout.chords_grid.y + layout.chords_grid.h + 6,
             "wide strumpad should sit below the fifths grid"
         );
+    }
+
+    #[test]
+    fn arp_drum_pads_hit_kit_notes() {
+        let layout = Layout::new();
+        let kick = layout.arp_drum_cell(0);
+        assert_eq!(
+            layout.hit(UiMode::Arp, kick.x + 4, kick.y + 4),
+            Hit::Drum {
+                index: 0,
+                note: 36
+            }
+        );
+        let hat = layout.arp_drum_cell(4);
+        assert_eq!(
+            layout.hit(UiMode::Arp, hat.x + 4, hat.y + 4),
+            Hit::Drum {
+                index: 4,
+                note: 40
+            }
+        );
+        // Keyboard (when shown) sits below the kit strip — not under the drums.
+        if layout.show_on_screen_keys {
+            let keys = layout.arp_keys();
+            assert!(keys.y >= layout.arp_drums().y + layout.arp_drums().h);
+        }
     }
 
     #[test]

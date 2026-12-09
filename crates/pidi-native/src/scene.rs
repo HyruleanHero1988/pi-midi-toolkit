@@ -2515,6 +2515,15 @@ fn draw_arp(scene: &mut Scene, model: &NativeModel) {
         scene.text_centered(cell, label, 0xfbf1c7, 2);
     }
 
+    // Kit stays playable while authoring arp — pads are not arp inputs.
+    for i in 0..Layout::ARP_DRUM_PAD_COUNT {
+        let cell = layout.arp_drum_cell(i);
+        let note = Layout::arp_drum_note(i);
+        let abbrev = seq_drum_abbrev(drum_model_for_note(note));
+        scene.button(cell, 0x504945);
+        scene.text_centered(cell, abbrev, 0xfbf1c7, 1);
+    }
+
     if layout.show_on_screen_keys {
         const WHITE_NOTES: [u8; 7] = [60, 62, 64, 65, 67, 69, 71];
         for (i, note) in WHITE_NOTES.iter().enumerate() {

@@ -4497,6 +4497,10 @@ impl NativeModel {
                     // that pad's macros onto another voice — selection is
                     // display/edit target, not a broadcast.
                     self.focus_kit_pad_for_note(notice.channel, note);
+                    if self.mode == UiMode::Arp {
+                        // Probe: kit must still fire under ARP (engine ch10 bypass).
+                        self.push_log(format!("arp-drum midi n{note} v{vel}"));
+                    }
                     if self.handle_hardware_drum_repeat(note, true, outbox) {
                         self.last_midi_activity =
                             format!("IN  ch{} n{} v{}", notice.channel + 1, note, vel);
@@ -9291,10 +9295,16 @@ impl NativeModel {
     fn begin_screen_drum(&mut self, note: u8, gesture: u32, outbox: &mut Outbox) -> bool {
         let repeat = self.drum_repeat_for_note(note);
         let index = drum_model_for_note(note).index();
+        let record = self.mode != UiMode::Arp;
+        if self.mode == UiMode::Arp {
+            self.push_log(format!("arp-drum pad n{note}"));
+        }
         if !repeat.is_on() {
             outbox.note_on(DRUM_CHANNEL, note, 110);
-            self.seq.push_note(true, DRUM_CHANNEL, note, 110);
-            self.push_pad_rec(true, DRUM_CHANNEL, note, 110);
+            if record {
+                self.seq.push_note(true, DRUM_CHANNEL, note, 110);
+                self.push_pad_rec(true, DRUM_CHANNEL, note, 110);
+            }
             return false;
         }
         if self.drum_repeat_lock && self.repeat_latched[index] {
@@ -9316,7 +9326,9 @@ impl NativeModel {
             repeat.as_wire(),
         );
         let now = Instant::now();
-        self.record_repeat_note_on_at(note, 110, now);
+        if record {
+            self.record_repeat_note_on_at(note, 110, now);
+        }
         self.hold_repeat_voice(note, now);
         if self.drum_repeat_lock {
             self.repeat_latched[index] = true;
@@ -9347,8 +9359,10 @@ impl NativeModel {
         if repeating {
             self.release_repeat_voice(index);
         }
-        self.seq.push_note(false, DRUM_CHANNEL, note, 0);
-        self.push_pad_rec(false, DRUM_CHANNEL, note, 0);
+        if self.mode != UiMode::Arp {
+            self.seq.push_note(false, DRUM_CHANNEL, note, 0);
+            self.push_pad_rec(false, DRUM_CHANNEL, note, 0);
+        }
     }
 
     fn handle_hardware_drum_repeat(&mut self, note: u8, on: bool, outbox: &mut Outbox) -> bool {
@@ -21725,6 +21739,66 @@ mod tests {
         assert!(batch
             .iter()
             .any(|r| matches!(r, Request::SetArp { latch: true, .. })));
+    }
+
+    #[test]
+    fn arp_mode_screen_drum_pads_still_trigger_kit() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        model.switch_mode(UiMode::Arp, &mut out);
+        model.arp.len = 2;
+        model.arp.steps[0] = 0;
+        model.arp.steps[1] = 7;
+        model.arp.selected = 0;
+        out.take();
+        let kick = model.layout.arp_drum_cell(0);
+        model.finger_down(1, kick.x + 4, kick.y + 4, &mut out);
+        let batch = out.take();
+        assert!(
+            batch.iter().any(|r| matches!(
+                r,
+                Request::NoteOn {
+                    channel: DRUM_CHANNEL,
+                    note: 36,
+                    ..
+                }
+            )),
+            "ARP kit strip must note_on GM drums: {batch:?}"
+        );
+        assert_eq!(model.arp.len, 2, "drum hit must not grow arp pattern");
+        assert_eq!(model.arp.steps[0], 0);
+        assert_eq!(model.arp.steps[1], 7);
+        assert!(
+            model
+                .log_lines
+                .iter()
+                .any(|l| l.contains("arp-drum pad")),
+            "probe line missing: {:?}",
+            model.log_lines
+        );
+        model.finger_up(1, &mut out);
+        // Hardware notice path while ARP is showing.
+        model.on_midi_notice(
+            &MidiNotice {
+                kind: "note_on".into(),
+                channel: DRUM_CHANNEL,
+                note: Some(38),
+                velocity: Some(100),
+                control: None,
+                value: None,
+                controller: None,
+            },
+            &mut out,
+        );
+        assert!(
+            model
+                .log_lines
+                .iter()
+                .any(|l| l.contains("arp-drum midi")),
+            "hardware drum probe missing: {:?}",
+            model.log_lines
+        );
+        assert_eq!(model.arp.len, 2);
     }
 
     #[test]
