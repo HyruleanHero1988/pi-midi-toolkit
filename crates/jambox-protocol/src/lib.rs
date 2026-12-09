@@ -641,11 +641,10 @@ impl UiMetadataReply {
     }
     pub fn kaoss_scale_label_at(&self, show_all: bool, pick: usize) -> String {
         if show_all { return self.kaoss_scale_label(pick).to_string(); }
-        cur = 0
-        for (i, f) in self.kaoss_scale_curated.iter().enumerate():
-            if f:
-                if cur == pick: return self.kaoss_scale_label(i).to_string()
-                cur += 1
+        let mut cur = 0usize;
+        for (i, f) in self.kaoss_scale_curated.iter().enumerate() {
+            if *f { if cur == pick { return self.kaoss_scale_label(i).to_string(); } cur += 1; }
+        }
         self.kaoss_scale_labels.first().cloned().unwrap_or_else(|| "?".into())
     }
     pub fn br_page_label(&self, page: usize) -> &str { self.br_page_labels.get(page).map(|s| s.as_str()).unwrap_or("") }
