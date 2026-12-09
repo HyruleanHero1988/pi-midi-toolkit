@@ -514,7 +514,6 @@ pub fn tsvf_lp_q(c: &TsvfCoefQ, input: i32, ic1: &mut i32, ic2: &mut i32) -> i32
     v2
 }
 
-#[inline]
 /// Hybrid/macro SVF coefficients (`eng_hybrid.c` `hsvf_t`).
 #[derive(Clone, Copy, Default)]
 pub struct HsvfCoefQ {
@@ -582,7 +581,7 @@ pub fn hsvf_run_q(c: &HsvfCoefQ, x: &mut [i32], st: &mut [i32; 2], mode: u32) {
     st[1] = ic2;
 }
 
-
+#[inline]
 pub fn noise32(st: &mut i32) -> u32 {
     let mut s = *st as u32;
     s ^= s << 13;
