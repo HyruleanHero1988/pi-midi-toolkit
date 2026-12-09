@@ -411,6 +411,9 @@ pub struct SessionState {
     /// the Chords song key. Missing in old sessions → off.
     #[serde(default)]
     pub scale_lock: u8,
+    /// FM microtonal tuning id (`builtin:19-edo`, `user:…`). Empty = 12-TET.
+    #[serde(default)]
+    pub fm_tuning_id: String,
     /// Kaoss Y range: ± bend semitones (1..12). Missing → 12 (old behaviour).
     #[serde(default = "default_kaoss_y_bend")]
     pub kaoss_y_bend: u8,
@@ -751,6 +754,7 @@ impl Default for SessionState {
             wifi_usb_hold: false,
             full_velocity: default_full_velocity(),
             scale_lock: 0,
+            fm_tuning_id: String::new(),
             kaoss_y_bend: default_kaoss_y_bend(),
             kaoss_y_vel_min: default_kaoss_y_vel_min(),
             kaoss_y_vel_max: default_kaoss_y_vel_max(),

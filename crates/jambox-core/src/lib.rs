@@ -34,6 +34,7 @@ mod mix;
 mod osc;
 mod punch;
 mod repeat;
+mod scala;
 mod seq_cue;
 mod track_preview;
 mod transport;
@@ -119,6 +120,10 @@ pub use fm::{
     clang_index, clang_label, clang_ratio, fm_recipe, fm_recipe_patch, pack_fm_link,
     unpack_fm_link, FmOpParams, FmPatch, FmRecipe, FmSynth, CLANG_LABELS, CLANG_RATIOS,
     FM_OP_COUNT, LEGACY_FM_OP_COUNT, FM_RECIPES, FM_RECIPE_COUNT, MAX_FM_VOICES, OP_COLORS, OP_NAMES,
+};
+pub use scala::{
+    builtin_microtonal_tunings, load_tuning_file, parse_scala, twelve_tet_note_hz, ScaleTuning,
+    DEFAULT_TONIC_HZ, DEFAULT_TONIC_MIDI, MAX_TUNING_DEGREES,
 };
 pub use fx::{
     FxParams, FxUnit, DELAY_TIME_SEC_MIN, DELAY_TIME_SEC_SPAN, FLANGER_RATE_HZ_MIN,

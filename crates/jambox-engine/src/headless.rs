@@ -77,6 +77,9 @@ pub fn run(
                 crate::bus::PreviewUpdate::Stop => engine.track_preview.stop(),
             }
         }
+        while let Ok(tuning) = audio.fm_tunings.pop() {
+            engine.set_fm_note_hz(&tuning.hz);
+        }
         while scheduled.len() < MAX_BLOCK_COMMANDS {
             match audio.midi_commands.pop() {
                 Ok(command) => scheduled.push(ScheduledCommand::now(command)),

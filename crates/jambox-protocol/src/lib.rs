@@ -345,6 +345,11 @@ pub enum Request {
         #[serde(default = "default_scale_mask")]
         mask: u16,
     },
+    /// FM microtonal table: 128 Hz values (MIDI 0..127). Empty / missing → 12-TET.
+    FmTuning {
+        #[serde(default)]
+        hz: Vec<f32>,
+    },
     /// Kaoss Y range: ± bend semitones and the velocity span bottom→top.
     KaossYRange {
         #[serde(default = "default_y_bend")]

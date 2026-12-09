@@ -5727,7 +5727,11 @@ fn draw_settings(scene: &mut Scene, model: &NativeModel) {
     );
     scene.fill_rect(
         layout.settings_scale,
-        if model.scale_lock != 0 { 0x689d6a } else { 0x3c3836 },
+        if model.scale_lock != 0 || !model.fm_tuning_id.is_empty() {
+            0x689d6a
+        } else {
+            0x3c3836
+        },
     );
     scene.text_centered(layout.settings_scale, &model.scale_lock_label(), 0xffffff, 2);
     scene.fill_rect(layout.settings_kaoss_y_bend, 0x504945);

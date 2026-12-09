@@ -1011,6 +1011,9 @@ fn drain(state: &mut RenderState) {
             crate::bus::PreviewUpdate::Stop => state.engine.track_preview.stop(),
         }
     }
+    while let Ok(tuning) = state.audio.fm_tunings.pop() {
+        state.engine.set_fm_note_hz(&tuning.hz);
+    }
 
     // Live MIDI first so a played note is never behind a UI knob move.
     while state.scheduled.len() < MAX_BLOCK_COMMANDS {
