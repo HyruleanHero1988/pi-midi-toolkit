@@ -85,13 +85,15 @@ cargo run -p pidi-native -- --tcp --control 127.0.0.1:17890 --display dummy --fr
 
 ## Pi appliance
 
-OTA: SET → UPDATE overlays `master`, then copies committed
+OTA: SET → UPDATE overlays `master`, then copies staged
 `dist/aarch64/{midi-engine,jambox-engine,pidi-native}` onto `bin/`
-(or `dist/armv7` on a legacy 32-bit card). Audio engines restart; the
+(or `dist/armv7` on a legacy 32-bit card). Bins are not in git; use
+deploy, CI workflow artifacts, or release tarballs (`bins-aarch64-<sha>`).
+Audio engines restart; the
 kiosk stays on the panel and re-execs itself if `pidi-native` was
 replaced (never `systemctl stop` / `pkill` the UI — that blanks KMSDRM
 and kills the installer). After crate changes land on `master`, CI
-rebuilds the aarch64 ELFs and commits them (see
+rebuilds the aarch64 ELFs and publishes artifacts (see
 `.github/workflows/build-pi-bins.yml`).
 
 Manual cross-build (WSL Ubuntu 22.04 / Debian, or a cloud-agent VM):

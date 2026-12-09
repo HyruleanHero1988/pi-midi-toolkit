@@ -1,7 +1,0 @@
-target=armv7-unknown-linux-gnueabihf
-arch=armv7
-built_utc=2026-11-29T17:17:29Z
-host=Linux x86_64
-host_glibc=2.35
-git_sha=unknown
-crates=pidi-native

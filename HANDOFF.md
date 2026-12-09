@@ -78,7 +78,7 @@ Still needs hardware / machine:
 
 Rust toolchain on PATH for engine work. midi-tone is Python venv on the Pi.
 
-When crates land on `master`, CI cross-builds **`dist/aarch64`** and commits the ELFs; SET→UPDATE copies the arch-matching tree onto `bin/` (`midi-engine`, `jambox-engine`, `pidi-native`). **Local builds are first-class:** from Windows run `.\deploy\build-pi-bins.ps1` (default `-Arch aarch64`; Ubuntu 22.04 WSL or Docker — same glibc floor as CI). Lab SSH deploy defaults to aarch64 (`python deploy_master.py`). Do not stage bins from Debian 13 / Ubuntu 24.04 WSL (they need newer glibc than Pi Bookworm). Do not use Git LFS for the ELFs (archive downloads would get pointer files).
+When crates land on `master`, CI cross-builds **`dist/aarch64`** and publishes workflow artifacts + release tarballs (not committed to git). SET→UPDATE copies the arch-matching **`dist/<arch>/`** onto `bin/` after overlaying source — bins must be present locally or fetched from CI releases. **Local builds are first-class:** from Windows run `.\deploy\build-pi-bins.ps1` (default `-Arch aarch64`; Ubuntu 22.04 WSL or Docker — same glibc floor as CI). Lab SSH deploy defaults to aarch64 (`python deploy_master.py`). Do not stage bins from Debian 13 / Ubuntu 24.04 WSL (they need newer glibc than Pi Bookworm). Do not use Git LFS for the ELFs 
 
 ## Not related to play-my-synth
 

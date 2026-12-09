@@ -27,13 +27,13 @@ Thumbs.db
 /user-wavetables/
 crates/pidi-native/phrases/
 
-# Deploy scratch. Committed Pi engines live in dist/armv7/ and dist/aarch64/
-# (see deploy/build-pi-bins.sh).
+# Pi cross-build output (see deploy/build-pi-bins.sh).
+# ELFs and VERSION are CI artifacts / local-only — not committed.
 /dist/*
 !/dist/armv7/
-!/dist/armv7/**
+!/dist/armv7/README.md
 !/dist/aarch64/
-!/dist/aarch64/**
+!/dist/aarch64/README.md
 .cargo/config.toml
 
 # Python / PiDI kiosk
@@ -60,4 +60,3 @@ tools/midi-tone/.pi-credentials
 tools/midi-tone/.update-credentials
 
 tmp_ui_shots/
-

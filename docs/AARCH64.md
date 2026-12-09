@@ -4,11 +4,11 @@ PiDI’s official hardware target is the **Pi 4 Model B / 64-bit Raspberry Pi OS
 (Bookworm)**. Lab SSH deploy, local cross-builds, and CI all default to
 **`dist/aarch64`**.
 
-Legacy **Pi 2 / armv7** bins under `dist/armv7` remain in the tree for
-opt-in rebuilds (`-Arch armv7` / `ARCHES=armv7`), but CI no longer builds or
-publishes them. On-device SET→UPDATE still picks the stage dir that matches
-the running binary (`aarch64` → `dist/aarch64`, otherwise `dist/armv7`), or
-override with `PIDI_DIST_ARCH`.
+Legacy **Pi 2 / armv7** bins are **not** in git. Rebuild locally with
+`-Arch armv7` / `ARCHES=armv7` when you still maintain a 32-bit card.
+On-device SET→UPDATE picks the stage dir that matches the running binary
+(`aarch64` → `dist/aarch64`, otherwise `dist/armv7`), or override with
+`PIDI_DIST_ARCH`.
 
 ## Flash a fresh 64-bit image
 
@@ -47,15 +47,31 @@ Bookworm-safe glibc floor: Ubuntu 22.04 WSL or Docker (same as CI).
 ARCHES=armv7 ./deploy/build-pi-bins.sh    # legacy Pi 2
 ```
 
-Stages `dist/aarch64/{midi-engine,jambox-engine,pidi-native}` + `VERSION`.
+Stages `dist/aarch64/{midi-engine,jambox-engine,pidi-native}` + `VERSION`
+locally. **Do not commit** those files — they are build output.
 
-## Deploy to the Pi 4
+## CI binaries (OTA / deploy without git LFS)
+
+On every green push to `master` that touches crates, GitHub Actions runs
+[`.github/workflows/build-pi-bins.yml`](../.github/workflows/build-pi-bins.yml):
+
+| Output | Where |
+|--------|--------|
+| Workflow artifact | Run → **Artifacts** → `aarch64-bins` (three ELFs + `VERSION`) |
+| Tagged release | Tag `bins-aarch64-<full-sha>` with `pi-aarch64-bins-<full-sha>.tar.gz` |
+
+**Lab SSH deploy** still uses locally built or downloaded bins:
 
 ```powershell
 python deploy_master.py
 # or
 python apps/pidi/scripts/deploy/deploy_native.py
 ```
+
+Download CI output once, extract into `dist/aarch64/`, then deploy as usual.
+SET→UPDATE on the Pi will install from `dist/<arch>/` after overlaying source;
+until the kiosk fetches release tarballs automatically, place matching ELFs
+under `dist/aarch64/` on the device (via deploy script or manual extract).
 
 ```bash
 USE_STAGED=1 WITH_JAMBOX=1 ./deploy/deploy.sh <user>@<pi-ip>
