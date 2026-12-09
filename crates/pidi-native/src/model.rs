@@ -496,6 +496,24 @@ pub struct NativeModel {
     kaoss_reverb_size: f32,
     kaoss_tone_lfo_amount: f32,
     pub kaoss_program: usize,
+    /// User-authored Kaoss programs (editor). Persisted in session.
+    pub user_kaoss_programs: Vec<kaoss_ui::UserKaossProgram>,
+    /// When set, the active program is `user_kaoss_programs[i]` (not a builtin).
+    pub kaoss_user_active: Option<usize>,
+    /// Full-page program editor (NEW / EDIT from the PROG picker).
+    pub kaoss_prog_editor_open: bool,
+    pub kaoss_prog_editor_scroll: i32,
+    pub kaoss_prog_editor_draft: kaoss_ui::UserKaossProgram,
+    /// `Some(i)` edits `user_kaoss_programs[i]`; `None` is a NEW program.
+    pub kaoss_prog_editor_edit_index: Option<usize>,
+    pub kaoss_prog_name_open: bool,
+    pub kaoss_prog_name_buf: String,
+    pub kaoss_prog_name_target: kaoss_ui::KaossNameTarget,
+    /// Nested full-page axis source list (replaces the editor page while open).
+    pub kaoss_axis_picker_open: bool,
+    pub kaoss_axis_picker_for_x: bool,
+    /// Editor scroll to restore after the axis list closes.
+    kaoss_prog_editor_saved_scroll: i32,
     pub kaoss_gate: usize,
     pub kaoss_show_all: bool,
     /// PROG picker category chip (NOTE / FX / MIDI / ALL). Persisted in session.
@@ -987,6 +1005,18 @@ impl NativeModel {
             kaoss_reverb_size: 0.0,
             kaoss_tone_lfo_amount: 0.0,
             kaoss_program: 0,
+            user_kaoss_programs: Vec::new(),
+            kaoss_user_active: None,
+            kaoss_prog_editor_open: false,
+            kaoss_prog_editor_scroll: 0,
+            kaoss_prog_editor_draft: kaoss_ui::UserKaossProgram::default_new("user_1"),
+            kaoss_prog_editor_edit_index: None,
+            kaoss_prog_name_open: false,
+            kaoss_prog_name_buf: String::new(),
+            kaoss_prog_name_target: kaoss_ui::KaossNameTarget::Program,
+            kaoss_axis_picker_open: false,
+            kaoss_axis_picker_for_x: true,
+            kaoss_prog_editor_saved_scroll: 0,
             kaoss_gate: 0,
             kaoss_show_all: false,
             kaoss_prog_filter: KaossProgramFilter::default(),
@@ -1301,6 +1331,7 @@ impl NativeModel {
         self.sync_kaoss_prog_favs_layout();
         self.kaoss_settings_open = false;
         self.kaoss_settings_scroll = 0;
+        self.reset_kaoss_prog_editor();
         self.kaoss_color_picker_open = false;
         self.kaoss_bpm_open = false;
         self.kaoss_bpm_numpad = false;
@@ -1586,6 +1617,15 @@ impl NativeModel {
         if self.wifi_panel_open {
             return Some("wifi");
         }
+        if self.kaoss_prog_name_open {
+            return Some("kaoss_prog_name");
+        }
+        if self.kaoss_axis_picker_open {
+            return Some("kaoss_axis_picker");
+        }
+        if self.kaoss_prog_editor_open {
+            return Some("kaoss_prog_editor");
+        }
         if self.kaoss_color_picker_open {
             return Some("kaoss_color");
         }
@@ -1641,6 +1681,7 @@ impl NativeModel {
     }
 
     fn leave_kaoss_mode(&mut self, outbox: &mut Outbox) {
+        self.reset_kaoss_prog_editor();
         self.kaoss_settings_open = false;
         self.kaoss_color_picker_open = false;
         self.kaoss_bpm_open = false;
@@ -1904,6 +1945,304 @@ impl NativeModel {
                 self.mark_dirty();
             }
             _ => {}
+        }
+    }
+
+    fn reset_kaoss_prog_editor(&mut self) {
+        self.kaoss_prog_editor_open = false;
+        self.kaoss_prog_editor_scroll = 0;
+        self.kaoss_prog_editor_saved_scroll = 0;
+        self.kaoss_prog_editor_edit_index = None;
+        self.kaoss_prog_name_open = false;
+        self.kaoss_prog_name_buf.clear();
+        self.kaoss_axis_picker_open = false;
+    }
+
+    /// NEW (`edit = None`) or EDIT (`Some(i)`) — one scrollable page, no overlay.
+    fn open_kaoss_prog_editor(&mut self, edit: Option<usize>) {
+        if self.kaoss_full {
+            self.leave_kaoss_full();
+        }
+        self.kaoss_picker = None;
+        self.sync_kaoss_prog_favs_layout();
+        self.kaoss_settings_open = false;
+        self.kaoss_color_picker_open = false;
+        self.kaoss_bpm_open = false;
+        self.kaoss_bpm_numpad = false;
+        self.kaoss_bpm_digits.clear();
+        self.kaoss_prog_name_open = false;
+        self.kaoss_axis_picker_open = false;
+        match edit.and_then(|i| self.user_kaoss_programs.get(i).cloned().map(|u| (i, u))) {
+            Some((i, user)) => {
+                self.kaoss_prog_editor_draft = user;
+                self.kaoss_prog_editor_edit_index = Some(i);
+            }
+            None => {
+                let id = kaoss_ui::next_user_program_id(&self.user_kaoss_programs);
+                let mut draft = kaoss_ui::UserKaossProgram::default_new(id);
+                draft.name = format!("USER {}", self.user_kaoss_programs.len() + 1);
+                self.kaoss_prog_editor_draft = draft;
+                self.kaoss_prog_editor_edit_index = None;
+            }
+        }
+        self.kaoss_prog_editor_open = true;
+        self.kaoss_prog_editor_scroll = 0;
+        self.scroll_coast = None;
+        self.status_line = if edit.is_some() {
+            "edit program".into()
+        } else {
+            "new program".into()
+        };
+        self.mark_dirty();
+    }
+
+    fn close_kaoss_prog_editor(&mut self) {
+        self.reset_kaoss_prog_editor();
+        self.scroll_coast = None;
+        self.status_line.clear();
+        self.mark_dirty();
+    }
+
+    fn open_kaoss_axis_picker(&mut self, for_x: bool) {
+        self.kaoss_axis_picker_for_x = for_x;
+        self.kaoss_axis_picker_open = true;
+        self.kaoss_prog_editor_saved_scroll = self.kaoss_prog_editor_scroll;
+        self.kaoss_prog_editor_scroll = 0;
+        self.scroll_coast = None;
+        self.status_line = if for_x {
+            "pick X source".into()
+        } else {
+            "pick Y source".into()
+        };
+        self.mark_dirty();
+    }
+
+    fn close_kaoss_axis_picker(&mut self) {
+        self.kaoss_axis_picker_open = false;
+        self.kaoss_prog_editor_scroll = self.kaoss_prog_editor_saved_scroll;
+        self.scroll_coast = None;
+        self.status_line = "edit program".into();
+        self.mark_dirty();
+    }
+
+    fn open_kaoss_prog_name(&mut self, target: kaoss_ui::KaossNameTarget) {
+        let d = &self.kaoss_prog_editor_draft;
+        self.kaoss_prog_name_buf = match target {
+            kaoss_ui::KaossNameTarget::Program => d.name.clone(),
+            kaoss_ui::KaossNameTarget::XAxis => d.x_axis_name.clone(),
+            kaoss_ui::KaossNameTarget::YAxis => d.y_axis_name.clone(),
+        };
+        self.kaoss_prog_name_target = target;
+        self.kaoss_prog_name_open = true;
+        self.status_line = "type a name".into();
+        self.mark_dirty();
+    }
+
+    /// Close the name keyboard; `commit` writes the buffer into the draft.
+    fn close_kaoss_prog_name(&mut self, commit: bool) {
+        if commit {
+            let raw = self.kaoss_prog_name_buf.clone();
+            match self.kaoss_prog_name_target {
+                kaoss_ui::KaossNameTarget::Program => {
+                    let fallback = self.kaoss_prog_editor_draft.name.clone();
+                    self.kaoss_prog_editor_draft.name =
+                        kaoss_ui::clean_user_kaoss_name(&raw, &fallback);
+                }
+                kaoss_ui::KaossNameTarget::XAxis => {
+                    self.kaoss_prog_editor_draft.x_axis_name =
+                        kaoss_ui::clean_user_kaoss_name(&raw, "");
+                }
+                kaoss_ui::KaossNameTarget::YAxis => {
+                    self.kaoss_prog_editor_draft.y_axis_name =
+                        kaoss_ui::clean_user_kaoss_name(&raw, "");
+                }
+            }
+        }
+        self.kaoss_prog_name_open = false;
+        self.kaoss_prog_name_buf.clear();
+        self.status_line = "edit program".into();
+        self.mark_dirty();
+    }
+
+    fn type_kaoss_prog_name(&mut self, index: u8) {
+        let label = crate::layout::fm_name_key_label(index as usize);
+        match label {
+            "DEL" => {
+                self.kaoss_prog_name_buf.pop();
+            }
+            "SP" => {
+                if !self.kaoss_prog_name_buf.is_empty()
+                    && !self.kaoss_prog_name_buf.ends_with(' ')
+                    && self.kaoss_prog_name_buf.len() < kaoss_ui::KAOSS_NAME_MAX
+                {
+                    self.kaoss_prog_name_buf.push(' ');
+                }
+            }
+            "" => {}
+            other => {
+                if self.kaoss_prog_name_buf.len() < kaoss_ui::KAOSS_NAME_MAX {
+                    self.kaoss_prog_name_buf.push_str(other);
+                }
+            }
+        }
+        self.mark_dirty();
+    }
+
+    /// Persist the draft (new or edit), make it the active program, close the page.
+    fn save_kaoss_prog_draft(&mut self, outbox: &mut Outbox) {
+        let draft = self.kaoss_prog_editor_draft.clone();
+        let index = match self.kaoss_prog_editor_edit_index {
+            Some(i) if i < self.user_kaoss_programs.len() => {
+                self.user_kaoss_programs[i] = draft;
+                i
+            }
+            _ => {
+                if self.user_kaoss_programs.len() >= kaoss_ui::KAOSS_USER_PROGRAM_MAX {
+                    self.status_line = "program list is full".into();
+                    self.mark_dirty();
+                    return;
+                }
+                self.user_kaoss_programs.push(draft);
+                self.user_kaoss_programs.len() - 1
+            }
+        };
+        let name = self.user_kaoss_programs[index].name.clone();
+        self.reset_kaoss_prog_editor();
+        self.set_kaoss_active(kaoss_ui::ActiveKaossRef::User(index), outbox);
+        self.status_line = format!("saved {name}");
+        self.session_dirty = true;
+        self.mark_dirty();
+    }
+
+    fn delete_kaoss_prog_draft(&mut self, outbox: &mut Outbox) {
+        let Some(i) = self.kaoss_prog_editor_edit_index else {
+            return;
+        };
+        if i >= self.user_kaoss_programs.len() {
+            return;
+        }
+        if self.kaoss_user_active == Some(i) {
+            self.set_kaoss_active(kaoss_ui::ActiveKaossRef::Builtin(0), outbox);
+        } else if let Some(a) = self.kaoss_user_active {
+            if a > i {
+                self.kaoss_user_active = Some(a - 1);
+            }
+        }
+        let name = self.user_kaoss_programs.remove(i).name;
+        self.reset_kaoss_prog_editor();
+        self.status_line = format!("deleted {name}");
+        self.session_dirty = true;
+        self.mark_dirty();
+    }
+
+    /// Tap on the editor page (after the scroll gesture resolved as a tap).
+    fn apply_kaoss_prog_editor_tap(&mut self, px: i32, py: i32, outbox: &mut Outbox) {
+        use kaoss_ui::{KaossEdRow, KaossNameTarget};
+        if self.kaoss_axis_picker_open {
+            let Some(i) = self.layout.kaoss_axis_picker_index_at(
+                px,
+                py,
+                self.kaoss_prog_editor_scroll,
+            ) else {
+                return;
+            };
+            let src = kaoss_ui::axis_catalog_at(i);
+            if self.kaoss_axis_picker_for_x {
+                self.kaoss_prog_editor_draft.x = src;
+            } else {
+                self.kaoss_prog_editor_draft.y = src;
+            }
+            self.close_kaoss_axis_picker();
+            return;
+        }
+        let editing = self.kaoss_prog_editor_edit_index.is_some();
+        let Some(row) = self.layout.kaoss_prog_editor_control_at(
+            px,
+            py,
+            self.kaoss_prog_editor_scroll,
+            editing,
+        ) else {
+            return;
+        };
+        match row {
+            KaossEdRow::Name => self.open_kaoss_prog_name(KaossNameTarget::Program),
+            KaossEdRow::Note => {
+                self.kaoss_prog_editor_draft.note = !self.kaoss_prog_editor_draft.note;
+                self.mark_dirty();
+            }
+            KaossEdRow::XSource => {
+                if self.kaoss_prog_editor_draft.note {
+                    self.status_line = "NOTE programs play pitch on X".into();
+                    self.mark_dirty();
+                } else {
+                    self.open_kaoss_axis_picker(true);
+                }
+            }
+            KaossEdRow::XName => self.open_kaoss_prog_name(KaossNameTarget::XAxis),
+            KaossEdRow::YSource => self.open_kaoss_axis_picker(false),
+            KaossEdRow::YName => self.open_kaoss_prog_name(KaossNameTarget::YAxis),
+            KaossEdRow::Curated => {
+                self.kaoss_prog_editor_draft.curated = !self.kaoss_prog_editor_draft.curated;
+                self.mark_dirty();
+            }
+            KaossEdRow::Save => self.save_kaoss_prog_draft(outbox),
+            KaossEdRow::Cancel => self.close_kaoss_prog_editor(),
+            KaossEdRow::Delete => self.delete_kaoss_prog_draft(outbox),
+        }
+    }
+
+    /// Picker row count; PROG includes saved user programs after the builtins.
+    pub fn kaoss_picker_count(&self, kind: KaossPicker) -> usize {
+        match kind {
+            KaossPicker::Program => kaoss_ui::program_count_with_users(
+                self.kaoss_show_all,
+                self.kaoss_prog_filter,
+                &self.user_kaoss_programs,
+            ),
+            _ => kaoss_ui::picker_count(kind, self.kaoss_show_all, self.kaoss_prog_filter),
+        }
+    }
+
+    pub fn active_kaoss_ref(&self) -> kaoss_ui::ActiveKaossRef {
+        match self.kaoss_user_active {
+            Some(i) if i < self.user_kaoss_programs.len() => kaoss_ui::ActiveKaossRef::User(i),
+            _ => kaoss_ui::ActiveKaossRef::Builtin(self.kaoss_program % KAOSS_PROGRAMS.len()),
+        }
+    }
+
+    pub fn active_user_kaoss(&self) -> Option<&kaoss_ui::UserKaossProgram> {
+        match self.active_kaoss_ref() {
+            kaoss_ui::ActiveKaossRef::User(i) => self.user_kaoss_programs.get(i),
+            _ => None,
+        }
+    }
+
+    /// Engine-facing program for the active builtin or user program.
+    pub fn kaoss_prog(&self) -> kaoss_ui::KaossProgram {
+        match self.active_user_kaoss() {
+            Some(u) => u.as_program(),
+            None => kaoss_ui::program(self.kaoss_program),
+        }
+    }
+
+    pub fn kaoss_prog_label(&self) -> String {
+        match self.active_user_kaoss() {
+            Some(u) => u.display_label(),
+            None => kaoss_ui::program(self.kaoss_program).label.to_string(),
+        }
+    }
+
+    pub fn kaoss_prog_display_label(&self) -> String {
+        match self.active_user_kaoss() {
+            Some(u) => u.display_label(),
+            None => kaoss_ui::program(self.kaoss_program).display_label(),
+        }
+    }
+
+    pub fn kaoss_prog_category(&self) -> kaoss_ui::KaossProgramCategory {
+        match self.active_user_kaoss() {
+            Some(u) => u.category(),
+            None => kaoss_ui::program(self.kaoss_program).category(),
         }
     }
 
@@ -2510,6 +2849,9 @@ impl NativeModel {
             Some("settings_picker") => self.close_settings_picker(),
             Some("wifi_kb") => self.close_wifi_keyboard(),
             Some("wifi") => self.close_wifi_panel(),
+            Some("kaoss_prog_name") => self.close_kaoss_prog_name(false),
+            Some("kaoss_axis_picker") => self.close_kaoss_axis_picker(),
+            Some("kaoss_prog_editor") => self.close_kaoss_prog_editor(),
             Some("kaoss_color") => self.close_kaoss_color_picker(),
             Some("kaoss_bpm_numpad") => self.close_kaoss_bpm_numpad(),
             Some("kaoss_bpm") => self.close_kaoss_bpm(),
@@ -2652,7 +2994,7 @@ impl NativeModel {
 
     /// Pad X for the note currently sounding (live finger or HOLD latch).
     pub fn kaoss_sounding_x(&self) -> Option<f32> {
-        if !kaoss_ui::program(self.kaoss_program).note {
+        if !self.kaoss_prog().note {
             return None;
         }
         if let Some((x, _)) = self.kaoss_finger() {
@@ -2699,7 +3041,7 @@ impl NativeModel {
 
     /// 1 while GATE ARP is in the on phase — drives the LED field pulse.
     pub fn kaoss_gate_flash(&self) -> f32 {
-        let prog = kaoss_ui::program(self.kaoss_program);
+        let prog = self.kaoss_prog();
         if !prog.note {
             return 0.0;
         }
@@ -2981,6 +3323,7 @@ impl NativeModel {
         self.mode_before_power = self.mode;
         self.kaoss_picker = None;
         self.sync_kaoss_prog_favs_layout();
+        self.reset_kaoss_prog_editor();
         self.kaoss_settings_open = false;
         self.kaoss_color_picker_open = false;
         self.kaoss_bpm_open = false;
@@ -3732,6 +4075,15 @@ impl NativeModel {
         self.kaoss_root_midi = kaoss_ui::clamp_root_midi(s.kaoss_root_midi);
         self.kaoss_octaves = s.kaoss_octaves.clamp(1, 4);
         self.kaoss_program = s.kaoss_program % KAOSS_PROGRAMS.len();
+        self.user_kaoss_programs = s
+            .user_kaoss_programs
+            .iter()
+            .take(kaoss_ui::KAOSS_USER_PROGRAM_MAX)
+            .cloned()
+            .collect();
+        self.kaoss_user_active = s
+            .kaoss_user_active
+            .filter(|i| *i < self.user_kaoss_programs.len());
         self.kaoss_prog_favs = s.kaoss_prog_favs.map(|idx| {
             if idx == kaoss_ui::KAOSS_FAV_EMPTY {
                 kaoss_ui::KAOSS_FAV_EMPTY
@@ -3989,6 +4341,8 @@ impl NativeModel {
             kaoss_root_midi: self.kaoss_root_midi,
             kaoss_octaves: self.kaoss_octaves,
             kaoss_program: self.kaoss_program,
+            user_kaoss_programs: self.user_kaoss_programs.clone(),
+            kaoss_user_active: self.kaoss_user_active,
             kaoss_prog_favs: self.kaoss_prog_favs,
             kaoss_gate: self.kaoss_gate,
             kaoss_hold: self.kaoss_hold,
@@ -4892,6 +5246,34 @@ impl NativeModel {
             } else {
                 base
             }
+        } else if self.kaoss_prog_name_open {
+            let base = self.layout.hit(self.mode, px, py);
+            if matches!(
+                base,
+                Hit::Nav(_) | Hit::NavBack | Hit::Power | Hit::HomeTile(_)
+            ) {
+                base
+            } else {
+                // Same keyboard geometry as the FM / pad name entry.
+                match self.layout.hit_fm_name(px, py) {
+                    Hit::FmNameOk => Hit::KaossNameOk,
+                    Hit::FmNameCancel => Hit::KaossNameCancel,
+                    Hit::FmNameKey(index) => Hit::KaossNameKey(index),
+                    other => other,
+                }
+            }
+        } else if self.kaoss_prog_editor_open {
+            let base = self.layout.hit(self.mode, px, py);
+            if matches!(
+                base,
+                Hit::Nav(_) | Hit::NavBack | Hit::Power | Hit::HomeTile(_)
+            ) {
+                base
+            } else if self.layout.content.contains(px, py) {
+                Hit::ScrollArea(ScrollKind::KaossProgEditor)
+            } else {
+                base
+            }
         } else if self.kaoss_color_picker_open {
             let base = self.layout.hit(self.mode, px, py);
             if matches!(
@@ -4988,7 +5370,9 @@ impl NativeModel {
                 | Hit::Power => base,
                 _ => {
                     if matches!(kind, KaossPicker::Program) {
-                        if let Some(filter_hit) = self.layout.hit_kaoss_prog_filter(px, py) {
+                        if let Some(action) = self.layout.hit_kaoss_prog_actions(px, py) {
+                            action
+                        } else if let Some(filter_hit) = self.layout.hit_kaoss_prog_filter(px, py) {
                             filter_hit
                         } else if self.layout.kaoss.contains(px, py) {
                             Hit::ScrollArea(ScrollKind::KaossPicker)
@@ -6121,6 +6505,37 @@ impl NativeModel {
                     self.status_line = format!("programs · {}", filter.label());
                     self.mark_dirty();
                 }
+            }
+            Hit::KaossProgNew => {
+                self.tap_ui(slot, id, gesture, px, py);
+                if self.user_kaoss_programs.len() >= kaoss_ui::KAOSS_USER_PROGRAM_MAX {
+                    self.status_line = "program list is full".into();
+                    self.mark_dirty();
+                } else {
+                    self.open_kaoss_prog_editor(None);
+                }
+            }
+            Hit::KaossProgEdit => {
+                self.tap_ui(slot, id, gesture, px, py);
+                match self.active_kaoss_ref() {
+                    kaoss_ui::ActiveKaossRef::User(i) => self.open_kaoss_prog_editor(Some(i)),
+                    kaoss_ui::ActiveKaossRef::Builtin(_) => {
+                        self.status_line = "pick a user program to EDIT".into();
+                        self.mark_dirty();
+                    }
+                }
+            }
+            Hit::KaossNameKey(index) => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.type_kaoss_prog_name(index);
+            }
+            Hit::KaossNameOk => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.close_kaoss_prog_name(true);
+            }
+            Hit::KaossNameCancel => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.close_kaoss_prog_name(false);
             }
             Hit::KaossPickerClose => {
                 self.tap_ui(slot, id, gesture, px, py);
@@ -10045,7 +10460,12 @@ impl NativeModel {
     fn tap_kaoss_fav(&mut self, slot: usize, outbox: &mut Outbox) {
         let slot = slot % kaoss_ui::KAOSS_FAV_SLOTS;
         let cur = self.kaoss_program as u16;
+        let user_live = self.active_user_kaoss().is_some();
         match self.kaoss_prog_favs[slot] {
+            kaoss_ui::KAOSS_FAV_EMPTY if user_live => {
+                self.status_line = "favs hold built-in programs only".into();
+                self.mark_dirty();
+            }
             kaoss_ui::KAOSS_FAV_EMPTY => {
                 self.kaoss_prog_favs[slot] = cur;
                 self.status_line = format!(
@@ -10056,7 +10476,7 @@ impl NativeModel {
                 self.session_dirty = true;
                 self.mark_dirty();
             }
-            fav if fav == cur => {
+            fav if fav == cur && !user_live => {
                 self.kaoss_prog_favs[slot] = kaoss_ui::KAOSS_FAV_EMPTY;
                 self.status_line = format!("F{} cleared", slot + 1);
                 self.session_dirty = true;
@@ -10074,10 +10494,33 @@ impl NativeModel {
     }
 
     fn set_kaoss_program(&mut self, index: usize, outbox: &mut Outbox) {
-        let prev = kaoss_ui::program(self.kaoss_program);
-        let next_idx = index % KAOSS_PROGRAMS.len();
-        let p = kaoss_ui::program(next_idx);
-        self.kaoss_program = next_idx;
+        self.set_kaoss_active(
+            kaoss_ui::ActiveKaossRef::Builtin(index % KAOSS_PROGRAMS.len()),
+            outbox,
+        );
+    }
+
+    /// Switch the active builtin or user program (releases the old one's gestures).
+    fn set_kaoss_active(&mut self, target: kaoss_ui::ActiveKaossRef, outbox: &mut Outbox) {
+        let prev = self.kaoss_prog();
+        let prev_user = self.active_user_kaoss().cloned();
+        match target {
+            kaoss_ui::ActiveKaossRef::Builtin(i) => {
+                self.kaoss_program = i % KAOSS_PROGRAMS.len();
+                self.kaoss_user_active = None;
+            }
+            kaoss_ui::ActiveKaossRef::User(i) => {
+                if i >= self.user_kaoss_programs.len() {
+                    return;
+                }
+                self.kaoss_user_active = Some(i);
+            }
+        }
+        let p = self.kaoss_prog();
+        let next_user_same = prev_user
+            .as_ref()
+            .zip(self.active_user_kaoss())
+            .is_some_and(|(a, b)| a == b);
         if prev.y_param == "pitch_bend" && p.y_param != "pitch_bend" {
             self.reset_kaoss_pitch_bend(outbox);
         }
@@ -10087,7 +10530,11 @@ impl NativeModel {
         if prev.uses_sweep() && !p.uses_sweep() {
             self.reset_kaoss_sweep(outbox);
         }
-        if prev.midi_gesture() != p.midi_gesture() {
+        if let Some(u) = prev_user.as_ref() {
+            if !next_user_same {
+                self.release_user_kaoss_cc(u, outbox);
+            }
+        } else if prev.midi_gesture() != p.midi_gesture() {
             self.release_kaoss_midi_gesture(prev, outbox);
         }
         if prev.uses_punch_destroy() && !p.uses_punch_destroy() {
@@ -10520,13 +10967,15 @@ impl NativeModel {
         };
         match kind {
             KaossPicker::Program => {
-                let p = kaoss_ui::program_at(self.kaoss_show_all, self.kaoss_prog_filter, index);
-                let idx = KAOSS_PROGRAMS
-                    .iter()
-                    .position(|q| q.id == p.id)
-                    .unwrap_or(0);
-                self.set_kaoss_program(idx, outbox);
-                self.status_line = format!("program {}", p.display_label());
+                let target = kaoss_ui::program_ref_at(
+                    self.kaoss_show_all,
+                    self.kaoss_prog_filter,
+                    &self.user_kaoss_programs,
+                    index,
+                );
+                self.set_kaoss_active(target, outbox);
+                self.status_line = format!("program {}", self.kaoss_prog_display_label());
+                self.session_dirty = true;
             }
             KaossPicker::Scale => {
                 let s = kaoss_ui::scale_at(self.kaoss_show_all, index);
@@ -10615,7 +11064,7 @@ impl NativeModel {
             }
             self.kaoss_usb_silence(outbox, true);
             if !self.kaoss_touching && !self.kaoss_fx_hold {
-                let prog = kaoss_ui::program(self.kaoss_program);
+                let prog = self.kaoss_prog();
                 self.spring_kaoss_fx(prog, outbox);
             }
             self.status_line = "HOLD off".into();
@@ -10628,7 +11077,7 @@ impl NativeModel {
     fn toggle_kaoss_fx_hold(&mut self, outbox: &mut Outbox) {
         self.kaoss_fx_hold = !self.kaoss_fx_hold;
         if !self.kaoss_fx_hold && !self.kaoss_touching && !self.kaoss_hold {
-            let prog = kaoss_ui::program(self.kaoss_program);
+            let prog = self.kaoss_prog();
             self.spring_kaoss_fx(prog, outbox);
         }
         self.status_line = if self.kaoss_fx_hold {
@@ -10648,7 +11097,7 @@ impl NativeModel {
 
     /// Sounding notes come from live contacts, not only the last start/stop edge.
     fn reconcile_kaoss_from_fingers(&mut self, outbox: &mut Outbox) {
-        let prog = kaoss_ui::program(self.kaoss_program);
+        let prog = self.kaoss_prog();
         if !prog.note || kaoss_ui::gate(self.kaoss_gate).beats > 0.0 {
             return;
         }
@@ -10669,7 +11118,7 @@ impl NativeModel {
         // Count excludes this contact only if it isn't registered yet — callers
         // always arm the Finger slot before invoking us, so subtract one.
         let others = self.kaoss_active_count().saturating_sub(1);
-        let prog = kaoss_ui::program(self.kaoss_program);
+        let prog = self.kaoss_prog();
         // HOLD + FX program: keep the latched lead drone so FILTER/FLANGE can
         // audition on top of it (Tk `_kaoss_apply_program` keep_hold path).
         let keep_hold_drone = self.kaoss_hold
@@ -10730,7 +11179,7 @@ impl NativeModel {
         let x = self.kaoss_play_x(gesture, x);
         self.kaoss_latched_xy = (x, y);
         self.push_kaoss_trail(x, y);
-        let prog = kaoss_ui::program(self.kaoss_program);
+        let prog = self.kaoss_prog();
         let gated = prog.note && kaoss_ui::gate(self.kaoss_gate).beats > 0.0;
         if prog.note && !gated {
             self.kaoss_touch_edge(gesture, TouchPhase::Move, x, y, outbox);
@@ -10778,7 +11227,7 @@ impl NativeModel {
     ) {
         // Finger slot already cleared by caller — remaining Kaoss contacts only.
         let remaining = self.kaoss_active_count();
-        let prog = kaoss_ui::program(self.kaoss_program);
+        let prog = self.kaoss_prog();
         let gated = prog.note && kaoss_ui::gate(self.kaoss_gate).beats > 0.0;
         if self.kaoss_hold && remaining == 0 {
             if prog.note {
@@ -10885,7 +11334,7 @@ impl NativeModel {
     }
 
     fn tick_kaoss_gate(&mut self, outbox: &mut Outbox) {
-        let prog = kaoss_ui::program(self.kaoss_program);
+        let prog = self.kaoss_prog();
         let gate = kaoss_ui::gate(self.kaoss_gate);
         if !prog.note || gate.beats <= 0.0 {
             return;
@@ -10980,12 +11429,12 @@ impl NativeModel {
         if !self.kaoss_out.includes_local() {
             return;
         }
-        if !kaoss_ui::program(self.kaoss_program).note {
+        if !self.kaoss_prog().note {
             return;
         }
         let note = self.kaoss_note_at(x);
         let velocity = if on {
-            if kaoss_ui::program(self.kaoss_program).y_param == "pitch_bend" {
+            if self.kaoss_prog().y_param == "pitch_bend" {
                 100
             } else {
                 velocity_at_y(y)
@@ -10998,7 +11447,7 @@ impl NativeModel {
     }
 
     fn kaoss_gesture_mode(&self) -> u8 {
-        if kaoss_ui::program(self.kaoss_program).y_param == "pitch_bend" {
+        if self.kaoss_prog().y_param == "pitch_bend" {
             1
         } else {
             0
@@ -11015,7 +11464,7 @@ impl NativeModel {
         if !self.kaoss_out.includes_local() {
             return;
         }
-        if !kaoss_ui::program(self.kaoss_program).note {
+        if !self.kaoss_prog().note {
             return;
         }
         self.seq
@@ -11032,7 +11481,7 @@ impl NativeModel {
     ) {
         if self.kaoss_out.includes_local() {
             // BEND owns Y for pitch bend — send midline Y so engine velocity stays full.
-            let touch_y = if kaoss_ui::program(self.kaoss_program).y_param == "pitch_bend" {
+            let touch_y = if self.kaoss_prog().y_param == "pitch_bend" {
                 0.5
             } else {
                 y
@@ -11079,7 +11528,7 @@ impl NativeModel {
     }
 
     fn kaoss_play_x(&mut self, gesture: u32, x: f32) -> f32 {
-        if kaoss_ui::program(self.kaoss_program).y_param != "pitch_bend" {
+        if self.kaoss_prog().y_param != "pitch_bend" {
             return x;
         }
         let n = self.kaoss_n_notes();
@@ -11176,7 +11625,7 @@ impl NativeModel {
     }
 
     fn kaoss_usb_velocity(&self, y: f32) -> u8 {
-        if kaoss_ui::program(self.kaoss_program).y_param == "pitch_bend" {
+        if self.kaoss_prog().y_param == "pitch_bend" {
             100
         } else {
             velocity_at_y(y)
@@ -11309,6 +11758,9 @@ impl NativeModel {
         y: f32,
         outbox: &mut Outbox,
     ) {
+        if let Some(user) = self.active_user_kaoss().cloned() {
+            self.apply_user_kaoss_cc(&user, x, y, outbox);
+        }
         // Engine touch path only handles pitch; Y (and FX X) are driven here so
         // LEAD/MORPH/VIB/BEND each own their axis without fighting a hardwired tone map.
         if prog.note {
@@ -11378,6 +11830,38 @@ impl NativeModel {
                 self.apply_named_param(prog.y_param, y, outbox);
             }
             self.mark_dirty();
+        }
+    }
+
+    /// User MIDI-CC axes ride the gesture CC path (USB / channel from KAOSS settings).
+    fn apply_user_kaoss_cc(
+        &mut self,
+        user: &kaoss_ui::UserKaossProgram,
+        x: f32,
+        y: f32,
+        outbox: &mut Outbox,
+    ) {
+        if !user.note {
+            if let Some((cc, _)) = user.x.midi_cc() {
+                self.emit_gesture_cc(cc, Self::midi_cc01(x), outbox);
+            }
+        }
+        if let Some((cc, _)) = user.y.midi_cc() {
+            self.emit_gesture_cc(cc, Self::midi_cc01(y), outbox);
+        }
+        self.mark_dirty();
+    }
+
+    /// Lift / program change: CC axes return to their rest value (HOLD rest keeps last).
+    fn release_user_kaoss_cc(&mut self, user: &kaoss_ui::UserKaossProgram, outbox: &mut Outbox) {
+        let mut axes = vec![user.y.midi_cc()];
+        if !user.note {
+            axes.push(user.x.midi_cc());
+        }
+        for (cc, rest) in axes.into_iter().flatten() {
+            if rest != kaoss_ui::KaossCcRest::Hold {
+                self.emit_gesture_cc(cc, rest.value(), outbox);
+            }
         }
     }
 
@@ -11471,6 +11955,12 @@ impl NativeModel {
     }
 
     fn release_kaoss_midi_gesture(&mut self, prog: kaoss_ui::KaossProgram, outbox: &mut Outbox) {
+        if prog.id == "user" {
+            if let Some(user) = self.active_user_kaoss().cloned() {
+                self.release_user_kaoss_cc(&user, outbox);
+            }
+            return;
+        }
         if prog.midi_gesture().is_none() {
             return;
         }
@@ -11493,6 +11983,9 @@ impl NativeModel {
     }
 
     fn apply_named_param(&mut self, name: &str, value: f32, outbox: &mut Outbox) {
+        if name == "none" || name.is_empty() {
+            return;
+        }
         let mut v = value.clamp(0.0, 1.0);
         // Kaoss delay time / flanger rate snap to beat divisions from transport BPM.
         if name == "delay_time" {
@@ -11621,7 +12114,7 @@ impl NativeModel {
         if self.mode != UiMode::Kaoss || !self.kaoss_touching {
             return;
         }
-        if kaoss_ui::program(self.kaoss_program).y_param != "pitch_bend" {
+        if self.kaoss_prog().y_param != "pitch_bend" {
             return;
         }
         let Some((_, y)) = self.kaoss_finger() else {
@@ -12112,6 +12605,7 @@ impl NativeModel {
             ScrollKind::SynthMorphPick => self.synth_pick_scroll,
             ScrollKind::KaossPicker => self.kaoss_picker_scroll,
             ScrollKind::KaossSettings => self.kaoss_settings_scroll,
+            ScrollKind::KaossProgEditor => self.kaoss_prog_editor_scroll,
             ScrollKind::Home => self.home_scroll,
             ScrollKind::Log => self.log_scroll as i32,
             ScrollKind::FmPatches => self.fm_patch_scroll,
@@ -12127,11 +12621,7 @@ impl NativeModel {
             }
             ScrollKind::KaossPicker => {
                 if let Some(kind) = self.kaoss_picker {
-                    let n = crate::kaoss_ui::picker_count(
-                        kind,
-                        self.kaoss_show_all,
-                        self.kaoss_prog_filter,
-                    );
+                    let n = self.kaoss_picker_count(kind);
                     let grid = self.layout.kaoss_picker_grid(kind, n, self.kaoss_show_all);
                     self.kaoss_picker_scroll = grid.clamp_scroll(value);
                 }
@@ -12139,6 +12629,13 @@ impl NativeModel {
             ScrollKind::KaossSettings => {
                 self.kaoss_settings_scroll =
                     value.clamp(0, self.layout.kaoss_settings_max_scroll());
+            }
+            ScrollKind::KaossProgEditor => {
+                let max = self.layout.kaoss_prog_editor_max_scroll(
+                    self.kaoss_prog_editor_edit_index.is_some(),
+                    self.kaoss_axis_picker_open,
+                );
+                self.kaoss_prog_editor_scroll = value.clamp(0, max);
             }
             ScrollKind::Home => {
                 let max = self
@@ -12177,6 +12674,7 @@ impl NativeModel {
             ScrollKind::SynthMorphPick
             | ScrollKind::KaossPicker
             | ScrollKind::KaossSettings
+            | ScrollKind::KaossProgEditor
             | ScrollKind::Home
             | ScrollKind::FmPatches
             | ScrollKind::SettingsPicker => {
@@ -12210,11 +12708,7 @@ impl NativeModel {
             }
             ScrollKind::KaossPicker => {
                 if let Some(picker) = self.kaoss_picker {
-                    let n = crate::kaoss_ui::picker_count(
-                        picker,
-                        self.kaoss_show_all,
-                        self.kaoss_prog_filter,
-                    );
+                    let n = self.kaoss_picker_count(picker);
                     let grid = self
                         .layout
                         .kaoss_picker_grid(picker, n, self.kaoss_show_all);
@@ -12224,6 +12718,7 @@ impl NativeModel {
                 }
             }
             ScrollKind::Log => {}
+            ScrollKind::KaossProgEditor => self.apply_kaoss_prog_editor_tap(px, py, outbox),
             ScrollKind::KaossSettings => {
                 let hit = self.layout.kaoss_settings_control_at(
                     px,
@@ -13352,7 +13847,7 @@ impl NativeModel {
         let fingers = &finger_buf[..n];
         let hold = self.kaoss_hold && self.kaoss_touching;
         let gate_flash = self.kaoss_gate_flash();
-        let hue_shift = crate::kaoss_viz::program_hue(kaoss_ui::program(self.kaoss_program).id);
+        let hue_shift = crate::kaoss_viz::program_hue(self.kaoss_prog().id);
         let rainbow = crate::kaoss_viz::pad_color_is_rainbow(self.kaoss_mono_color);
         let solid = crate::kaoss_viz::pad_color_hs(self.kaoss_mono_color);
         for row in 0..LED_ROWS {
@@ -22431,5 +22926,234 @@ mod tests {
         tap(&mut model, 3, f1, &mut out);
         assert_eq!(model.kaoss_program, midi_pan);
         assert_eq!(model.status_line, "F1 → MIDI PAN");
+    }
+
+    fn user_kaoss_scroll_to_bottom(model: &mut NativeModel) {
+        model.set_scroll_offset(ScrollKind::KaossProgEditor, 9999);
+    }
+
+    fn user_kaoss_tap_row(model: &mut NativeModel, row: kaoss_ui::KaossEdRow, out: &mut Outbox) {
+        let rect = model
+            .layout
+            .kaoss_prog_ed_row(row.index(), model.kaoss_prog_editor_scroll);
+        assert!(
+            model.layout.content.contains(rect.x + 4, rect.y + rect.h / 2),
+            "{row:?} row must be on screen at scroll {}",
+            model.kaoss_prog_editor_scroll
+        );
+        tap(model, 1, rect, out);
+    }
+
+    #[test]
+    fn user_kaoss_new_then_save_creates_active_program() {
+        let mut model = model_on_kaoss();
+        let mut out = Outbox::new();
+        model.toggle_kaoss_picker(KaossPicker::Program);
+        let new_btn = model.layout.kaoss_prog_new_btn();
+        tap(&mut model, 1, new_btn, &mut out);
+        assert!(model.kaoss_prog_editor_open);
+        assert_eq!(model.kaoss_prog_editor_edit_index, None);
+        assert!(model.kaoss_picker.is_none());
+
+        user_kaoss_scroll_to_bottom(&mut model);
+        user_kaoss_tap_row(&mut model, kaoss_ui::KaossEdRow::Save, &mut out);
+        assert!(!model.kaoss_prog_editor_open);
+        assert_eq!(model.user_kaoss_programs.len(), 1);
+        assert_eq!(model.kaoss_user_active, Some(0));
+        assert_eq!(model.active_kaoss_ref(), kaoss_ui::ActiveKaossRef::User(0));
+        assert!(model.kaoss_prog().note);
+        let s = model.capture_session();
+        assert_eq!(s.user_kaoss_programs.len(), 1);
+        assert_eq!(s.kaoss_user_active, Some(0));
+    }
+
+    #[test]
+    fn user_kaoss_editor_rows_are_fat_and_cancel_discards() {
+        let mut model = model_on_kaoss();
+        let mut out = Outbox::new();
+        model.open_kaoss_prog_editor(None);
+        for row in kaoss_ui::KaossEdRow::ALL {
+            assert_eq!(model.layout.kaoss_prog_ed_row(row.index(), 0).h, 48);
+        }
+        user_kaoss_scroll_to_bottom(&mut model);
+        user_kaoss_tap_row(&mut model, kaoss_ui::KaossEdRow::Cancel, &mut out);
+        assert!(!model.kaoss_prog_editor_open);
+        assert!(model.user_kaoss_programs.is_empty());
+        assert_eq!(model.kaoss_user_active, None);
+    }
+
+    #[test]
+    fn user_kaoss_picker_selects_user_and_builtin_clears_it() {
+        let mut model = model_on_kaoss();
+        let mut out = Outbox::new();
+        model.user_kaoss_programs.push(kaoss_ui::UserKaossProgram::default_new("user_1"));
+        model.kaoss_prog_filter = KaossProgramFilter::All;
+        let builtins = kaoss_ui::program_count(model.kaoss_show_all, KaossProgramFilter::All);
+        assert_eq!(model.kaoss_picker_count(KaossPicker::Program), builtins + 1);
+
+        model.toggle_kaoss_picker(KaossPicker::Program);
+        model.apply_kaoss_picker(builtins, &mut out);
+        assert_eq!(model.kaoss_user_active, Some(0));
+        assert_eq!(model.kaoss_prog_label(), "USER");
+
+        model.toggle_kaoss_picker(KaossPicker::Program);
+        model.apply_kaoss_picker(0, &mut out);
+        assert_eq!(model.kaoss_user_active, None);
+        assert_eq!(model.active_kaoss_ref(), kaoss_ui::ActiveKaossRef::Builtin(0));
+    }
+
+    #[test]
+    fn user_kaoss_favs_stay_builtin_only() {
+        let mut model = model_on_kaoss();
+        let mut out = Outbox::new();
+        model.user_kaoss_programs.push(kaoss_ui::UserKaossProgram::default_new("user_1"));
+        model.kaoss_prog_favs = [kaoss_ui::KAOSS_FAV_EMPTY; kaoss_ui::KAOSS_FAV_SLOTS];
+        model.set_kaoss_active(kaoss_ui::ActiveKaossRef::User(0), &mut out);
+        model.tap_kaoss_fav(0, &mut out);
+        assert_eq!(model.kaoss_prog_favs[0], kaoss_ui::KAOSS_FAV_EMPTY);
+        model.kaoss_prog_favs[1] = 3;
+        model.tap_kaoss_fav(1, &mut out);
+        assert_eq!(model.kaoss_user_active, None);
+        assert_eq!(model.kaoss_program, 3);
+    }
+
+    #[test]
+    fn user_kaoss_midi_cc_axis_emits_on_apply_and_rests_on_lift() {
+        let mut model = model_on_kaoss();
+        model.kaoss_out = OutMode::Usb;
+        let mut user = kaoss_ui::UserKaossProgram::default_new("user_1");
+        user.note = false;
+        user.y = kaoss_ui::KaossAxisSource::MidiCc {
+            cc: 1,
+            rest: kaoss_ui::KaossCcRest::Zero,
+        };
+        model.user_kaoss_programs.push(user);
+        let mut out = Outbox::new();
+        model.set_kaoss_active(kaoss_ui::ActiveKaossRef::User(0), &mut out);
+        out.take();
+        assert_eq!(
+            model.kaoss_prog_category(),
+            kaoss_ui::KaossProgramCategory::Midi
+        );
+        let k = model.layout.kaoss;
+        model.finger_down(1, k.x + k.w / 2, k.y + 6, &mut out);
+        let down = out.take();
+        assert!(
+            midi_ccs(&down, 1).iter().any(|v| *v > 100),
+            "Y drives CC1: {down:?}"
+        );
+        assert!(
+            !down.iter().any(|r| matches!(r, Request::Touch { .. })),
+            "non-note user program must not start a note"
+        );
+        model.finger_up(1, &mut out);
+        let lift = out.take();
+        assert!(midi_ccs(&lift, 1).contains(&0), "rest value on lift: {lift:?}");
+    }
+
+    #[test]
+    fn user_kaoss_note_program_plays_and_emits_cc() {
+        let mut model = model_on_kaoss();
+        model.kaoss_out = OutMode::Both;
+        let mut user = kaoss_ui::UserKaossProgram::default_new("user_1");
+        user.y = kaoss_ui::KaossAxisSource::MidiCc {
+            cc: 11,
+            rest: kaoss_ui::KaossCcRest::Full,
+        };
+        model.user_kaoss_programs.push(user);
+        let mut out = Outbox::new();
+        model.set_kaoss_active(kaoss_ui::ActiveKaossRef::User(0), &mut out);
+        out.take();
+        let k = model.layout.kaoss;
+        model.finger_down(1, k.x + k.w / 2, k.y + 6, &mut out);
+        let down = out.take();
+        assert!(down.iter().any(|r| matches!(r, Request::Touch { .. })));
+        assert!(midi_ccs(&down, 11).iter().any(|v| *v > 100));
+    }
+
+    #[test]
+    fn user_kaoss_param_axis_drives_named_param() {
+        let mut model = model_on_kaoss();
+        let mut user = kaoss_ui::UserKaossProgram::default_new("user_1");
+        user.note = false;
+        user.x = kaoss_ui::KaossAxisSource::Param {
+            id: kaoss_ui::KaossParamId::Drive,
+        };
+        user.y = kaoss_ui::KaossAxisSource::Param {
+            id: kaoss_ui::KaossParamId::Tone,
+        };
+        model.user_kaoss_programs.push(user);
+        let mut out = Outbox::new();
+        model.set_kaoss_active(kaoss_ui::ActiveKaossRef::User(0), &mut out);
+        out.take();
+        let k = model.layout.kaoss;
+        model.finger_down(1, k.x + k.w - 6, k.y + 6, &mut out);
+        let batch = out.take();
+        assert!(batch.iter().any(|r| matches!(
+            r,
+            Request::Synth { param, .. } if param == "tone"
+        )));
+    }
+
+    #[test]
+    fn user_kaoss_axis_picker_and_name_keyboard_edit_the_draft() {
+        let mut model = model_on_kaoss();
+        let mut out = Outbox::new();
+        model.open_kaoss_prog_editor(None);
+        user_kaoss_tap_row(&mut model, kaoss_ui::KaossEdRow::YSource, &mut out);
+        assert!(model.kaoss_axis_picker_open);
+        let cc_row = kaoss_ui::axis_catalog_len() - 1;
+        model.set_scroll_offset(ScrollKind::KaossProgEditor, 9999);
+        let rect = model
+            .layout
+            .kaoss_prog_ed_row(cc_row, model.kaoss_prog_editor_scroll);
+        tap(&mut model, 1, rect, &mut out);
+        assert!(!model.kaoss_axis_picker_open);
+        assert!(model.kaoss_prog_editor_draft.y.midi_cc().is_some());
+
+        user_kaoss_tap_row(&mut model, kaoss_ui::KaossEdRow::YName, &mut out);
+        assert!(model.kaoss_prog_name_open);
+        model.kaoss_prog_name_buf.clear();
+        model.type_kaoss_prog_name(0);
+        model.type_kaoss_prog_name(1);
+        let ok = model.layout.fm_name_ok();
+        tap(&mut model, 1, ok, &mut out);
+        assert!(!model.kaoss_prog_name_open);
+        assert_eq!(model.kaoss_prog_editor_draft.y_axis_name, "QW");
+        assert!(model.kaoss_prog_editor_draft.y_chrome().starts_with("Y QW"));
+    }
+
+    #[test]
+    fn user_kaoss_session_roundtrip_and_stale_active_index() {
+        let mut model = model_on_kaoss();
+        let mut out = Outbox::new();
+        model.user_kaoss_programs.push(kaoss_ui::UserKaossProgram::default_new("user_1"));
+        model.kaoss_user_active = Some(0);
+        let snap = model.capture_session();
+        let mut other = NativeModel::new();
+        other.apply_session(&snap, &mut out);
+        assert_eq!(other.user_kaoss_programs.len(), 1);
+        assert_eq!(other.kaoss_user_active, Some(0));
+        let mut stale = snap.clone();
+        stale.user_kaoss_programs.clear();
+        other.apply_session(&stale, &mut out);
+        assert_eq!(other.kaoss_user_active, None);
+    }
+
+    #[test]
+    fn user_kaoss_edit_and_delete_saved_program() {
+        let mut model = model_on_kaoss();
+        let mut out = Outbox::new();
+        model.user_kaoss_programs.push(kaoss_ui::UserKaossProgram::default_new("user_1"));
+        model.set_kaoss_active(kaoss_ui::ActiveKaossRef::User(0), &mut out);
+        model.toggle_kaoss_picker(KaossPicker::Program);
+        let edit = model.layout.kaoss_prog_edit_btn();
+        tap(&mut model, 1, edit, &mut out);
+        assert_eq!(model.kaoss_prog_editor_edit_index, Some(0));
+        user_kaoss_scroll_to_bottom(&mut model);
+        user_kaoss_tap_row(&mut model, kaoss_ui::KaossEdRow::Delete, &mut out);
+        assert!(model.user_kaoss_programs.is_empty());
+        assert_eq!(model.kaoss_user_active, None);
+        assert!(!model.kaoss_prog_editor_open);
     }
 }
