@@ -7378,17 +7378,20 @@ impl NativeModel {
                 if index < self.cc_map.len() {
                     if self.cc_map_selected == index {
                         // Cycle out_cc +1 for quick edit on re-tap.
-                        let e = &mut self.cc_map[index];
-                        e.out_cc = (e.out_cc + 1) & 0x7f;
+                        let (in_ch, in_cc, out_ch, out_cc) = {
+                            let e = &mut self.cc_map[index];
+                            e.out_cc = (e.out_cc + 1) & 0x7f;
+                            (e.in_channel, e.in_cc, e.out_channel, e.out_cc)
+                        };
                         self.push_cc_map(outbox);
                         self.persist_midi_filters();
                         self.write_thru_preset_now();
                         self.status_line = format!(
                             "ch{} CC{} → ch{} CC{}",
-                            e.in_channel + 1,
-                            e.in_cc,
-                            e.out_channel + 1,
-                            e.out_cc
+                            in_ch + 1,
+                            in_cc,
+                            out_ch + 1,
+                            out_cc
                         );
                     } else {
                         self.cc_map_selected = index;
