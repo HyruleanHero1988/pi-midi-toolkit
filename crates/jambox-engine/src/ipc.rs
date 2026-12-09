@@ -15,7 +15,7 @@ use jambox_core::{note_from_hw_repeat_owner, pack_xy, Command, LatestTouch, DRUM
 use tracing::{debug, info, warn};
 
 use crate::audio::{self, AudioHealth};
-use crate::bus::{ClipUpdate, ControlSide, MidiInSide};
+use crate::bus::{ClipUpdate, ControlSide, MidiFanoutNotice, MidiFanoutRx, MidiInSide};
 use crate::midi::{ingest, MidiIo, MidiMap};
 use crate::protocol::{decode, Decoded, MidiNotice, Request, Response, StatusReply};
 use crate::scope::ScopeTap;
@@ -81,6 +81,37 @@ impl ClientHub {
         let mut guard = self.txs.lock().unwrap_or_else(|p| p.into_inner());
         guard.retain(|(_id, tx)| tx.send(line.clone()).is_ok());
     }
+}
+
+fn dispatch_midi_fanout(hub: &ClientHub, notice: MidiFanoutNotice) {
+    hub.broadcast_midi_from(notice.origin, notice.event, notice.controller_str());
+}
+
+/// Drain every pending notice synchronously (unit tests and shutdown).
+pub fn drain_midi_fanout(hub: &ClientHub, fanout: &mut MidiFanoutRx) {
+    while let Ok(notice) = fanout.notices.pop() {
+        dispatch_midi_fanout(hub, notice);
+    }
+}
+
+/// Background thread: lock-free ring → JSON fan-out to connected UIs.
+pub fn spawn_midi_fanout(
+    mut fanout: MidiFanoutRx,
+    hub: Arc<ClientHub>,
+    running: Arc<AtomicBool>,
+) {
+    const FANOUT_POLL: std::time::Duration = std::time::Duration::from_millis(1);
+    let _ = std::thread::Builder::new()
+        .name("jambox-midi-fanout".into())
+        .spawn(move || {
+            while running.load(Ordering::Relaxed) {
+                match fanout.notices.pop() {
+                    Ok(notice) => dispatch_midi_fanout(&hub, notice),
+                    Err(_) => std::thread::sleep(FANOUT_POLL),
+                }
+            }
+            drain_midi_fanout(&hub, &mut fanout);
+        });
 }
 
 /// Where the UI connects.
@@ -400,9 +431,9 @@ pub fn handle_line(
                 event,
                 0,
                 Some(session.id),
-                hub,
                 map,
                 &midi_core::ControllerProfile::generic(),
+                |n| side.send_fanout(n),
                 |c| side.send(c),
             );
             Response::Ok
@@ -897,25 +928,29 @@ mod tests {
         control: &mut ControlSide,
         cache: &mut StatusCache,
         midi_in: &Mutex<MidiInSide>,
+        fanout: &mut MidiFanoutRx,
         session: &mut ClientSession,
     ) -> Response {
-        handle_line(
+        let hub = ClientHub::default();
+        let response = handle_line(
             line,
             control,
             cache,
-            &ClientHub::default(),
+            &hub,
             &MidiMap::default(),
             midi_in,
             &MidiIo::default(),
             &AudioHealth::new(),
             &ScopeTap::new(),
             session,
-        )
+        );
+        drain_midi_fanout(&hub, fanout);
+        response
     }
 
     #[test]
     fn a_note_request_reaches_the_audio_ring() {
-        let (mut control, midi_in, _midi_out, mut audio) = bus::channel();
+        let (mut control, midi_in, _midi_out, mut fanout, mut audio) = bus::channel();
         let midi_in = Mutex::new(midi_in);
         let mut cache = StatusCache::default();
         let mut session = ClientSession::new();
@@ -924,6 +959,7 @@ mod tests {
             &mut control,
             &mut cache,
             &midi_in,
+            &mut fanout,
             &mut session,
         );
         assert!(matches!(response, Response::Ok));
@@ -941,40 +977,53 @@ mod tests {
 
     fn send_note_as(
         hub: &ClientHub,
+        control: &mut ControlSide,
+        cache: &mut StatusCache,
+        midi_in: &Mutex<MidiInSide>,
+        fanout: &mut MidiFanoutRx,
         session: &mut ClientSession,
         line: &str,
     ) {
-        let (mut control, midi_in, _midi_out, _audio) = bus::channel();
-        let midi_in = Mutex::new(midi_in);
-        let mut cache = StatusCache::default();
         let response = handle_line(
             line,
-            &mut control,
-            &mut cache,
+            control,
+            cache,
             hub,
             &MidiMap::default(),
-            &midi_in,
+            midi_in,
             &MidiIo::default(),
             &AudioHealth::new(),
             &ScopeTap::new(),
             session,
         );
         assert!(matches!(response, Response::Ok));
+        drain_midi_fanout(hub, fanout);
     }
 
     #[test]
     fn a_ui_note_is_not_echoed_back_to_the_ui_that_sent_it() {
         let hub = ClientHub::default();
+        let (mut control, midi_in, _midi_out, mut fanout, _audio) = bus::channel();
+        let midi_in = Mutex::new(midi_in);
+        let mut cache = StatusCache::default();
         let (ui_id, _ui_tx, ui_rx) = hub.subscribe();
         let (_other_id, _other_tx, other_rx) = hub.subscribe();
         let mut session = ClientSession::with_id(ui_id);
         send_note_as(
             &hub,
+            &mut control,
+            &mut cache,
+            &midi_in,
+            &mut fanout,
             &mut session,
             r#"{"cmd":"note_on","channel":9,"note":36,"velocity":110}"#,
         );
         send_note_as(
             &hub,
+            &mut control,
+            &mut cache,
+            &midi_in,
+            &mut fanout,
             &mut session,
             r#"{"cmd":"note_off","channel":9,"note":36}"#,
         );
@@ -1005,7 +1054,7 @@ mod tests {
 
     #[test]
     fn malformed_json_is_answered_not_fatal() {
-        let (mut control, midi_in, _midi_out, _audio) = bus::channel();
+        let (mut control, midi_in, _midi_out, mut fanout, _audio) = bus::channel();
         let midi_in = Mutex::new(midi_in);
         let mut cache = StatusCache::default();
         let mut session = ClientSession::new();
@@ -1014,6 +1063,7 @@ mod tests {
             &mut control,
             &mut cache,
             &midi_in,
+            &mut fanout,
             &mut session,
         );
         assert!(matches!(response, Response::Error { .. }));
@@ -1021,7 +1071,7 @@ mod tests {
 
     #[test]
     fn status_reports_what_audio_published() {
-        let (mut control, midi_in, _midi_out, mut audio) = bus::channel();
+        let (mut control, midi_in, _midi_out, mut fanout, mut audio) = bus::channel();
         let midi_in = Mutex::new(midi_in);
         audio
             .status
@@ -1044,6 +1094,7 @@ mod tests {
             &mut control,
             &mut cache,
             &midi_in,
+            &mut fanout,
             &mut session,
         ) {
             Response::Status(reply) => {
@@ -1059,7 +1110,7 @@ mod tests {
 
     #[test]
     fn clip_load_is_queued_as_a_pointer_swap() {
-        let (mut control, midi_in, _midi_out, mut audio) = bus::channel();
+        let (mut control, midi_in, _midi_out, mut fanout, mut audio) = bus::channel();
         let midi_in = Mutex::new(midi_in);
         let mut cache = StatusCache::default();
         let mut session = ClientSession::new();
@@ -1069,6 +1120,7 @@ mod tests {
             &mut control,
             &mut cache,
             &midi_in,
+            &mut fanout,
             &mut session,
         );
         assert!(matches!(response, Response::Ok));
@@ -1079,7 +1131,7 @@ mod tests {
 
     #[test]
     fn a_full_ring_is_reported_to_the_ui() {
-        let (mut control, midi_in, _midi_out, _audio) = bus::channel();
+        let (mut control, midi_in, _midi_out, mut fanout, _audio) = bus::channel();
         let midi_in = Mutex::new(midi_in);
         let mut cache = StatusCache::default();
         let mut session = ClientSession::new();
@@ -1099,7 +1151,7 @@ mod tests {
 
     #[test]
     fn touch_moves_do_not_enter_the_command_ring() {
-        let (mut control, midi_in, _midi_out, mut audio) = bus::channel();
+        let (mut control, midi_in, _midi_out, mut fanout, mut audio) = bus::channel();
         let midi_in = Mutex::new(midi_in);
         let mut cache = StatusCache::default();
         let mut session = ClientSession::new();
@@ -1108,6 +1160,7 @@ mod tests {
             &mut control,
             &mut cache,
             &midi_in,
+            &mut fanout,
             &mut session,
         );
         for i in 0..100 {
@@ -1125,6 +1178,7 @@ mod tests {
             &mut control,
             &mut cache,
             &midi_in,
+            &mut fanout,
             &mut session,
         );
         assert!(matches!(
@@ -1148,7 +1202,7 @@ mod tests {
 
     #[test]
     fn disconnect_cancels_owned_gestures_only() {
-        let (mut control, midi_in, _midi_out, mut audio) = bus::channel();
+        let (mut control, midi_in, _midi_out, mut fanout, mut audio) = bus::channel();
         let midi_in = Mutex::new(midi_in);
         let mut cache = StatusCache::default();
         let mut session = ClientSession::new();
@@ -1157,6 +1211,7 @@ mod tests {
             &mut control,
             &mut cache,
             &midi_in,
+            &mut fanout,
             &mut session,
         );
         call(
@@ -1164,6 +1219,7 @@ mod tests {
             &mut control,
             &mut cache,
             &midi_in,
+            &mut fanout,
             &mut session,
         );
         call(
@@ -1171,6 +1227,7 @@ mod tests {
             &mut control,
             &mut cache,
             &midi_in,
+            &mut fanout,
             &mut session,
         );
         let _ = audio.control_commands.pop();
@@ -1192,7 +1249,7 @@ mod tests {
 
     #[test]
     fn audio_reopen_sets_health_flag() {
-        let (mut control, midi_in, _midi_out, _audio) = bus::channel();
+        let (mut control, midi_in, _midi_out, mut fanout, _audio) = bus::channel();
         let midi_in = Mutex::new(midi_in);
         let mut cache = StatusCache::default();
         let mut session = ClientSession::new();
@@ -1215,7 +1272,7 @@ mod tests {
 
     #[test]
     fn midi_select_updates_filters_and_lists_ports() {
-        let (mut control, midi_in, _midi_out, _audio) = bus::channel();
+        let (mut control, midi_in, _midi_out, mut fanout, _audio) = bus::channel();
         let midi_in = Mutex::new(midi_in);
         let mut cache = StatusCache::default();
         let mut session = ClientSession::new();

@@ -17,7 +17,7 @@ use midi_core::{
 use midir::{MidiInput, MidiInputConnection, MidiOutput, MidiOutputConnection};
 use tracing::{info, warn};
 
-use crate::bus::{MidiInSide, MidiOutSide};
+use crate::bus::{MidiFanoutNotice, MidiInSide, MidiOutSide};
 use jambox_core::{
     drum_model_for_note, hw_repeat_owner, Command, FxParam, FxTarget, RepeatDivision, SynthParam,
     DRUM_CHANNEL, DRUM_MODEL_COUNT, SEQ_CLIP_SLOT, SEQ_DRUM_MIX_SLOT, SEQ_KAOSS_MIX_SLOT,
@@ -431,16 +431,7 @@ impl MidiMap {
 
     fn repeat_division_for_note(&self, note: u8) -> Option<RepeatDivision> {
         let slot = self.repeat_div[drum_model_for_note(note).index()].load(Ordering::Relaxed);
-        match slot {
-            1 => Some(RepeatDivision::Quarter),
-            2 => Some(RepeatDivision::Eighth),
-            3 => Some(RepeatDivision::EighthTriplet),
-            4 => Some(RepeatDivision::Sixteenth),
-            5 => Some(RepeatDivision::Eighth), // legacy “triple” slot
-            6 => Some(RepeatDivision::Half),
-            7 => Some(RepeatDivision::Whole),
-            _ => None,
-        }
+        jambox_core::repeat_division_from_ui_slot(slot)
     }
 
     pub fn apply_velocity(&self, event: MidiEvent) -> MidiEvent {
@@ -1044,16 +1035,16 @@ pub fn ingest(
     event: MidiEvent,
     dest_mask: u16,
     origin: Option<u32>,
-    hub: &crate::ipc::ClientHub,
     map: &MidiMap,
     profile: &ControllerProfile,
+    mut fanout: impl FnMut(MidiFanoutNotice) -> bool,
     mut send: impl FnMut(Command) -> bool,
 ) {
     let event = map.apply_velocity(event);
     let event = map.apply_scale(event, profile);
     let src_channel = event.channel();
     if let Some(command) = map.interpret_dj(profile, event, src_channel) {
-        hub.broadcast_midi_from(origin, event, Some(profile.id.as_str()));
+        let _ = fanout(MidiFanoutNotice::from_profile(event, origin, &profile.id));
         if let Some(command) = command {
             let _ = send(command);
         }
@@ -1065,7 +1056,11 @@ pub fn ingest(
             continue;
         }
         let mapped = event.with_channel(dest);
-        hub.broadcast_midi_from(origin, mapped, Some(profile.id.as_str()));
+        let _ = fanout(MidiFanoutNotice::from_profile(
+            mapped,
+            origin,
+            &profile.id,
+        ));
         if let Some(command) = map.interpret_with(profile, mapped, src_channel) {
             let _ = send(command);
         }
@@ -1222,7 +1217,6 @@ fn pick_output_name(filter: &str) -> Option<String> {
 pub fn spawn_input(
     io: Arc<MidiIo>,
     side: Arc<std::sync::Mutex<MidiInSide>>,
-    hub: Arc<crate::ipc::ClientHub>,
     map: Arc<MidiMap>,
     running: Arc<AtomicBool>,
 ) {
@@ -1264,7 +1258,6 @@ pub fn spawn_input(
                     name,
                     Arc::clone(&io),
                     Arc::clone(&shared_side),
-                    Arc::clone(&hub),
                     Arc::clone(&map),
                 ) {
                     Ok(conn) => {
@@ -1290,7 +1283,6 @@ fn try_connect(
     name: &str,
     io: Arc<MidiIo>,
     side: Arc<std::sync::Mutex<MidiInSide>>,
-    hub: Arc<crate::ipc::ClientHub>,
     map: Arc<MidiMap>,
 ) -> Result<MidiInputConnection<()>, MidiError> {
     let mut input = MidiInput::new("jambox-in").map_err(|e| MidiError::Init(e.to_string()))?;
@@ -1310,9 +1302,15 @@ fn try_connect(
                 if let Some(event) = MidiEvent::parse(bytes) {
                     let dest_mask = io.dest_mask(event.channel());
                     let mut guard = side.lock().unwrap_or_else(|p| p.into_inner());
-                    ingest(event, dest_mask, None, &hub, &map, &profile, |c| {
-                        guard.send(c)
-                    });
+                    ingest(
+                        event,
+                        dest_mask,
+                        None,
+                        &map,
+                        &profile,
+                        |n| guard.send_fanout(n),
+                        |c| guard.send(c),
+                    );
                 }
             },
             (),
@@ -1489,9 +1487,9 @@ mod tests {
             event,
             dest_mask,
             None,
-            &crate::ipc::ClientHub::default(),
             map,
             &ControllerProfile::mpk_mini(),
+            |_n| true,
             |c| {
                 sent.push(c);
                 true
