@@ -5483,7 +5483,16 @@ fn draw_map(scene: &mut Scene, model: &NativeModel) {
     scene.fill_rect(layout.map_filter_open_btn(), 0x458588);
     scene.text_centered(layout.map_filter_open_btn(), "FILTER", 0xffffff, 2);
     scene.fill_rect(layout.map_cc_open_btn(), 0x458588);
-    scene.text_centered(layout.map_cc_open_btn(), "CC MAP", 0xffffff, 2);
+    scene.text_centered(layout.map_cc_open_btn(), "CC", 0xffffff, 2);
+    scene.fill_rect(
+        layout.map_zones_btn(),
+        if model.zones.is_empty() {
+            0x504945
+        } else {
+            0x689d6a
+        },
+    );
+    scene.text_centered(layout.map_zones_btn(), "ZN", 0xffffff, 2);
     for index in 0..16u8 {
         let rect = layout.map_channel_cell(index as usize);
         let bits = model.channel_map_bits[index as usize];

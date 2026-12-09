@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::process::{ProcessorChain, MAX_CC_MAP};
 use crate::route::{RouteConfig, MAX_ROUTES};
+use crate::zone::{ZoneConfig, MAX_ZONES};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PortsConfig {
@@ -296,6 +297,9 @@ pub struct EnginePreset {
     /// When true (default), skip GM drum channel 10 (index 9).
     #[serde(default = "default_true")]
     pub transpose_skip_drums: bool,
+    /// Keyboard zones (first match wins). Empty = no zone split.
+    #[serde(default)]
+    pub zones: Vec<ZoneConfig>,
     #[serde(default)]
     pub cc_map: Vec<CcMapEntry>,
     #[serde(default)]
@@ -367,6 +371,24 @@ impl EnginePreset {
             return Err(PresetError::Invalid(
                 "transpose_semitones must be in −24…+24".into(),
             ));
+        }
+        if self.zones.len() > MAX_ZONES {
+            return Err(PresetError::Invalid(format!(
+                "zones has {} entries; max is {MAX_ZONES}",
+                self.zones.len()
+            )));
+        }
+        for (i, z) in self.zones.iter().enumerate() {
+            if z.dest_channel > 15 || z.low > 127 || z.high > 127 {
+                return Err(PresetError::Invalid(format!(
+                    "zones[{i}] out of range (note 0–127, ch 0–15)"
+                )));
+            }
+            if z.transpose < -24 || z.transpose > 24 {
+                return Err(PresetError::Invalid(format!(
+                    "zones[{i}].transpose must be in −24…+24"
+                )));
+            }
         }
         if self.cc_map.len() > MAX_CC_MAP {
             return Err(PresetError::Invalid(format!(
@@ -473,6 +495,7 @@ mod tests {
             message_filter: MessageFilter::default(),
             transpose_semitones: 0,
             transpose_skip_drums: true,
+            zones: Vec::new(),
             cc_map: vec![],
             velocity: VelocityConfig::PassThrough,
         };
