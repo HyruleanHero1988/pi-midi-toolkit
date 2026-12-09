@@ -60,6 +60,7 @@ Constraints: no `dyn` or heap allocs in `render`; use pre-sized scratch inside `
 | **MACRO** | 16 | `engines/clipper/macro_osc.rs` | Plaits-style CHORD/SWARM/ADDTV/SPEECH + LPG; Q15; `macro_spread` + per-part `mac_t`. Default: **CHORD STAB**. |
 | **VECTOR** | 22 | `engines/clipper/vector.rs` | 4-corner morph over Clipper `VEC_WAVE` mips; MOVE paths; SVF. Default: **VS PAD**. |
 | **WSEQ** | 20 | `engines/clipper/wseq.rs` | Wave sequencing over Clipper FMX waves; XFADE/LOOP; 120 BPM default; `wseq_spread`. Default: **WAVE STEPS**. |
+| **FMX** | 19 | `engines/clipper/fmx.rs` | WAVE/PM/FM/RING + factory. |
 | **FM6** | 9 | `engines/clipper/fm6.rs` + `clipper-fm6-sys` | msfa 6-op + factory. |
 | **HYBRID** | 12 | `engines/clipper/hybrid.rs` | 3-osc factory patches (CLIPPER default). |
 | **GRAIN** | 8 | `engines/clipper/grain.rs` | Granular over SAMPLE ROM; VOX CLOUD defaults. |
@@ -91,7 +92,7 @@ Indices match Clipper `ENGINES[]` / editor protocol (`core.h`).
 | 16 | MACRO | **yes** | Done |
 | 17 | VPS | **yes** | Done |
 | 18 | TERRAIN | **yes** | Done |
-| 19 | FMX | | XL |
+| 19 | FMX | **yes** | Done (WAVE/PM/FM/RING + factory) |
 | 20 | WSEQ | **yes** | Done |
 | 21 | JUNO | **yes** | Done |
 | 22 | VECTOR | **yes** | Done |
