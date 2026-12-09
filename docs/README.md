@@ -8,6 +8,7 @@ Native SDL/KMSDRM kiosk (`pidi-native`), 800×480.
 - **[DJ_MODE.md](DJ_MODE.md)** — DJ mode: two decks, MPK pad/knob layout, loops, sync, drag-to-seek (PiDI **DJ** page).
 - **[NATIVE_KIOSK.md](../NATIVE_KIOSK.md)** — architecture, run, and Pi appliance.
 - **[README.md](../README.md)** — repo overview, engines, deploy.
+- **[YouTube reply: feature requests](youtube-reply-feature-requests.md)** — what @ianhill5074 asked for, in plain language, with a feasibility pass against PiDI.
 
 Recapture after UI changes:
 
