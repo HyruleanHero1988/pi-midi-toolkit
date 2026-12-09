@@ -12458,9 +12458,17 @@ impl NativeModel {
     fn load_preset(&mut self, index: usize, outbox: &mut Outbox) {
         self.preset_selected = index.min(7);
         let dir = presets::presets_dir_from_env();
-        let Some(p) = presets::load_slot(&dir, self.preset_selected) else {
-            self.status_line = format!("slot {} empty — SAVE first", self.preset_selected + 1);
-            return;
+        let p = match presets::load_slot(&dir, self.preset_selected) {
+            Ok(Some(p)) => p,
+            Ok(None) => {
+                self.status_line =
+                    format!("slot {} empty — SAVE first", self.preset_selected + 1);
+                return;
+            }
+            Err(e) => {
+                self.status_line = format!("preset load failed: {e}");
+                return;
+            }
         };
         self.synth_params = [p.morph, p.tone, p.level, p.attack, p.release];
         self.env_decay = p.env_decay.clamp(0.0, 1.0);
@@ -12531,6 +12539,8 @@ impl NativeModel {
         let index = index.min(7);
         let dir = presets::presets_dir_from_env();
         let name = presets::load_slot(&dir, index)
+            .ok()
+            .flatten()
             .map(|existing| existing.name)
             .filter(|name| !name.trim().is_empty())
             .unwrap_or_else(|| format!("SLOT {}", index + 1));
@@ -12553,23 +12563,26 @@ impl NativeModel {
             drum_repeat: Some(self.drum_repeat_save_slots()),
             drum_repeat_lock: Some(self.drum_repeat_lock),
         };
-        if presets::save_slot(&dir, index, &preset) {
-            self.preset_occupied[index] = true;
-            self.preset_selected = index;
-            self.status_line = format!("saved {} · {} pads", preset.name, n);
-        } else {
-            self.status_line = "preset save failed".into();
+        match presets::save_slot(&dir, index, &preset) {
+            Ok(()) => {
+                self.preset_occupied[index] = true;
+                self.preset_selected = index;
+                self.status_line = format!("saved {} · {} pads", preset.name, n);
+            }
+            Err(e) => self.status_line = format!("preset save failed: {e}"),
         }
     }
 
     fn delete_preset(&mut self, index: usize) {
         let dir = presets::presets_dir_from_env();
         let index = index.min(7);
-        if presets::delete_slot(&dir, index) {
-            self.preset_occupied[index] = false;
-            self.status_line = format!("slot {} deleted", index + 1);
-        } else {
-            self.status_line = "preset delete failed".into();
+        match presets::delete_slot(&dir, index) {
+            Ok(true) => {
+                self.preset_occupied[index] = false;
+                self.status_line = format!("slot {} deleted", index + 1);
+            }
+            Ok(false) => self.status_line = format!("slot {} already empty", index + 1),
+            Err(e) => self.status_line = format!("preset delete failed: {e}"),
         }
     }
 

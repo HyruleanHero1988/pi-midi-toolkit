@@ -131,7 +131,9 @@ const MB: u64 = 1024 * 1024;
 
 impl LibraryState {
     pub fn new(local_root: PathBuf) -> Self {
-        let _ = fs::create_dir_all(&local_root);
+        if let Err(err) = fs::create_dir_all(&local_root) {
+            tracing::warn!(%err, path = %local_root.display(), "library mkdir");
+        }
         remove_stale_partials(&local_root);
         let mut s = Self {
             source: LibrarySource::Local,
