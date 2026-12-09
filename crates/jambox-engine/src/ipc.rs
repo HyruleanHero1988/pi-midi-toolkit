@@ -138,6 +138,26 @@ impl StatusCache {
             br_out_peak: s.br_out_peak,
             dj: dj_status_reply(&s.dj, self.dj.gen()),
             preview_playing: s.preview_playing,
+            practice: {
+                let p = s.practice;
+                jambox_protocol::PracticeStatusReply {
+                    active: p.active,
+                    phase: p.phase,
+                    bpm: p.bpm,
+                    subdivision: p.subdivision,
+                    click_volume: p.click_volume,
+                    count_in_bars: p.count_in_bars,
+                    preset: p.preset,
+                    last_error_ms: p.last_error_ms,
+                    last_grade: p.last_grade,
+                    last_score: p.last_score,
+                    clean_streak: p.clean_streak,
+                    miss_streak: p.miss_streak,
+                    loops_completed: p.loops_completed,
+                    beat: p.beat,
+                    your_turn: p.your_turn,
+                }
+            },
         }
     }
 }

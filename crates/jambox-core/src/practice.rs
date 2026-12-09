@@ -719,8 +719,8 @@ impl PracticeEngine {
         self.expected_n = n;
     }
 
-    /// Collect click + call-note events for `[block_start, block_start + frames)`.
-    /// `block_start` is the practice engine's own position (not transport).
+    /// Collect click + call-note events for `[pos, pos + frames)` without advancing.
+    /// Call [`Self::advance`] after the audio block so user hits in this block still score.
     pub fn collect(&mut self, frames: u32) -> &[PracticeEvent] {
         let mut n = 0usize;
         if self.phase == PracticePhase::Idle || frames == 0 {
@@ -728,12 +728,15 @@ impl PracticeEngine {
         }
 
         let block_start = self.pos;
-        let block_end = block_start.saturating_add(frames as u64);
+        let phase_end = self.phase_start.saturating_add(self.phase_len_samples());
+        let block_end = block_start
+            .saturating_add(frames as u64)
+            .min(phase_end);
         let spb = self.samples_per_beat();
         let clicks_per_beat = self.subdivision.clicks_per_beat().max(1);
         let click_period = (spb / clicks_per_beat as f64).max(1.0);
 
-        // Clicks across the block.
+        // Clicks across the (possibly truncated) block span.
         let first_idx = (block_start as f64 / click_period).floor() as i64;
         let last_idx = (block_end as f64 / click_period).ceil() as i64 + 1;
         for idx in first_idx..last_idx {
@@ -757,7 +760,7 @@ impl PracticeEngine {
             }
         }
 
-        // Call-phase pattern notes.
+        // Call-phase pattern notes (only while still in Call).
         if self.phase == PracticePhase::Call {
             let preset = practice_preset(self.preset);
             let s16 = self.samples_per_16th();
@@ -777,10 +780,16 @@ impl PracticeEngine {
             }
         }
 
-        // Advance and handle phase transitions at block end.
-        // Transitions that land mid-block are deferred to the next collect — MVP
-        // keeps phase boundaries on block edges after advance.
-        self.pos = block_end;
+        self.sync_status();
+        &self.event_scratch[..n]
+    }
+
+    /// Advance the practice clock after the block has been rendered/applied.
+    pub fn advance(&mut self, frames: u32) {
+        if self.phase == PracticePhase::Idle || frames == 0 {
+            return;
+        }
+        self.pos = self.pos.saturating_add(frames as u64);
         while self.phase != PracticePhase::Idle {
             let end = self.phase_start.saturating_add(self.phase_len_samples());
             if self.pos < end {
@@ -795,11 +804,8 @@ impl PracticeEngine {
                 }
                 PracticePhase::Idle => break,
             }
-            // If we overshot multiple phases (huge block / tiny bar), continue.
         }
-
         self.sync_status();
-        &self.event_scratch[..n]
     }
 
     /// Mix the practice click into the master mono span (volume-scaled).
@@ -1008,8 +1014,10 @@ mod tests {
         assert_eq!(p.phase(), PracticePhase::CountIn);
         // One bar of count-in at 120 BPM / 48k = 96_000 samples.
         let _ = p.collect(96_000);
+        p.advance(96_000);
         assert_eq!(p.phase(), PracticePhase::Call);
         let _ = p.collect(96_000);
+        p.advance(96_000);
         assert_eq!(p.phase(), PracticePhase::Response);
     }
 
@@ -1049,6 +1057,7 @@ mod tests {
                     notes += 1;
                 }
             }
+            p.advance(chunk);
             remaining -= chunk;
         }
         assert_eq!(notes, ALT8.len());
@@ -1063,6 +1072,7 @@ mod tests {
         p.start();
         // Skip call bar.
         let _ = p.collect(96_000);
+        p.advance(96_000);
         assert_eq!(p.phase(), PracticePhase::Response);
         let expected_frame = p.expected[0].frame;
         let note = p.expected[0].note;

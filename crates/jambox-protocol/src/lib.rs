@@ -402,6 +402,25 @@ pub enum Request {
     SetArpLen {
         len: u8,
     },
+    /// Finger-drumming practice mode: start call/response + click.
+    PracticeStart,
+    PracticeStop,
+    SetPracticeBpm {
+        bpm: f32,
+    },
+    SetPracticeSubdiv {
+        /// 1 = quarter, 2 = eighth, 4 = sixteenth.
+        subdiv: u8,
+    },
+    SetPracticeClickVol {
+        volume: f32,
+    },
+    SetPracticeCountIn {
+        bars: u8,
+    },
+    SetPracticePreset {
+        id: u8,
+    },
     /// Latest master-mix oscilloscope frame. One in flight; the engine does not queue these.
     /// `wave` also returns left, right, and sub traces. `sub_hz` updates the
     /// sub low-pass when it is above zero; zero leaves the current cutoff.
@@ -672,6 +691,44 @@ pub struct StatusReply {
     /// A Library track preview is playing (PREVIEW shows STOP).
     #[serde(default)]
     pub preview_playing: bool,
+    /// Finger-drumming practice mode snapshot.
+    #[serde(default)]
+    pub practice: PracticeStatusReply,
+}
+
+/// Wire snapshot for finger-drumming practice mode.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq)]
+pub struct PracticeStatusReply {
+    #[serde(default)]
+    pub active: bool,
+    #[serde(default)]
+    pub phase: u8,
+    #[serde(default)]
+    pub bpm: f32,
+    #[serde(default)]
+    pub subdivision: u8,
+    #[serde(default)]
+    pub click_volume: f32,
+    #[serde(default)]
+    pub count_in_bars: u8,
+    #[serde(default)]
+    pub preset: u8,
+    #[serde(default)]
+    pub last_error_ms: f32,
+    #[serde(default)]
+    pub last_grade: u8,
+    #[serde(default)]
+    pub last_score: f32,
+    #[serde(default)]
+    pub clean_streak: u8,
+    #[serde(default)]
+    pub miss_streak: u8,
+    #[serde(default)]
+    pub loops_completed: u32,
+    #[serde(default)]
+    pub beat: u8,
+    #[serde(default)]
+    pub your_turn: bool,
 }
 
 /// Slow-changing per-deck facts. Re-fetch when [`DjStatusReply::info_gen`] moves.
