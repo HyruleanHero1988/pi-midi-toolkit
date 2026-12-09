@@ -7498,28 +7498,31 @@ impl NativeModel {
             Hit::MapCcNudge { field, up } => {
                 self.tap_ui(slot, id, gesture, px, py);
                 if self.cc_map_selected < self.cc_map.len() {
-                    let e = &mut self.cc_map[self.cc_map_selected];
                     let step: i16 = if up { 1 } else { -1 };
-                    let apply = |v: &mut u8| {
-                        *v = (*v as i16 + step).clamp(0, 127) as u8;
+                    let (in_min, in_max, out_min, out_max, invert) = {
+                        let e = &mut self.cc_map[self.cc_map_selected];
+                        let apply = |v: &mut u8| {
+                            *v = (*v as i16 + step).clamp(0, 127) as u8;
+                        };
+                        match field {
+                            0 => apply(&mut e.in_min),
+                            1 => apply(&mut e.in_max),
+                            2 => apply(&mut e.out_min),
+                            3 => apply(&mut e.out_max),
+                            _ => {}
+                        }
+                        (e.in_min, e.in_max, e.out_min, e.out_max, e.invert)
                     };
-                    match field {
-                        0 => apply(&mut e.in_min),
-                        1 => apply(&mut e.in_max),
-                        2 => apply(&mut e.out_min),
-                        3 => apply(&mut e.out_max),
-                        _ => {}
-                    }
                     self.push_cc_map(outbox);
                     self.persist_midi_filters();
                     self.write_thru_preset_now();
                     self.status_line = format!(
                         "scale {}-{} → {}-{}{}",
-                        e.in_min,
-                        e.in_max,
-                        e.out_min,
-                        e.out_max,
-                        if e.invert { " INV" } else { "" }
+                        in_min,
+                        in_max,
+                        out_min,
+                        out_max,
+                        if invert { " INV" } else { "" }
                     );
                 }
             }
