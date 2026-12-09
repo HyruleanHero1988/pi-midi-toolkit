@@ -485,6 +485,15 @@ pub struct FmUserPatch {
     pub fold: [f32; 4],
     pub env: [f32; 4],
     pub sustain: [f32; 4],
+    /// Independent attack time units for ops A–D. Missing → copy from `env`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attack: Option<[f32; 4]>,
+    /// Independent decay time units for ops A–D. Missing → copy from `env`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decay: Option<[f32; 4]>,
+    /// Independent release time units for ops A–D. Missing → copy from `env`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release: Option<[f32; 4]>,
     pub matrix: [[f32; 4]; 4],
     /// Six-op extension (ops E/F and the full 6×6 matrix). Missing in sessions
     /// saved before 6-op; older apps ignore it and still read the A–D fields.
@@ -497,44 +506,122 @@ pub struct FmUserPatch {
 pub struct FmUserPatchExt {
     pub ops: [[f32; 5]; 2],
     pub matrix: [[f32; 6]; 6],
+    /// Independent attack for E/F. Missing → copy from each op's `env`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attack: Option<[f32; 2]>,
+    /// Independent decay for E/F. Missing → copy from each op's `env`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decay: Option<[f32; 2]>,
+    /// Independent release for E/F. Missing → copy from each op's `env`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release: Option<[f32; 2]>,
 }
 
 impl FmUserPatch {
     /// Build from six-op arrays. Always writes the legacy A–D view too.
+    ///
+    /// Each row is `(ratio, audio, fold, env, sustain)`. A/D/R expand from `env`
+    /// so callers that only have the old five fields keep matching times.
     pub fn from_six(ops: [[f32; 5]; 6], matrix: [[f32; 6]; 6]) -> Self {
+        let params = ops.map(|row| {
+            jambox_core::FmOpParams::from_legacy(row[0], row[1], row[2], row[3], row[4])
+        });
+        Self::from_ops(params, matrix)
+    }
+
+    /// Full six-op snapshot including independent A/D/R.
+    pub fn from_ops(
+        ops: [jambox_core::FmOpParams; jambox_core::FM_OP_COUNT],
+        matrix: [[f32; jambox_core::FM_OP_COUNT]; jambox_core::FM_OP_COUNT],
+    ) -> Self {
         let mut m4 = [[0.0; 4]; 4];
         for (s, row) in m4.iter_mut().enumerate() {
             row.copy_from_slice(&matrix[s][..4]);
         }
-        let col = |k: usize| [ops[0][k], ops[1][k], ops[2][k], ops[3][k]];
+        let col = |f: fn(&jambox_core::FmOpParams) -> f32| {
+            [f(&ops[0]), f(&ops[1]), f(&ops[2]), f(&ops[3])]
+        };
         Self {
-            ratio: col(0),
-            audio: col(1),
-            fold: col(2),
-            env: col(3),
-            sustain: col(4),
+            ratio: col(|o| o.ratio),
+            audio: col(|o| o.audio),
+            fold: col(|o| o.fold),
+            env: col(|o| o.env),
+            sustain: col(|o| o.sustain),
+            attack: Some(col(|o| o.attack)),
+            decay: Some(col(|o| o.decay)),
+            release: Some(col(|o| o.release)),
             matrix: m4,
             ext: Some(FmUserPatchExt {
-                ops: [ops[4], ops[5]],
+                ops: [
+                    [ops[4].ratio, ops[4].audio, ops[4].fold, ops[4].env, ops[4].sustain],
+                    [ops[5].ratio, ops[5].audio, ops[5].fold, ops[5].env, ops[5].sustain],
+                ],
                 matrix,
+                attack: Some([ops[4].attack, ops[5].attack]),
+                decay: Some([ops[4].decay, ops[5].decay]),
+                release: Some([ops[4].release, ops[5].release]),
             }),
         }
     }
 
     /// Six-op view: `(ratio, audio, fold, env, sustain)` per op and the 6×6
     /// matrix. Legacy patches get silent, unlinked E/F (same sound as before).
+    /// Prefer [`Self::to_ops`] when A/D/R matter.
     pub fn to_six(&self) -> ([[f32; 5]; 6], [[f32; 6]; 6]) {
+        let (ops, matrix) = self.to_ops();
+        (
+            ops.map(|o| [o.ratio, o.audio, o.fold, o.env, o.sustain]),
+            matrix,
+        )
+    }
+
+    /// Six-op view with independent A/D/R. Old sessions (no attack/decay/release
+    /// fields) expand those stages from each op's `env` macro.
+    pub fn to_ops(
+        &self,
+    ) -> (
+        [jambox_core::FmOpParams; jambox_core::FM_OP_COUNT],
+        [[f32; jambox_core::FM_OP_COUNT]; jambox_core::FM_OP_COUNT],
+    ) {
         // Spare E/F hold (sustain 1) so first OUT / drawn link is hearable.
-        let quiet = [0.15, 0.0, 0.0, 0.3, 1.0];
-        let mut ops = [quiet; 6];
-        for (i, op) in ops.iter_mut().take(4).enumerate() {
-            *op = [self.ratio[i], self.audio[i], self.fold[i], self.env[i], self.sustain[i]];
+        let mut ops = [jambox_core::FmOpParams::from_legacy(0.15, 0.0, 0.0, 0.3, 1.0);
+            jambox_core::FM_OP_COUNT];
+        for i in 0..4 {
+            let env = self.env[i];
+            let attack = self.attack.map(|a| a[i]).unwrap_or(env);
+            let decay = self.decay.map(|d| d[i]).unwrap_or(env);
+            let release = self.release.map(|r| r[i]).unwrap_or(env);
+            ops[i] = jambox_core::FmOpParams {
+                ratio: self.ratio[i],
+                audio: self.audio[i],
+                fold: self.fold[i],
+                env,
+                sustain: self.sustain[i],
+                attack,
+                decay,
+                release,
+            };
         }
-        let mut matrix = [[0.0; 6]; 6];
+        let mut matrix = [[0.0; jambox_core::FM_OP_COUNT]; jambox_core::FM_OP_COUNT];
         match &self.ext {
             Some(ext) => {
-                ops[4] = ext.ops[0];
-                ops[5] = ext.ops[1];
+                for (slot, row) in ext.ops.iter().enumerate() {
+                    let i = 4 + slot;
+                    let env = row[3];
+                    let attack = ext.attack.map(|a| a[slot]).unwrap_or(env);
+                    let decay = ext.decay.map(|d| d[slot]).unwrap_or(env);
+                    let release = ext.release.map(|r| r[slot]).unwrap_or(env);
+                    ops[i] = jambox_core::FmOpParams {
+                        ratio: row[0],
+                        audio: row[1],
+                        fold: row[2],
+                        env,
+                        sustain: row[4],
+                        attack,
+                        decay,
+                        release,
+                    };
+                }
                 matrix = ext.matrix;
             }
             None => {
@@ -821,6 +908,57 @@ mod tests {
         let json = serde_json::to_string(&p).unwrap();
         let back: FmUserPatch = serde_json::from_str(&json).unwrap();
         assert_eq!(back.to_six(), (ops, m));
+        let (full, _) = back.to_ops();
+        assert!((full[5].attack - 0.2).abs() < 1e-6);
+        assert!((full[5].decay - 0.2).abs() < 1e-6);
+        assert!((full[5].release - 0.2).abs() < 1e-6);
+    }
+
+    #[test]
+    fn old_env_only_patch_expands_adsr_to_matching_envelope_times() {
+        let json = r#"{"ratio":[0.1,0.2,0.3,0.4],"audio":[1,0,0,0.5],"fold":[0,0,0,0],
+            "env":[0.1,0.35,0.7,1.0],"sustain":[0,0.5,0.8,1],
+            "matrix":[[0,0,0,0],[0,0,0,0],[0,0,0,0],[0,0,0,0]]}"#;
+        let p: FmUserPatch = serde_json::from_str(json).unwrap();
+        assert!(p.attack.is_none() && p.decay.is_none() && p.release.is_none());
+        let (ops, _) = p.to_ops();
+        for (i, &env) in [0.1_f32, 0.35, 0.7, 1.0].iter().enumerate() {
+            assert!((ops[i].env - env).abs() < 1e-6);
+            assert!((ops[i].attack - env).abs() < 1e-6);
+            assert!((ops[i].decay - env).abs() < 1e-6);
+            assert!((ops[i].release - env).abs() < 1e-6);
+            assert!(
+                (ops[i].attack_sec() - jambox_core::FmOpParams::attack_sec_from_unit(env)).abs()
+                    < 1e-9
+            );
+            assert!(
+                (ops[i].decay_sec() - jambox_core::FmOpParams::decay_sec_from_unit(env)).abs()
+                    < 1e-9
+            );
+            assert!(
+                (ops[i].release_sec() - jambox_core::FmOpParams::release_sec_from_unit(env)).abs()
+                    < 1e-9
+            );
+        }
+    }
+
+    #[test]
+    fn independent_adsr_round_trips_in_session_json() {
+        let mut ops = [jambox_core::FmOpParams::from_legacy(0.2, 0.5, 0.1, 0.4, 0.7); 6];
+        ops[3].attack = 0.05;
+        ops[3].decay = 0.9;
+        ops[3].release = 0.2;
+        ops[3].sustain = 0.55;
+        let m = [[0.0; 6]; 6];
+        let p = FmUserPatch::from_ops(ops, m);
+        let json = serde_json::to_string(&p).unwrap();
+        let back: FmUserPatch = serde_json::from_str(&json).unwrap();
+        let (loaded, _) = back.to_ops();
+        assert!((loaded[3].attack - 0.05).abs() < 1e-6);
+        assert!((loaded[3].decay - 0.9).abs() < 1e-6);
+        assert!((loaded[3].release - 0.2).abs() < 1e-6);
+        assert!((loaded[3].sustain - 0.55).abs() < 1e-6);
+        assert!((loaded[3].env - 0.4).abs() < 1e-6, "macro remembered");
     }
 
     #[test]

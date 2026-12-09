@@ -165,35 +165,74 @@ pub struct FmOpParams {
     pub audio: f32,
     /// 0 = sine, 1 = folded / pushed toward square.
     pub fold: f32,
-    /// 0 = snappy times, 1 = slow open.
+    /// Envelope macro (0 = snappy, 1 = slow). Writing via [`Self::apply_env_macro`]
+    /// copies the unit into attack/decay/release so old one-knob patches keep
+    /// the same times. Independent A/D/R edits leave this as the last macro.
     pub env: f32,
     /// Level held after the strike, while the key is down. 0 = dies even if held.
     pub sustain: f32,
+    /// Independent attack time unit (0..1). Same domain as [`Self::env`].
+    pub attack: f32,
+    /// Independent decay time unit (0..1). Same domain as [`Self::env`].
+    pub decay: f32,
+    /// Independent release time unit (0..1). Same domain as [`Self::env`].
+    pub release: f32,
 }
 
 impl Default for FmOpParams {
     fn default() -> Self {
-        Self {
-            ratio: 0.15,
-            audio: 0.0,
-            fold: 0.0,
-            env: 0.35,
-            sustain: 1.0,
-        }
+        Self::from_legacy(0.15, 0.0, 0.0, 0.35, 1.0)
     }
 }
 
 impl FmOpParams {
-    fn attack_sec(self) -> f32 {
-        0.002 * (0.50 / 0.002_f32).powf(self.env.clamp(0.0, 1.0))
+    /// Build from the pre-ADSR five-field shape: A/D/R expand from `env`.
+    pub fn from_legacy(ratio: f32, audio: f32, fold: f32, env: f32, sustain: f32) -> Self {
+        let env = env.clamp(0.0, 1.0);
+        Self {
+            ratio: ratio.clamp(0.0, 1.0),
+            audio: audio.clamp(0.0, 1.0),
+            fold: fold.clamp(0.0, 1.0),
+            env,
+            sustain: sustain.clamp(0.0, 1.0),
+            attack: env,
+            decay: env,
+            release: env,
+        }
     }
 
-    fn decay_sec(self) -> f32 {
-        0.022 * (0.40 / 0.022_f32).powf(self.env.clamp(0.0, 1.0))
+    /// ENV macro: set attack/decay/release (times) together. Sustain stays put.
+    pub fn apply_env_macro(&mut self, unit: f32) {
+        let unit = unit.clamp(0.0, 1.0);
+        self.env = unit;
+        self.attack = unit;
+        self.decay = unit;
+        self.release = unit;
     }
 
-    fn release_sec(self) -> f32 {
-        0.045 * (1.50 / 0.045_f32).powf(self.env.clamp(0.0, 1.0))
+    /// Seconds from a 0..1 time unit via the historical ENV pow curves.
+    pub fn attack_sec_from_unit(unit: f32) -> f32 {
+        0.002 * (0.50 / 0.002_f32).powf(unit.clamp(0.0, 1.0))
+    }
+
+    pub fn decay_sec_from_unit(unit: f32) -> f32 {
+        0.022 * (0.40 / 0.022_f32).powf(unit.clamp(0.0, 1.0))
+    }
+
+    pub fn release_sec_from_unit(unit: f32) -> f32 {
+        0.045 * (1.50 / 0.045_f32).powf(unit.clamp(0.0, 1.0))
+    }
+
+    pub fn attack_sec(self) -> f32 {
+        Self::attack_sec_from_unit(self.attack)
+    }
+
+    pub fn decay_sec(self) -> f32 {
+        Self::decay_sec_from_unit(self.decay)
+    }
+
+    pub fn release_sec(self) -> f32 {
+        Self::release_sec_from_unit(self.release)
     }
 }
 
@@ -211,13 +250,7 @@ impl Default for FmPatch {
 }
 
 fn op(ratio: f32, audio: f32, fold: f32, env: f32, sustain: f32) -> FmOpParams {
-    FmOpParams {
-        ratio,
-        audio,
-        fold,
-        env,
-        sustain: sustain.clamp(0.0, 1.0),
-    }
+    FmOpParams::from_legacy(ratio, audio, fold, env, sustain)
 }
 
 fn quiet(ratio: f32) -> FmOpParams {
@@ -549,7 +582,19 @@ impl FmSynth {
     }
 
     pub fn set_op_env(&mut self, unit: f32) {
-        self.patch.ops[self.selected].env = unit.clamp(0.0, 1.0);
+        self.patch.ops[self.selected].apply_env_macro(unit);
+    }
+
+    pub fn set_op_attack(&mut self, unit: f32) {
+        self.patch.ops[self.selected].attack = unit.clamp(0.0, 1.0);
+    }
+
+    pub fn set_op_decay(&mut self, unit: f32) {
+        self.patch.ops[self.selected].decay = unit.clamp(0.0, 1.0);
+    }
+
+    pub fn set_op_release(&mut self, unit: f32) {
+        self.patch.ops[self.selected].release = unit.clamp(0.0, 1.0);
     }
 
     pub fn set_op_sustain(&mut self, unit: f32) {
@@ -1585,6 +1630,51 @@ mod tests {
             "carrier envelope must not include VOICE_AMP, ampD={}",
             amps[3]
         );
+    }
+
+    #[test]
+    fn env_macro_and_legacy_expand_to_same_envelope_times() {
+        for &env in &[0.0_f32, 0.1, 0.35, 0.5, 0.75, 1.0] {
+            let legacy = FmOpParams::from_legacy(0.15, 0.5, 0.0, env, 0.6);
+            assert!((legacy.attack - env).abs() < 1e-6);
+            assert!((legacy.decay - env).abs() < 1e-6);
+            assert!((legacy.release - env).abs() < 1e-6);
+            assert!((legacy.attack_sec() - FmOpParams::attack_sec_from_unit(env)).abs() < 1e-9);
+            assert!((legacy.decay_sec() - FmOpParams::decay_sec_from_unit(env)).abs() < 1e-9);
+            assert!((legacy.release_sec() - FmOpParams::release_sec_from_unit(env)).abs() < 1e-9);
+
+            let mut macroed = FmOpParams::from_legacy(0.15, 0.5, 0.0, 0.0, 0.6);
+            macroed.apply_env_macro(env);
+            assert!((macroed.attack_sec() - legacy.attack_sec()).abs() < 1e-9);
+            assert!((macroed.decay_sec() - legacy.decay_sec()).abs() < 1e-9);
+            assert!((macroed.release_sec() - legacy.release_sec()).abs() < 1e-9);
+            assert!((macroed.sustain - 0.6).abs() < 1e-6, "macro must not touch sustain");
+        }
+
+        // Independent A/D/R can diverge from the macro while sustain stays a level.
+        let mut op = FmOpParams::from_legacy(0.2, 1.0, 0.0, 0.4, 0.8);
+        op.attack = 0.1;
+        op.decay = 0.9;
+        op.release = 0.2;
+        assert!((op.attack_sec() - FmOpParams::attack_sec_from_unit(0.1)).abs() < 1e-9);
+        assert!((op.decay_sec() - FmOpParams::decay_sec_from_unit(0.9)).abs() < 1e-9);
+        assert!((op.release_sec() - FmOpParams::release_sec_from_unit(0.2)).abs() < 1e-9);
+        assert!((op.env - 0.4).abs() < 1e-6, "independent edits leave last macro");
+    }
+
+    #[test]
+    fn recipe_ops_expand_env_into_matching_adsr_times() {
+        for recipe in 0..FM_RECIPE_COUNT {
+            let patch = fm_recipe_patch(recipe);
+            for (i, op) in patch.ops.iter().enumerate() {
+                assert!(
+                    (op.attack - op.env).abs() < 1e-6
+                        && (op.decay - op.env).abs() < 1e-6
+                        && (op.release - op.env).abs() < 1e-6,
+                    "recipe {recipe} op {i}: A/D/R must match env macro"
+                );
+            }
+        }
     }
 
     #[test]

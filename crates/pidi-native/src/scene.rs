@@ -3435,11 +3435,25 @@ fn draw_fm(scene: &mut Scene, model: &NativeModel) {
         if model.fm_mono { 0x1d2021 } else { 0xfbf1c7 },
         2,
     );
+    scene.fill_rect(
+        layout.fm_adsr(),
+        if model.fm_adsr_edit { 0xd3869b } else { 0x504945 },
+    );
+    scene.text_centered(
+        layout.fm_adsr(),
+        "ADSR",
+        if model.fm_adsr_edit { 0x1d2021 } else { 0xfbf1c7 },
+        2,
+    );
 
     draw_fm_graph(scene, model);
     draw_fm_scope(scene, model);
 
-    const LABELS: [&str; Layout::FM_SLIDER_COUNT] = ["RATIO", "OUT", "FOLD", "ENV", "WIDE", "GLIDE"];
+    let labels: [&str; Layout::FM_SLIDER_COUNT] = if model.fm_adsr_edit {
+        ["ATK", "DEC", "SUS", "REL", "WIDE", "GLIDE"]
+    } else {
+        ["RATIO", "OUT", "FOLD", "ENV", "WIDE", "GLIDE"]
+    };
     for index in 0..Layout::FM_SLIDER_COUNT {
         let col = layout.fm_slider(index);
         let value = match index {
@@ -3448,19 +3462,25 @@ fn draw_fm(scene: &mut Scene, model: &NativeModel) {
             _ => model.fm_params[index],
         };
         let color = match index {
+            0 if model.fm_adsr_edit => 0x458588,
+            1 if model.fm_adsr_edit => 0xd79921,
+            2 if model.fm_adsr_edit => 0x689d6a,
+            3 if model.fm_adsr_edit => 0xb16286,
             2 => 0xfe8019,
             4 => 0x83a598,
             5 => 0xd3869b,
             _ => 0x8ec07c,
         };
-        draw_column_slider(scene, col, LABELS[index], value, color, 1);
+        draw_column_slider(scene, col, labels[index], value, color, 1);
     }
-    scene.text_centered(
-        layout.fm_ratio_readout(),
-        jambox_core::clang_label(model.fm_params[0]),
-        0xa89984,
-        2,
-    );
+    if !model.fm_adsr_edit {
+        scene.text_centered(
+            layout.fm_ratio_readout(),
+            jambox_core::clang_label(model.fm_params[0]),
+            0xa89984,
+            2,
+        );
+    }
 
     draw_on_screen_keyboard(scene, &layout, model);
 }

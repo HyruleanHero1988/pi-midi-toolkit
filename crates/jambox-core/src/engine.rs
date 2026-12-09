@@ -2271,7 +2271,10 @@ impl JamboxEngine {
             SynthParam::FmClang => self.fm.set_clang(unit),
             SynthParam::FmHit => self.fm.set_hit(unit),
             SynthParam::FmTail => self.fm.set_tail(unit),
+            SynthParam::FmAttack => self.fm.set_op_attack(unit),
+            SynthParam::FmDecay => self.fm.set_op_decay(unit),
             SynthParam::FmSustain => self.fm.set_op_sustain(unit),
+            SynthParam::FmRelease => self.fm.set_op_release(unit),
             SynthParam::FmWidth => self.fm.set_width(unit),
             SynthParam::FmMono => self.fm.set_mono(unit >= 0.5),
             SynthParam::FmGlide => self.fm.set_glide(unit),
@@ -2662,6 +2665,65 @@ mod tests {
         assert!(
             (e.fm.patch().ops[3].sustain - 0.91).abs() < 0.01,
             "fm_sustain must override recipe sustain ({bell_sus})"
+        );
+    }
+
+    #[test]
+    fn fm_attack_decay_release_override_env_macro_independently() {
+        let mut e = engine();
+        apply_now(
+            &mut e,
+            Command::SetSynth {
+                param: SynthParam::FmRecipe,
+                value: 0.0,
+            },
+        );
+        apply_now(
+            &mut e,
+            Command::SetSynth {
+                param: SynthParam::FmOp,
+                value: 3.0,
+            },
+        );
+        apply_now(
+            &mut e,
+            Command::SetSynth {
+                param: SynthParam::FmHit,
+                value: 0.5,
+            },
+        );
+        let after_macro = e.fm.patch().ops[3];
+        assert!((after_macro.attack - 0.5).abs() < 1e-6);
+        assert!((after_macro.decay - 0.5).abs() < 1e-6);
+        assert!((after_macro.release - 0.5).abs() < 1e-6);
+        apply_now(
+            &mut e,
+            Command::SetSynth {
+                param: SynthParam::FmAttack,
+                value: 0.1,
+            },
+        );
+        apply_now(
+            &mut e,
+            Command::SetSynth {
+                param: SynthParam::FmDecay,
+                value: 0.9,
+            },
+        );
+        apply_now(
+            &mut e,
+            Command::SetSynth {
+                param: SynthParam::FmRelease,
+                value: 0.2,
+            },
+        );
+        let op = e.fm.patch().ops[3];
+        assert!((op.attack - 0.1).abs() < 1e-6);
+        assert!((op.decay - 0.9).abs() < 1e-6);
+        assert!((op.release - 0.2).abs() < 1e-6);
+        assert!((op.env - 0.5).abs() < 1e-6, "macro memory stays");
+        assert!(
+            (op.attack_sec() - crate::fm::FmOpParams::attack_sec_from_unit(0.1)).abs() < 1e-9
         );
     }
 
