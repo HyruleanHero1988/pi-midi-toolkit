@@ -3195,7 +3195,7 @@ impl Layout {
     }
 
     pub fn arp_order(&self, index: usize) -> Rect {
-        let n = 6i32;
+        let n = jambox_core::ArpOrder::ALL.len() as i32;
         let w = (self.content.w - 16) / n;
         Rect {
             x: self.content.x + 8 + (index as i32).min(n - 1) * w,
@@ -4870,7 +4870,7 @@ impl Layout {
     }
 
     fn hit_arp(&self, px: i32, py: i32) -> Hit {
-        for i in 0..6 {
+        for i in 0..jambox_core::ArpOrder::ALL.len() {
             if self.arp_order(i).contains(px, py) {
                 return Hit::ArpOrder(i);
             }

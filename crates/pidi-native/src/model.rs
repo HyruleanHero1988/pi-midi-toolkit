@@ -21705,6 +21705,34 @@ mod tests {
     }
 
     #[test]
+    fn arp_order_row_exposes_all_eight_mpk_modes() {
+        let mut model = NativeModel::new();
+        model.set_mode(UiMode::Arp);
+        let mut out = Outbox::new();
+        assert_eq!(jambox_core::ArpOrder::ALL.len(), 8);
+        // Inclusive down (IN-) is index 3 in the MPK row.
+        let cell = model.layout.arp_order(3);
+        assert_eq!(
+            model.layout.hit(UiMode::Arp, cell.x + 4, cell.y + 4),
+            Hit::ArpOrder(3)
+        );
+        model.finger_down(1, cell.x + 4, cell.y + 4, &mut out);
+        model.finger_up(1, &mut out);
+        assert_eq!(model.arp.order, jambox_core::ArpOrder::InclDown);
+        assert!(out.take().iter().any(|r| matches!(
+            r,
+            Request::SetArp {
+                order,
+                ..
+            } if order == "incl_down"
+        )));
+        let excl = model.layout.arp_order(5);
+        model.finger_down(2, excl.x + 4, excl.y + 4, &mut out);
+        model.finger_up(2, &mut out);
+        assert_eq!(model.arp.order, jambox_core::ArpOrder::ExclDown);
+    }
+
+    #[test]
     fn leave_arp_mode_keeps_latched_arp_running() {
         let mut model = NativeModel::new();
         let mut out = Outbox::new();
