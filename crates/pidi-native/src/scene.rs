@@ -1046,6 +1046,12 @@ fn chrome_status(model: &NativeModel) -> String {
                 }
                 return "TEMPO".into();
             }
+            if model.kaoss_prog_name_open {
+                return "NAME".into();
+            }
+            if model.kaoss_prog_editor_open {
+                return "PROGRAM".into();
+            }
             if model.kaoss_settings_open {
                 return "SETTINGS".into();
             }
@@ -1177,6 +1183,20 @@ fn draw_kaoss(scene: &mut Scene, model: &NativeModel) {
         return;
     }
 
+    if model.kaoss_prog_name_open {
+        draw_kaoss_prog_name(scene, model);
+        return;
+    }
+
+    if model.kaoss_prog_editor_open {
+        if model.kaoss_axis_picker_open {
+            draw_kaoss_axis_picker(scene, model);
+        } else {
+            draw_kaoss_prog_editor(scene, model);
+        }
+        return;
+    }
+
     if model.kaoss_settings_open {
         draw_kaoss_settings(scene, model);
         return;
@@ -1185,13 +1205,14 @@ fn draw_kaoss(scene: &mut Scene, model: &NativeModel) {
     if let Some(kind) = model.kaoss_picker {
         scene.fill_rect(layout.kaoss, 0x08040a);
         let filter = model.kaoss_prog_filter;
-        let n = kaoss_ui::picker_count(kind, model.kaoss_show_all, filter);
+        let n = model.kaoss_picker_count(kind);
         let grid = layout.kaoss_picker_grid(kind, n, model.kaoss_show_all);
         let selected = match kind {
-            kaoss_ui::KaossPicker::Program => kaoss_ui::program_picker_index(
+            kaoss_ui::KaossPicker::Program => kaoss_ui::program_picker_index_with_users(
                 model.kaoss_show_all,
                 filter,
-                model.kaoss_program,
+                &model.user_kaoss_programs,
+                model.active_kaoss_ref(),
             )
             .unwrap_or(usize::MAX),
             kaoss_ui::KaossPicker::Scale => {
@@ -1213,10 +1234,21 @@ fn draw_kaoss(scene: &mut Scene, model: &NativeModel) {
                 scene.button(cell, fill);
                 scene.text_centered(cell, chip.label(), 0xffffff, 1);
             }
-            let hint_y = layout.kaoss.y + Layout::KAOSS_PROG_FILTER_H + 2;
+            let new_btn = layout.kaoss_prog_new_btn();
+            scene.button(new_btn, 0x689d6a);
+            scene.text_centered(new_btn, "NEW", 0x1d2021, 2);
+            let edit_btn = layout.kaoss_prog_edit_btn();
+            let can_edit = model.active_user_kaoss().is_some();
+            scene.button(edit_btn, if can_edit { 0xd79921 } else { 0x3c3836 });
+            scene.text_centered(
+                edit_btn,
+                "EDIT",
+                if can_edit { 0x1d2021 } else { 0x7c6f64 },
+                2,
+            );
             scene.text(
-                layout.kaoss.x + 8,
-                hint_y,
+                edit_btn.x + edit_btn.w + 12,
+                edit_btn.y + 12,
                 "NOTE plays · FX sculpts · MIDI = USB CC",
                 0xa89984,
             );
@@ -1252,17 +1284,19 @@ fn draw_kaoss(scene: &mut Scene, model: &NativeModel) {
             } else {
                 index == selected
             };
-            let fill = if matches!(kind, kaoss_ui::KaossPicker::Program) {
-                let prog = kaoss_ui::program_at(model.kaoss_show_all, filter, index);
-                let dim_midi = midi_dim
-                    && prog.category() == kaoss_ui::KaossProgramCategory::Midi
-                    && !on;
+            let prog_cat = if matches!(kind, kaoss_ui::KaossPicker::Program) {
+                Some(kaoss_program_cat_at(model, index))
+            } else {
+                None
+            };
+            let fill = if let Some(cat) = prog_cat {
+                let dim_midi = midi_dim && cat == kaoss_ui::KaossProgramCategory::Midi && !on;
                 if on {
-                    prog.picker_selected_color()
+                    cat.picker_selected_color()
                 } else if dim_midi {
-                    prog.picker_dim_color()
+                    cat.picker_dim_color()
                 } else {
-                    prog.picker_color()
+                    cat.picker_color()
                 }
             } else if on {
                 0x458588
@@ -1270,14 +1304,17 @@ fn draw_kaoss(scene: &mut Scene, model: &NativeModel) {
                 0x2a2a38
             };
             scene.button(cell, fill);
-            let label = kaoss_ui::picker_label(kind, index, model.kaoss_show_all, filter);
+            let label = if matches!(kind, kaoss_ui::KaossPicker::Program) {
+                kaoss_program_label_at(model, index)
+            } else {
+                kaoss_ui::picker_label(kind, index, model.kaoss_show_all, filter)
+            };
             let label_h = scene.measure_text(&label, 2).1;
             if text_fits(cell.y + (cell.h - label_h).max(0) / 2, label_h) {
                 scene.text_centered(cell, &label, 0xffffff, 2);
             }
-            if matches!(kind, kaoss_ui::KaossPicker::Program) {
-                let prog = kaoss_ui::program_at(model.kaoss_show_all, filter, index);
-                let tag = prog.family_tag();
+            if let Some(cat) = prog_cat {
+                let tag = cat.tag();
                 let tag_h = scene
                     .measure_text(tag, scene.font_style.default_text_scale())
                     .1;
@@ -1293,7 +1330,8 @@ fn draw_kaoss(scene: &mut Scene, model: &NativeModel) {
         }
         scene.clear_clip();
     } else {
-        let prog = kaoss_ui::program(model.kaoss_program);
+        let prog = model.kaoss_prog();
+        let category = model.kaoss_prog_category();
         scene.fill_rect(layout.kaoss, 0x08040a);
         if model.kaoss_viz_style.is_glow() {
             draw_kaoss_glow(scene, layout.kaoss, model);
@@ -1358,18 +1396,18 @@ fn draw_kaoss(scene: &mut Scene, model: &NativeModel) {
             }
         } else if prog.note {
             "NOTE · pad plays".into()
-        } else if prog.category() == kaoss_ui::KaossProgramCategory::Midi {
+        } else if category == kaoss_ui::KaossProgramCategory::Midi {
             if model.kaoss_out.includes_usb() {
                 "MIDI · USB gestures".into()
             } else {
                 "MIDI · needs USB out".into()
             }
         } else if prog.uses_punch_destroy() {
-            format!("DESTROY · {} (Punch DSP)", prog.label)
+            format!("DESTROY · {} (Punch DSP)", model.kaoss_prog_label())
         } else {
             "FX · latch a note first".into()
         };
-        let cue_color = match prog.category() {
+        let cue_color = match category {
             kaoss_ui::KaossProgramCategory::Note => 0x8ec07c,
             kaoss_ui::KaossProgramCategory::Fx => 0xfe8019,
             kaoss_ui::KaossProgramCategory::Midi => 0xd3869b,
@@ -1382,7 +1420,8 @@ fn draw_kaoss(scene: &mut Scene, model: &NativeModel) {
         );
     }
 
-    let prog = kaoss_ui::program(model.kaoss_program);
+    let category = model.kaoss_prog_category();
+    let prog_label = model.kaoss_prog_label();
     let scale = jambox_core::kaoss_scale(model.kaoss_scale_index as usize);
     let key = jambox_core::NOTE_NAMES[model.kaoss_key as usize];
     let oct = format!(
@@ -1400,6 +1439,7 @@ fn draw_kaoss(scene: &mut Scene, model: &NativeModel) {
             let cell = layout.kaoss_fav_cell(i);
             let fav = model.kaoss_prog_favs[i];
             let active = fav != kaoss_ui::KAOSS_FAV_EMPTY
+                && model.kaoss_user_active.is_none()
                 && fav as usize % kaoss_ui::KAOSS_PROGRAMS.len() == model.kaoss_program;
             let fill = if fav == kaoss_ui::KAOSS_FAV_EMPTY {
                 0x1d2021
@@ -1420,8 +1460,8 @@ fn draw_kaoss(scene: &mut Scene, model: &NativeModel) {
 
     if layout.kaoss_prog.w > 0 {
         let button = layout.kaoss_prog;
-        let tag = prog.family_tag();
-        scene.button(button, prog.chrome_color());
+        let tag = category.tag();
+        scene.button(button, category.picker_color());
         // Tiny family chip so LEAD vs ECHO (and FX PAN vs MIDI PAN) is obvious
         // without opening PROG. The name is centered in the band under the chip
         // so a long name or a wide tag ("MIDI") never runs into it.
@@ -1437,7 +1477,7 @@ fn draw_kaoss(scene: &mut Scene, model: &NativeModel) {
             w: button.w,
             h: button.h - tag_bottom,
         };
-        scene.text_centered(name_band, prog.label, 0xffffff, 2);
+        scene.text_centered(name_band, &prog_label, 0xffffff, 2);
         scene.button(layout.kaoss_scale, 0x458588);
         scene.text_centered(layout.kaoss_scale, scale.label, 0xffffff, 2);
         scene.button(layout.kaoss_key, 0x3c3836);
@@ -1571,6 +1611,187 @@ fn draw_kaoss_bpm_numpad(scene: &mut Scene, model: &NativeModel) {
     let cancel = layout.kaoss_bpm_numpad_key(12);
     scene.button(cancel, 0x504945);
     scene.text_centered(cancel, "CANCEL", 0xffffff, 2);
+}
+
+fn kaoss_program_cat_at(model: &NativeModel, index: usize) -> kaoss_ui::KaossProgramCategory {
+    match kaoss_ui::program_ref_at(
+        model.kaoss_show_all,
+        model.kaoss_prog_filter,
+        &model.user_kaoss_programs,
+        index,
+    ) {
+        kaoss_ui::ActiveKaossRef::Builtin(i) => kaoss_ui::program(i).category(),
+        kaoss_ui::ActiveKaossRef::User(i) => model
+            .user_kaoss_programs
+            .get(i)
+            .map(|u| u.category())
+            .unwrap_or(kaoss_ui::KaossProgramCategory::Note),
+    }
+}
+
+fn kaoss_program_label_at(model: &NativeModel, index: usize) -> String {
+    match kaoss_ui::program_ref_at(
+        model.kaoss_show_all,
+        model.kaoss_prog_filter,
+        &model.user_kaoss_programs,
+        index,
+    ) {
+        kaoss_ui::ActiveKaossRef::Builtin(i) => kaoss_ui::program(i).label.to_string(),
+        kaoss_ui::ActiveKaossRef::User(i) => model
+            .user_kaoss_programs
+            .get(i)
+            .map(|u| u.display_label())
+            .unwrap_or_default(),
+    }
+}
+
+fn draw_kaoss_prog_row(
+    scene: &mut Scene,
+    layout: &Layout,
+    index: usize,
+    scroll: i32,
+    caption: &str,
+    value: &str,
+    fill: u32,
+) {
+    let row = layout.kaoss_prog_ed_row(index, scroll);
+    scene.button(row, fill);
+    let label_h = scene.measure_text(caption, 2).1;
+    scene.text(row.x + 12, row.y + (row.h - label_h).max(0) / 2, caption, 0xfbf1c7);
+    if !value.is_empty() {
+        let value_w = scene.measure_text(value, 2).0;
+        scene.text(
+            row.x + row.w - value_w - 12,
+            row.y + (row.h - label_h).max(0) / 2,
+            value,
+            0xffffff,
+        );
+    }
+}
+
+/// One scrollable page: NAME, NOTE, X/Y source + name, CURATED, SAVE, CANCEL, DELETE.
+fn draw_kaoss_prog_editor(scene: &mut Scene, model: &NativeModel) {
+    let layout = model.layout;
+    let scroll = model.kaoss_prog_editor_scroll;
+    let c = layout.content;
+    let d = &model.kaoss_prog_editor_draft;
+    let editing = model.kaoss_prog_editor_edit_index.is_some();
+    scene.fill_rect(c, 0x111111);
+    scene.set_clip(c);
+    scene.text(
+        c.x + 8,
+        c.y + 8 - scroll,
+        if editing { "EDIT PROGRAM" } else { "NEW PROGRAM" },
+        0xfbf1c7,
+    );
+    scene.text(c.x + c.w - 80, c.y + 8 - scroll, "SCROLL", 0xa89984);
+    let axis_name = |n: &str| if n.is_empty() { "AUTO".to_string() } else { n.to_string() };
+    for row in kaoss_ui::KaossEdRow::ALL {
+        if matches!(row, kaoss_ui::KaossEdRow::Delete) && !editing {
+            continue;
+        }
+        let (caption, value, fill): (&str, String, u32) = match row {
+            kaoss_ui::KaossEdRow::Name => ("NAME", d.name.clone(), 0x3c3836),
+            kaoss_ui::KaossEdRow::Note => (
+                "NOTE",
+                if d.note { "YES".into() } else { "NO".into() },
+                if d.note { 0x458588 } else { 0x3c3836 },
+            ),
+            kaoss_ui::KaossEdRow::XSource => (
+                "X SOURCE",
+                if d.note {
+                    "PITCH".into()
+                } else {
+                    d.x.short_label()
+                },
+                if d.note { 0x2a2a28 } else { 0x3c3836 },
+            ),
+            kaoss_ui::KaossEdRow::XName => ("X NAME", axis_name(&d.x_axis_name), 0x3c3836),
+            kaoss_ui::KaossEdRow::YSource => ("Y SOURCE", d.y.short_label(), 0x3c3836),
+            kaoss_ui::KaossEdRow::YName => ("Y NAME", axis_name(&d.y_axis_name), 0x3c3836),
+            kaoss_ui::KaossEdRow::Curated => (
+                "CURATED",
+                if d.curated { "YES".into() } else { "NO".into() },
+                if d.curated { 0xd79921 } else { 0x3c3836 },
+            ),
+            kaoss_ui::KaossEdRow::Save => ("SAVE", String::new(), 0x689d6a),
+            kaoss_ui::KaossEdRow::Cancel => ("CANCEL", String::new(), 0x504945),
+            kaoss_ui::KaossEdRow::Delete => ("DELETE", String::new(), 0x9d0006),
+        };
+        draw_kaoss_prog_row(scene, &layout, row.index(), scroll, caption, &value, fill);
+    }
+    scene.clear_clip();
+}
+
+/// Nested full-page source list for one axis.
+fn draw_kaoss_axis_picker(scene: &mut Scene, model: &NativeModel) {
+    let layout = model.layout;
+    let scroll = model.kaoss_prog_editor_scroll;
+    let c = layout.content;
+    let d = &model.kaoss_prog_editor_draft;
+    scene.fill_rect(c, 0x111111);
+    scene.set_clip(c);
+    scene.text(
+        c.x + 8,
+        c.y + 8 - scroll,
+        if model.kaoss_axis_picker_for_x {
+            "X SOURCE"
+        } else {
+            "Y SOURCE"
+        },
+        0xfbf1c7,
+    );
+    scene.text(c.x + c.w - 80, c.y + 8 - scroll, "SCROLL", 0xa89984);
+    let current = kaoss_ui::axis_catalog_index(if model.kaoss_axis_picker_for_x {
+        &d.x
+    } else {
+        &d.y
+    });
+    for i in 0..kaoss_ui::axis_catalog_len() {
+        let row = layout.kaoss_prog_ed_row(i, scroll);
+        if row.y + row.h < c.y || row.y > c.y + c.h {
+            continue;
+        }
+        let fill = match kaoss_ui::axis_catalog_at(i) {
+            _ if i == current => 0x689d6a,
+            kaoss_ui::KaossAxisSource::None => 0x504945,
+            kaoss_ui::KaossAxisSource::Param { .. } => 0xd65d0e,
+            kaoss_ui::KaossAxisSource::MidiCc { .. } => 0xb16286,
+        };
+        scene.button(row, fill);
+        scene.text_centered(row, &kaoss_ui::axis_catalog_label(i), 0xffffff, 2);
+    }
+    scene.clear_clip();
+}
+
+fn draw_kaoss_prog_name(scene: &mut Scene, model: &NativeModel) {
+    let layout = model.layout;
+    scene.fill_rect(layout.content, 0x111111);
+    let title = match model.kaoss_prog_name_target {
+        kaoss_ui::KaossNameTarget::Program => "NAME THIS PROGRAM",
+        kaoss_ui::KaossNameTarget::XAxis => "NAME THE X AXIS",
+        kaoss_ui::KaossNameTarget::YAxis => "NAME THE Y AXIS",
+    };
+    scene.text(24, HUD_H + 8, title, 0xfbf1c7);
+    let entry = layout.fm_name_entry();
+    scene.fill_rect(entry, 0x1d2021);
+    let shown = if model.kaoss_prog_name_buf.is_empty() {
+        "_"
+    } else {
+        model.kaoss_prog_name_buf.as_str()
+    };
+    scene.text(entry.x + 12, entry.y + 16, shown, 0xfbf1c7);
+    for index in 0..crate::layout::fm_name_key_count() {
+        let key = layout.fm_name_key(index);
+        let label = crate::layout::fm_name_key_label(index);
+        let color = if label == "DEL" { 0x9d0006 } else { 0x3c3836 };
+        scene.fill_rect(key, color);
+        scene.text_centered(key, label, 0xfbf1c7, 2);
+    }
+    scene.fill_rect(layout.fm_name_ok(), 0x689d6a);
+    scene.text_centered(layout.fm_name_ok(), "OK", 0x1d2021, 2);
+    scene.fill_rect(layout.fm_name_cancel(), 0x504945);
+    scene.text_centered(layout.fm_name_cancel(), "CANCEL", 0xfbf1c7, 2);
 }
 
 fn draw_kaoss_settings(scene: &mut Scene, model: &NativeModel) {
@@ -1839,7 +2060,7 @@ fn draw_kaoss_glow(scene: &mut Scene, pad: crate::layout::Rect, model: &NativeMo
 }
 
 fn draw_kaoss_axes(scene: &mut Scene, pad: crate::layout::Rect, model: &NativeModel) {
-    let prog = kaoss_ui::program(model.kaoss_program);
+    let prog = model.kaoss_prog();
     if model.kaoss_show_grid_lines {
         draw_kaoss_grid(scene, pad, model, prog.note);
     }
@@ -1906,8 +2127,12 @@ fn draw_kaoss_axes(scene: &mut Scene, pad: crate::layout::Rect, model: &NativeMo
                 _ => "X",
             }
         };
+        let (x_label, y_label): (String, String) = match model.active_user_kaoss() {
+            Some(user) => (user.x_chrome(), user.y_chrome()),
+            None => (x_label.to_string(), y_label.to_string()),
+        };
         if !y_label.is_empty() {
-            scene.text_scaled(pad.x + 6, pad.y + pad.h / 2 - 20, y_label, 0xd3869b, 2);
+            scene.text_scaled(pad.x + 6, pad.y + pad.h / 2 - 20, &y_label, 0xd3869b, 2);
         }
         // Bottom edge of the pad (Tk parity). Footer chrome starts below the pad gap.
         let x_label_y = if bend {
@@ -1915,7 +2140,7 @@ fn draw_kaoss_axes(scene: &mut Scene, pad: crate::layout::Rect, model: &NativeMo
         } else {
             pad.y + pad.h - 22
         };
-        scene.text_scaled(pad.x + pad.w / 2 - 40, x_label_y, x_label, 0xd3869b, 2);
+        scene.text_scaled(pad.x + pad.w / 2 - 40, x_label_y, &x_label, 0xd3869b, 2);
     }
 }
 
