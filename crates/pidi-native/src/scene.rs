@@ -582,6 +582,7 @@ pub fn build(model: &NativeModel) -> Scene {
             UiMode::Effects => draw_effects(&mut scene, model),
             UiMode::Mix => draw_mix(&mut scene, model),
             UiMode::Env => draw_env(&mut scene, model),
+            UiMode::Lfo => draw_lfo(&mut scene, model),
             UiMode::Log => draw_log(&mut scene, model),
             UiMode::Wave => draw_wave(&mut scene, model),
             UiMode::Chords => draw_chords(&mut scene, model),
@@ -6115,6 +6116,127 @@ fn draw_fx_settings(scene: &mut Scene, model: &NativeModel) {
         2,
         TextAlign::Left,
     );
+}
+
+fn draw_lfo(scene: &mut Scene, model: &NativeModel) {
+    use jambox_core::ModDest;
+    let layout = model.layout;
+    scene.text_scaled(
+        layout.content.x + 96,
+        layout.content.y + 6,
+        "LFO · mod matrix",
+        0xfbf1c7,
+        2,
+    );
+    for i in 0..4u8 {
+        let r = layout.lfo_select(i);
+        let on = i as usize == model.lfo.selected();
+        scene.fill_rect(r, if on { 0x689d6a } else { 0x3c3836 });
+        let routes = model
+            .lfo
+            .session
+            .lfos
+            .get(i as usize)
+            .map(|s| s.routes.iter().filter(|r| r.is_active()).count())
+            .unwrap_or(0);
+        scene.text_centered(
+            r,
+            &format!("L{} ·{}", i + 1, routes),
+            if on { 0x1d2021 } else { 0xebdbb2 },
+            2,
+        );
+        let meter = layout.lfo_meter(i);
+        scene.fill_rect(meter, 0x1d2021);
+        let v = model
+            .status
+            .lfo_display
+            .get(i as usize)
+            .copied()
+            .unwrap_or(0.0)
+            .clamp(-1.0, 1.0);
+        let fill = ((v + 1.0) * 0.5 * (meter.h - 4) as f32) as i32;
+        scene.fill_rect(
+            Rect {
+                x: meter.x,
+                y: meter.y + meter.h - 2 - fill,
+                w: meter.w,
+                h: fill.max(1),
+            },
+            0xfe8019,
+        );
+    }
+    let spec = model.lfo.spec();
+    const LABELS: [&str; 4] = ["RATE", "DEPTH", "PHASE", "—"];
+    let vals = [spec.rate, spec.depth, spec.phase, 0.0];
+    for index in 0..Layout::LFO_SLIDER_COUNT {
+        if index == 3 {
+            continue;
+        }
+        draw_column_slider(
+            scene,
+            layout.lfo_slider(index),
+            LABELS[index],
+            vals[index],
+            0x458588,
+            2,
+        );
+    }
+    let chips = [
+        if spec.enabled { "ON" } else { "OFF" },
+        match spec.rate_mode {
+            jambox_core::LfoRateMode::Free => "FREE",
+            jambox_core::LfoRateMode::Sync => "SYNC",
+        },
+        if spec.bipolar { "±" } else { "UNI" },
+        match spec.retrigger {
+            jambox_core::LfoRetrigger::Free => "RUN",
+            jambox_core::LfoRetrigger::Note => "KEY",
+        },
+    ];
+    for (i, label) in chips.iter().enumerate() {
+        let r = layout.lfo_chip(i);
+        scene.fill_rect(r, 0x504945);
+        scene.text_centered(r, label, 0xffffff, 2);
+    }
+    let sh = layout.lfo_shape_btn();
+    scene.fill_rect(sh, 0xb16286);
+    scene.text_centered(
+        sh,
+        crate::lfo::LfoUiState::shape_label(spec.shape),
+        0xffffff,
+        2,
+    );
+    let add = layout.lfo_add_route();
+    scene.fill_rect(add, 0x076678);
+    scene.text_centered(add, "+ TARGET", 0xffffff, 2);
+    for row in 0..Layout::LFO_ROUTE_ROWS {
+        let r = layout.lfo_route_row(row);
+        let route = model.lfo.spec().routes.get(row);
+        if let Some(route) = route.filter(|r| r.is_active()) {
+            if let Some(dest) = ModDest::from_u16(route.dest) {
+                scene.fill_rect(r, 0x3c3836);
+                let amt = route.amount;
+                let fill_w = ((amt + 1.0) * 0.5 * r.w as f32) as i32;
+                scene.fill_rect(
+                    Rect {
+                        x: r.x,
+                        y: r.y + r.h - 8,
+                        w: fill_w.max(4),
+                        h: 6,
+                    },
+                    if amt >= 0.0 { 0x689d6a } else { 0xfb4934 },
+                );
+                scene.text_centered(
+                    r,
+                    &format!("{} {:+.0}%", dest.label(), amt * 100.0),
+                    0xebdbb2,
+                    1,
+                );
+            }
+        } else {
+            scene.fill_rect(r, 0x282828);
+        }
+    }
 }
 
 fn draw_env(scene: &mut Scene, model: &NativeModel) {

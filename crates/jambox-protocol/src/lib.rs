@@ -402,6 +402,37 @@ pub enum Request {
     SetArpLen {
         len: u8,
     },
+    /// One LFO slot (0..3). `rate_mode`: 0 = free Hz, 1 = tempo sync.
+    SetLfo {
+        index: u8,
+        #[serde(default = "default_true")]
+        enabled: bool,
+        #[serde(default)]
+        shape: u8,
+        #[serde(default)]
+        rate_mode: u8,
+        #[serde(default = "default_lfo_rate")]
+        rate: f32,
+        #[serde(default = "default_lfo_depth")]
+        depth: f32,
+        #[serde(default)]
+        phase: f32,
+        #[serde(default = "default_true")]
+        bipolar: bool,
+        #[serde(default)]
+        retrigger: bool,
+    },
+    /// Mod-matrix cell: `dest` is a [`jambox_core::ModDest`] wire name.
+    SetLfoRoute {
+        lfo: u8,
+        slot: u8,
+        dest: String,
+        amount: f32,
+    },
+    ClearLfoRoute {
+        lfo: u8,
+        slot: u8,
+    },
     /// Latest master-mix oscilloscope frame. One in flight; the engine does not queue these.
     /// `wave` also returns left, right, and sub traces. `sub_hz` updates the
     /// sub low-pass when it is above zero; zero leaves the current cutoff.
@@ -451,6 +482,18 @@ const fn default_arp_gate() -> u8 {
 
 const fn default_arp_capture() -> bool {
     true
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_lfo_rate() -> f32 {
+    0.35
+}
+
+fn default_lfo_depth() -> f32 {
+    0.5
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -672,6 +715,9 @@ pub struct StatusReply {
     /// A Library track preview is playing (PREVIEW shows STOP).
     #[serde(default)]
     pub preview_playing: bool,
+    /// Last bipolar/unipolar LFO output per slot (for kiosk meters).
+    #[serde(default)]
+    pub lfo_display: [f32; 4],
 }
 
 /// Slow-changing per-deck facts. Re-fetch when [`DjStatusReply::info_gen`] moves.

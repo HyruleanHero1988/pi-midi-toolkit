@@ -26,6 +26,7 @@ pub enum UiMode {
     Effects,
     Mix,
     Env,
+    Lfo,
     Map,
     Ports,
     Log,
@@ -34,7 +35,7 @@ pub enum UiMode {
 }
 
 impl UiMode {
-    pub const ALL: [UiMode; 26] = [
+    pub const ALL: [UiMode; 27] = [
         UiMode::Home,
         UiMode::Synth,
         UiMode::Fm,
@@ -56,6 +57,7 @@ impl UiMode {
         UiMode::Effects,
         UiMode::Mix,
         UiMode::Env,
+        UiMode::Lfo,
         UiMode::Map,
         UiMode::Ports,
         UiMode::Log,
@@ -86,6 +88,7 @@ impl UiMode {
             Self::Effects => "EFX",
             Self::Mix => "MIX",
             Self::Env => "ENV",
+            Self::Lfo => "LFO",
             Self::Map => "MAP",
             Self::Ports => "PORT",
             Self::Log => "LOG",
@@ -117,6 +120,7 @@ impl UiMode {
             Self::Effects => "EFFECTS",
             Self::Mix => "MIX",
             Self::Env => "ENVELOPE",
+            Self::Lfo => "LFO",
             Self::Map => "MAP",
             Self::Ports => "PORTS",
             Self::Log => "LOG",
@@ -140,7 +144,7 @@ mod tests {
 
     #[test]
     fn all_modes_round_trip() {
-        assert_eq!(UiMode::ALL.len(), 26);
+        assert_eq!(UiMode::ALL.len(), 27);
         for (i, mode) in UiMode::ALL.iter().enumerate() {
             assert_eq!(UiMode::from_index(i), Some(*mode));
             assert_eq!(mode.index(), i);

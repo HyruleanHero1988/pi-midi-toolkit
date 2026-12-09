@@ -356,6 +356,29 @@ pub enum Command {
         velocity: u8,
         on: bool,
     },
+    /// LFO slot settings (0..[`crate::lfo::LFO_COUNT`]).
+    SetLfo {
+        index: u8,
+        enabled: bool,
+        shape: u8,
+        rate_mode: u8,
+        rate: f32,
+        depth: f32,
+        phase: f32,
+        bipolar: bool,
+        retrigger: bool,
+    },
+    /// One mod-matrix route. `amount` −1..1. `dest` is [`crate::lfo::ModDest`] as u16.
+    SetLfoRoute {
+        lfo: u8,
+        slot: u8,
+        dest: u16,
+        amount: f32,
+    },
+    ClearLfoRoute {
+        lfo: u8,
+        slot: u8,
+    },
     /// DJ deck transport, loops, sync, and mixer controls.
     Dj(crate::dj::DjCommand),
     /// Push raw MIDI bytes onto the engine USB/DIN out sink (no local voice).

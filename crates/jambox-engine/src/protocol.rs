@@ -315,6 +315,35 @@ pub enum Request {
     SetArpLen {
         len: u8,
     },
+    SetLfo {
+        index: u8,
+        #[serde(default = "default_true")]
+        enabled: bool,
+        #[serde(default)]
+        shape: u8,
+        #[serde(default)]
+        rate_mode: u8,
+        #[serde(default = "default_lfo_rate")]
+        rate: f32,
+        #[serde(default = "default_lfo_depth")]
+        depth: f32,
+        #[serde(default)]
+        phase: f32,
+        #[serde(default = "default_true")]
+        bipolar: bool,
+        #[serde(default)]
+        retrigger: bool,
+    },
+    SetLfoRoute {
+        lfo: u8,
+        slot: u8,
+        dest: String,
+        amount: f32,
+    },
+    ClearLfoRoute {
+        lfo: u8,
+        slot: u8,
+    },
     /// `wave` also returns left, right, and sub traces. `sub_hz` updates the
     /// sub low-pass when it is above zero; zero leaves the current cutoff.
     /// Left and right are the actual mix channels.
@@ -364,6 +393,18 @@ const fn default_arp_gate() -> u8 {
 
 const fn default_arp_capture() -> bool {
     true
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_lfo_rate() -> f32 {
+    0.35
+}
+
+fn default_lfo_depth() -> f32 {
+    0.5
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1200,6 +1241,46 @@ pub fn decode(request: Request) -> Result<Decoded, String> {
             Decoded::Command(Command::SetArpStep { index, interval })
         }
         Request::SetArpLen { len } => Decoded::Command(Command::SetArpLen { len }),
+        Request::SetLfo {
+            index,
+            enabled,
+            shape,
+            rate_mode,
+            rate,
+            depth,
+            phase,
+            bipolar,
+            retrigger,
+        } => Decoded::Command(Command::SetLfo {
+            index,
+            enabled,
+            shape,
+            rate_mode,
+            rate,
+            depth,
+            phase,
+            bipolar,
+            retrigger,
+        }),
+        Request::SetLfoRoute {
+            lfo,
+            slot,
+            dest,
+            amount,
+        } => {
+            let dest_id = jambox_core::ModDest::from_wire(&dest)
+                .map(|d| d as u16)
+                .ok_or_else(|| format!("unknown lfo dest: {dest}"))?;
+            Decoded::Command(Command::SetLfoRoute {
+                lfo,
+                slot,
+                dest: dest_id,
+                amount,
+            })
+        }
+        Request::ClearLfoRoute { lfo, slot } => {
+            Decoded::Command(Command::ClearLfoRoute { lfo, slot })
+        }
     })
 }
 
@@ -1566,6 +1647,22 @@ mod tests {
     fn full_vel_decodes() {
         let d = decode_line(r#"{"cmd":"full_vel","on":false}"#);
         assert!(matches!(d, Decoded::FullVel { on: false }));
+    }
+
+    #[test]
+    fn lfo_route_decodes() {
+        let d = decode_line(
+            r#"{"cmd":"set_lfo_route","lfo":0,"slot":1,"dest":"drum_tone","amount":0.5}"#,
+        );
+        assert!(matches!(
+            d,
+            Decoded::Command(Command::SetLfoRoute {
+                lfo: 0,
+                slot: 1,
+                dest,
+                amount,
+            }) if dest == jambox_core::ModDest::DrumTone as u16 && (amount - 0.5).abs() < 1e-5
+        ));
     }
 
     #[test]

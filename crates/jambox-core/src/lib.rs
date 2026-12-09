@@ -29,6 +29,7 @@ mod engine;
 mod fm;
 mod fx;
 mod kaoss;
+mod lfo;
 mod tempo_fx;
 mod mix;
 mod osc;
@@ -128,6 +129,12 @@ pub use tempo_fx::{
     tempo_fx_delay_sec, tempo_fx_delay_unit, tempo_fx_flanger_rate_unit, tempo_fx_grid_index,
     tempo_fx_grid_label, tempo_fx_lfo_hz, tempo_fx_tone_lfo_unit, TEMPO_FX_GRID_BEATS,
     TEMPO_FX_GRID_LABELS, TEMPO_FX_GRID_TICKS,
+};
+pub use lfo::{
+    free_hz_from_unit, fx_param_for_dest, shape_sample, sum_routes, sync_index, sync_label,
+    LfoBank, LfoRateMode, LfoRetrigger, LfoRoute, LfoSession, LfoShape, LfoSpec, ModBases,
+    ModDest, LFO_COUNT, LFO_HZ_MAX, LFO_HZ_MIN, LFO_SYNC_BEATS, LFO_SYNC_LABELS,
+    MAX_ROUTES_PER_LFO, MOD_DEST_COUNT,
 };
 pub use kaoss::{
     apply_center_deadzone, kaoss_scale, kaoss_scale_index_by_id, migrate_legacy_scale_index,
