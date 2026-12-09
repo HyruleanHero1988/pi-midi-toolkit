@@ -4463,7 +4463,11 @@ impl NativeModel {
         self.on_midi_screensaver(notice);
         let kind = notice.kind.to_ascii_lowercase();
         let note = notice.note.unwrap_or(0);
-        if self.profile_for_notice(notice).is_transport_note(note)
+        // Transport pads are wire ch10 only — keybed reuse of those pitches
+        // (SMK octave-shifted notes) must still reach the rest of the UI.
+        if self
+            .profile_for_notice(notice)
+            .is_transport_pad_hit(notice.channel, note)
             && (kind.contains("note") || kind.contains("pressure"))
         {
             return;
@@ -9791,17 +9795,26 @@ impl NativeModel {
         if !profile.is_fx_pad_hit(notice.channel, note) {
             return false;
         }
+        // Hardware pads are momentary: note-on arms, note-off (or vel-0)
+        // disarms. Screen taps stay latching via `toggle_punch_arm`. Repeat
+        // note-ons while held are idempotent so a double MIDI note-on cannot
+        // cancel the effect.
         if kind == "note_on" || kind == "noteon" {
+            let Some(index) = profile.punch_index_for_pad(note) else {
+                return false;
+            };
             if notice.velocity.unwrap_or(0) == 0 {
+                self.set_punch_arm(index, false, outbox);
                 return true;
             }
-            if let Some(index) = profile.punch_index_for_pad(note) {
-                self.punch_aftertouch_pad = Some(index);
-                self.toggle_punch_arm(index, outbox);
-                return true;
-            }
+            self.punch_aftertouch_pad = Some(index);
+            self.set_punch_arm(index, true, outbox);
+            return true;
         }
         if kind == "note_off" || kind == "noteoff" {
+            if let Some(index) = profile.punch_index_for_pad(note) {
+                self.set_punch_arm(index, false, outbox);
+            }
             return true;
         }
         if kind == "poly_pressure" || kind == "polypressure" || kind == "polyaftertouch" {
@@ -9858,12 +9871,15 @@ impl NativeModel {
         );
     }
 
-    fn toggle_punch_arm(&mut self, index: usize, outbox: &mut Outbox) {
+    fn set_punch_arm(&mut self, index: usize, armed: bool, outbox: &mut Outbox) {
         if index >= Layout::PUNCH_PAD_COUNT {
             return;
         }
-        self.punch_armed[index] = !self.punch_armed[index];
-        let amount = if self.punch_armed[index] {
+        if self.punch_armed[index] == armed {
+            return;
+        }
+        self.punch_armed[index] = armed;
+        let amount = if armed {
             self.punch_amount[index]
         } else {
             0.0
@@ -9874,9 +9890,16 @@ impl NativeModel {
             "{} {} {} {:.0}%",
             jambox_core::PunchSource::from_u8(self.punch_source).label(),
             jambox_core::PUNCH_LABELS[index],
-            if self.punch_armed[index] { "on" } else { "off" },
+            if armed { "on" } else { "off" },
             self.punch_amount[index] * 100.0
         );
+    }
+
+    fn toggle_punch_arm(&mut self, index: usize, outbox: &mut Outbox) {
+        if index >= Layout::PUNCH_PAD_COUNT {
+            return;
+        }
+        self.set_punch_arm(index, !self.punch_armed[index], outbox);
     }
 
     /// Cycle OFF → each Punch rack slot → OFF.
@@ -19034,7 +19057,7 @@ mod tests {
     }
 
     #[test]
-    fn smk_pad_toggles_punch_arm_on_note_36() {
+    fn smk_pad_momentarily_arms_punch_on_note_36() {
         let mut model = NativeModel::new();
         model.set_mode(UiMode::Fx);
         model.controller_profile = midi_core::ControllerProfile::smk_37_elite();
@@ -19058,6 +19081,22 @@ mod tests {
         assert!(
             !model.punch_armed[4],
             "MPK Bank A bottom-left must stay off"
+        );
+        model.on_midi_notice(
+            &MidiNotice {
+                kind: "note_off".into(),
+                channel: midi_core::WIRE_PAD_CHANNEL,
+                note: Some(36),
+                velocity: Some(0),
+                control: None,
+                value: None,
+                controller: Some("smk-37-elite".into()),
+            },
+            &mut out,
+        );
+        assert!(
+            !model.punch_armed[0],
+            "SMK pad lift must disarm the punch slot"
         );
     }
 
@@ -19140,7 +19179,7 @@ mod tests {
     }
 
     #[test]
-    fn mpk_pad_toggles_punch_arm() {
+    fn mpk_pad_momentarily_arms_punch() {
         let mut model = NativeModel::new();
         model.set_mode(UiMode::Fx);
         let stored = model.punch_amount[0];
@@ -19158,14 +19197,18 @@ mod tests {
             )),
             "Bank A pad 1 should arm RPT, got {on:?}"
         );
-        model.on_midi_notice(
-            &punch_midi("note_off", Some(40), Some(0), None, None),
-            &mut out,
-        );
-        assert!(out.take().is_empty());
-        assert!(model.punch_armed[0]);
+        // Double note-on while held must not cancel the effect.
         model.on_midi_notice(
             &punch_midi("note_on", Some(40), Some(90), None, None),
+            &mut out,
+        );
+        assert!(model.punch_armed[0]);
+        assert!(
+            out.take().is_empty(),
+            "repeat note-on while held is a no-op"
+        );
+        model.on_midi_notice(
+            &punch_midi("note_off", Some(40), Some(0), None, None),
             &mut out,
         );
         assert!(!model.punch_armed[0]);
@@ -19173,6 +19216,18 @@ mod tests {
             .take()
             .iter()
             .any(|r| matches!(r, Request::PunchFx { slot: 0, amount, .. } if *amount == 0.0)));
+        // vel-0 note-on is also a release
+        model.on_midi_notice(
+            &punch_midi("note_on", Some(40), Some(100), None, None),
+            &mut out,
+        );
+        assert!(model.punch_armed[0]);
+        out.take();
+        model.on_midi_notice(
+            &punch_midi("note_on", Some(40), Some(0), None, None),
+            &mut out,
+        );
+        assert!(!model.punch_armed[0]);
     }
 
     #[test]

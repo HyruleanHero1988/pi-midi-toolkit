@@ -230,7 +230,7 @@ impl MidiMap {
             } if velocity > 0
                 && on
                 && channel != DRUM_CHANNEL
-                && !profile.is_transport_note(note) =>
+                && !profile.is_transport_pad_hit(channel, note) =>
             {
                 let snapped = snap_to_scale(note, root, mask);
                 self.scale_held[lookup(channel, note)].store(snapped, Ordering::Relaxed);
@@ -599,7 +599,9 @@ impl MidiMap {
                 note,
                 velocity,
             } => {
-                if profile.is_transport_note(note) {
+                // Transport pads are wire ch10 only — keybed pitches that
+                // collide with SMK transport note numbers must still play.
+                if profile.is_transport_pad_hit(src_channel, note) {
                     return None;
                 }
                 if src_channel == DRUM_CHANNEL {
@@ -630,7 +632,7 @@ impl MidiMap {
                 })
             }
             MidiEvent::NoteOff { channel, note, .. } => {
-                if profile.is_transport_note(note) {
+                if profile.is_transport_pad_hit(src_channel, note) {
                     return None;
                 }
                 if self.mode.load(Ordering::Relaxed) == MODE_PUNCH
@@ -682,7 +684,7 @@ impl MidiMap {
         pressure: u8,
     ) -> Option<Command> {
         if let Some((channel, note)) = pad {
-            if profile.is_transport_note(note) {
+            if profile.is_transport_pad_hit(channel, note) {
                 return None;
             }
             if self.mode.load(Ordering::Relaxed) == MODE_PUNCH
@@ -2389,6 +2391,23 @@ mod tests {
                 9
             )
             .is_none());
+        assert_eq!(
+            map.interpret_with(
+                &smk,
+                MidiEvent::NoteOn {
+                    channel: 0,
+                    note: 91,
+                    velocity: 100,
+                },
+                0
+            ),
+            Some(Command::NoteOn {
+                channel: 0,
+                note: 91,
+                velocity: 100
+            }),
+            "keybed note 91 must still play when octave-shifted into transport range"
+        );
         assert_eq!(
             map.interpret_with(
                 &smk,
