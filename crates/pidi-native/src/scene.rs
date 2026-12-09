@@ -1994,7 +1994,7 @@ fn draw_kaoss_note_readout(scene: &mut Scene, pad: crate::layout::Rect, model: &
     let Some(fx) = model.kaoss_sounding_x() else {
         return;
     };
-    let label = kaoss_ui::midi_note_label(model.kaoss_note_at(fx, &model.ui));
+    let label = kaoss_ui::midi_note_label(model.kaoss_note_at(fx), &model.ui);
     // Top-right of the overlay pad: clear of Y-axis labels (left) and strip.
     let w = 104;
     let h = 40;
@@ -2381,7 +2381,8 @@ fn draw_chords(scene: &mut Scene, model: &NativeModel) {
             },
         );
         if let Some(ref plate) = strum_notes {
-            let label = crate::kaoss_ui::midi_note_label(plate.as_slice(, &model.ui)[i]);
+            let label =
+                crate::kaoss_ui::midi_note_label(plate.as_slice()[i], &model.ui);
             scene.text_scaled(x - 4, play.y + play.h - 14, &label, 0xa89984, 1);
         }
     }
@@ -2529,7 +2530,7 @@ fn draw_arp(scene: &mut Scene, model: &NativeModel) {
                     w: cell.w,
                     h: (cell.h - black_h).max(12),
                 },
-                kaoss_ui::midi_note_label(model.transpose_synth_key(*note, &model.ui)).as_str(),
+                kaoss_ui::midi_note_label(model.transpose_synth_key(*note), &model.ui).as_str(),
                 0x1d2021,
                 1,
             );
