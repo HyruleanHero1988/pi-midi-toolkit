@@ -22,50 +22,51 @@ pub enum ArpOrder {
     #[default]
     Up,
     Down,
-    /// Lowest → highest → lowest, repeating the ends (always starts on the lowest note).
-    Incl,
-    /// Lowest → highest → lowest, ends played once (always starts on the lowest note).
-    Excl,
+    /// Bounce low→high→low, repeating the ends (MPK Inclusive up / IN↑).
+    InclUp,
+    /// Bounce high→low→high, repeating the ends (MPK Inclusive down / IN↓).
+    InclDown,
+    /// Bounce low→high→low, ends once (MPK Exclusive up / EX↑).
+    ExclUp,
+    /// Bounce high→low→high, ends once (MPK Exclusive down / EX↓).
+    ExclDown,
     Random,
     /// Authored step order, then +1 octave, +2, … (MPK Order).
     Order,
 }
 
 impl ArpOrder {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 8] = [
         Self::Up,
         Self::Down,
-        Self::Incl,
-        Self::Excl,
+        Self::InclUp,
+        Self::InclDown,
+        Self::ExclUp,
+        Self::ExclDown,
         Self::Random,
         Self::Order,
     ];
 
     pub fn from_u8(value: u8) -> Self {
-        match value {
-            0 => Self::Up,
-            1 => Self::Down,
-            2 => Self::Incl,
-            3 => Self::Excl,
-            4 => Self::Random,
-            5 => Self::Order,
-            // Legacy indices (pre INC+/INC- merge).
-            6 => Self::Random,
-            7 => Self::Order,
-            _ => Self::Up,
-        }
+        Self::ALL
+            .get(value as usize)
+            .copied()
+            .unwrap_or(Self::Up)
     }
 
     pub const fn as_u8(self) -> u8 {
         self as u8
     }
 
+    /// Short ASCII labels for the 5×7 kiosk font (no Unicode arrows).
     pub const fn label(self) -> &'static str {
         match self {
             Self::Up => "UP",
             Self::Down => "DOWN",
-            Self::Incl => "INC",
-            Self::Excl => "EXC",
+            Self::InclUp => "IN+",
+            Self::InclDown => "IN-",
+            Self::ExclUp => "EX+",
+            Self::ExclDown => "EX-",
             Self::Random => "RAND",
             Self::Order => "ORD",
         }
@@ -74,26 +75,12 @@ impl ArpOrder {
     pub fn from_name(name: &str) -> Self {
         match name.to_ascii_lowercase().as_str() {
             "down" => Self::Down,
-            "incl"
-            | "inclusive"
-            | "incl_up"
-            | "incl_down"
-            | "in_up"
-            | "in_down"
-            | "in↑"
-            | "in↓"
-            | "inc+"
-            | "inc-" => Self::Incl,
-            "excl"
-            | "exclusive"
-            | "excl_up"
-            | "excl_down"
-            | "ex_up"
-            | "ex_down"
-            | "ex↑"
-            | "ex↓"
-            | "exc+"
-            | "exc-" => Self::Excl,
+            // Inclusive up (default for bare "incl" — matches prior merged INC).
+            "incl" | "inclusive" | "incl_up" | "in_up" | "in↑" | "inc+" | "inc" => Self::InclUp,
+            "incl_down" | "in_down" | "in↓" | "inc-" => Self::InclDown,
+            // Exclusive up (default for bare "excl" — matches prior merged EXC).
+            "excl" | "exclusive" | "excl_up" | "ex_up" | "ex↑" | "exc+" | "exc" => Self::ExclUp,
+            "excl_down" | "ex_down" | "ex↓" | "exc-" => Self::ExclDown,
             "rand" | "random" => Self::Random,
             "order" | "ord" | "as_played" | "as_written" => Self::Order,
             _ => Self::Up,
@@ -104,23 +91,28 @@ impl ArpOrder {
         match self {
             Self::Up => "up",
             Self::Down => "down",
-            Self::Incl => "incl",
-            Self::Excl => "excl",
+            Self::InclUp => "incl_up",
+            Self::InclDown => "incl_down",
+            Self::ExclUp => "excl_up",
+            Self::ExclDown => "excl_down",
             Self::Random => "random",
             Self::Order => "order",
         }
     }
 
     fn starts_at_top(self) -> bool {
-        matches!(self, Self::Down)
+        matches!(self, Self::Down | Self::InclDown | Self::ExclDown)
     }
 
     fn bounces(self) -> bool {
-        matches!(self, Self::Incl | Self::Excl)
+        matches!(
+            self,
+            Self::InclUp | Self::InclDown | Self::ExclUp | Self::ExclDown
+        )
     }
 
     fn inclusive(self) -> bool {
-        matches!(self, Self::Incl)
+        matches!(self, Self::InclUp | Self::InclDown)
     }
 }
 
@@ -801,60 +793,58 @@ mod tests {
     }
 
     #[test]
-    fn inclusive_repeats_the_ends_from_low() {
+    fn inclusive_up_repeats_the_ends_from_low() {
         assert_eq!(
-            walk_notes(ArpOrder::Incl, 60, &[0, 4, 7], 0, 8),
+            walk_notes(ArpOrder::InclUp, 60, &[0, 4, 7], 0, 8),
             vec![60, 64, 67, 67, 64, 60, 60, 64]
         );
     }
 
     #[test]
-    fn exclusive_skips_the_ends_from_low() {
+    fn inclusive_down_repeats_the_ends_from_high() {
         assert_eq!(
-            walk_notes(ArpOrder::Excl, 60, &[0, 4, 7], 0, 6),
+            walk_notes(ArpOrder::InclDown, 60, &[0, 4, 7], 0, 8),
+            vec![67, 64, 60, 60, 64, 67, 67, 64]
+        );
+    }
+
+    #[test]
+    fn exclusive_up_skips_the_ends_from_low() {
+        assert_eq!(
+            walk_notes(ArpOrder::ExclUp, 60, &[0, 4, 7], 0, 6),
             vec![60, 64, 67, 64, 60, 64]
         );
     }
 
     #[test]
-    fn legacy_incl_names_parse_to_inclusive_low_start() {
-        for name in [
-            "incl_up",
-            "incl_down",
-            "inc+",
-            "inc-",
-            "in↓",
-            "inclusive",
-        ] {
-            let order = ArpOrder::from_name(name);
-            assert_eq!(order, ArpOrder::Incl, "{name}");
-            assert_eq!(
-                walk_notes(order, 60, &[0, 4, 7], 0, 4),
-                vec![60, 64, 67, 67],
-                "{name}"
-            );
-        }
+    fn exclusive_down_skips_the_ends_from_high() {
+        assert_eq!(
+            walk_notes(ArpOrder::ExclDown, 60, &[0, 4, 7], 0, 6),
+            vec![67, 64, 60, 64, 67, 64]
+        );
     }
 
     #[test]
-    fn legacy_excl_names_parse_to_exclusive_low_start() {
-        for name in ["excl_up", "excl_down", "exc+", "exc-", "ex↓", "exclusive"] {
-            let order = ArpOrder::from_name(name);
-            assert_eq!(order, ArpOrder::Excl, "{name}");
-            assert_eq!(
-                walk_notes(order, 60, &[0, 4, 7], 0, 4),
-                vec![60, 64, 67, 64],
-                "{name}"
-            );
-        }
+    fn bare_incl_excl_names_default_to_up_variants() {
+        assert_eq!(ArpOrder::from_name("incl"), ArpOrder::InclUp);
+        assert_eq!(ArpOrder::from_name("inclusive"), ArpOrder::InclUp);
+        assert_eq!(ArpOrder::from_name("excl"), ArpOrder::ExclUp);
+        assert_eq!(ArpOrder::from_name("exclusive"), ArpOrder::ExclUp);
+        assert_eq!(ArpOrder::from_name("incl_down"), ArpOrder::InclDown);
+        assert_eq!(ArpOrder::from_name("excl_down"), ArpOrder::ExclDown);
+        assert_eq!(ArpOrder::from_name("in↓"), ArpOrder::InclDown);
+        assert_eq!(ArpOrder::from_name("ex↓"), ArpOrder::ExclDown);
     }
 
     #[test]
-    fn legacy_u8_indices_map_to_merged_modes() {
-        assert_eq!(ArpOrder::from_u8(2), ArpOrder::Incl);
-        assert_eq!(ArpOrder::from_u8(3), ArpOrder::Excl);
+    fn mpk_order_u8_indices() {
+        assert_eq!(ArpOrder::from_u8(2), ArpOrder::InclUp);
+        assert_eq!(ArpOrder::from_u8(3), ArpOrder::InclDown);
+        assert_eq!(ArpOrder::from_u8(4), ArpOrder::ExclUp);
+        assert_eq!(ArpOrder::from_u8(5), ArpOrder::ExclDown);
         assert_eq!(ArpOrder::from_u8(6), ArpOrder::Random);
         assert_eq!(ArpOrder::from_u8(7), ArpOrder::Order);
+        assert_eq!(ArpOrder::ALL.len(), 8);
     }
 
     #[test]
