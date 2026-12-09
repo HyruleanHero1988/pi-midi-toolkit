@@ -28,9 +28,6 @@ pub const GREEN_WINDOW_MS: f32 = 30.0;
 pub const YELLOW_WINDOW_MS: f32 = 60.0;
 pub const MAX_PATTERN_HITS: usize = 32;
 pub const PRESET_COUNT: usize = 5;
-/// Max scored hit events reported to the UI per loop (ring).
-pub const MAX_FEEDBACK: usize = 8;
-
 /// Kick / snare / closed-hat MIDI notes (MPK pad map).
 pub const NOTE_KICK: u8 = 36;
 pub const NOTE_SNARE: u8 = 45;
@@ -748,7 +745,7 @@ impl PracticeEngine {
                 continue;
             }
             let beat_in_bar = ((idx as u64 / clicks_per_beat as u64) % BEATS_PER_BAR as u64) as u8;
-            let sub = (idx as u64 % clicks_per_beat as u64) == 0;
+            let sub = (idx as u64).is_multiple_of(clicks_per_beat as u64);
             // Accent on beat 1 of each bar (and only the downbeat click).
             let accent = sub && beat_in_bar == 0;
             if n < self.event_scratch.len() {
@@ -835,15 +832,15 @@ impl PracticeEngine {
         let window = (YELLOW_WINDOW_MS as f64 / 1000.0 * self.sample_rate).round() as i64;
         // Prefer nearest unmatched expected hit of the same note; fall back to any note.
         let mut best: Option<(usize, i64)> = None;
-        for i in 0..self.expected_n {
-            if self.expected[i].matched {
+        for (i, slot) in self.expected.iter().take(self.expected_n).enumerate() {
+            if slot.matched {
                 continue;
             }
-            let delta = absolute_practice_frame as i64 - self.expected[i].frame as i64;
+            let delta = absolute_practice_frame as i64 - slot.frame as i64;
             if delta.abs() > window * 2 {
                 continue;
             }
-            let same = self.expected[i].note == note;
+            let same = slot.note == note;
             let score = delta.abs() + if same { 0 } else { window };
             match best {
                 None => best = Some((i, score)),
@@ -895,15 +892,14 @@ impl PracticeEngine {
     fn finish_response(&mut self) {
         let expected = self.expected_n.max(1) as f32;
         let mut points = 0.0f32;
-        let mut matched = 0u32;
-        for i in 0..self.expected_n {
-            if self.expected[i].matched {
-                matched += 1;
-                // Find grade for this match — approximate via hit_grades order.
-            }
-        }
-        for i in 0..self.hit_n {
-            points += match self.hit_grades[i] {
+        let matched = self
+            .expected
+            .iter()
+            .take(self.expected_n)
+            .filter(|s| s.matched)
+            .count() as u32;
+        for grade in self.hit_grades.iter().take(self.hit_n) {
+            points += match *grade {
                 TimingGrade::Green => 1.0,
                 TimingGrade::Yellow => 0.6,
                 TimingGrade::Red => 0.2,
