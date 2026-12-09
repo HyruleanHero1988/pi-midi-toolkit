@@ -1,32 +1,6 @@
 //! DJ deck and shared library browser.
 
-use super::{
-    clean_fm_patch_name, Finger, FmUndo, KaossFxReleaseTail, KaossFxSpring, NativeModel,
-};
-use crate::arp::ArpUi;
-use crate::chords::{self, ChordSpec, Overlay as ChordsOverlay, QualityRow, PALETTE_SLOTS};
-use crate::client::Outbox;
-use crate::font::FontStyle;
-use crate::host::{self, HostTask};
-use crate::kaoss_ui::{self, KaossPicker, KaossProgramFilter, KAOSS_PROGRAMS};
-use crate::layout::{Hit, Layout, Rect, Surface, NAV_H, SCREEN_H};
-use crate::mode::UiMode;
-use crate::phrases::{self, PhrasePad};
-use crate::presets::{self, PresetSnapshot};
-use crate::screensaver;
-use crate::scroll::{self, ScrollCoast, ScrollEnd, ScrollGesture, ScrollKind, ScrollPhase, TOUCH_SCROLL_THRESH_PX};
-use crate::seq::{SeqAction, SeqModel, SEQ_CLIP_SLOT, SEQ_DRUM_MIX_SLOT, SEQ_KAOSS_MIX_SLOT};
-use crate::session::{self, ClipQuantize, OutMode, SessionState};
-use crate::song_viz::{self, VizNote};
-use crate::songs::{self, SONG_CLIP_SLOT};
-use crate::voice_bake;
-use crate::waves;
-use jambox_core::{drum_model_for_note, hw_repeat_owner, kaoss_scale, note_at_x, scale_notes, stick_note_x, tempo_fx_delay_unit, tempo_fx_flanger_rate_unit, tempo_fx_grid_label, tempo_fx_tone_lfo_unit, velocity_at_y, DrumKit, DrumMacros, DrumModel, DRUM_MODEL_COUNT, DRUM_PREVIEW_SAMPLES, DRUM_PREVIEW_SR};
-use jambox_protocol::{AudioDevicesReply, MidiNotice, MidiPortsReply, RepeatDivision, RepeatPhase, StatusReply, TouchPhase, WireClipEvent, WireClipVoice};
-use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, TryRecvError};
-use std::time::{Duration, Instant};
-
+use super::*;
 
 impl NativeModel {
     pub fn ensure_library_loaded(&mut self) {
@@ -66,7 +40,7 @@ impl NativeModel {
         }
         self.panel_backlight.ensure_lit();
     }
-    fn apply_dj_midi(&mut self, notice: &MidiNotice, outbox: &mut Outbox) -> bool {
+    pub(in crate::model) fn apply_dj_midi(&mut self, notice: &MidiNotice, outbox: &mut Outbox) -> bool {
         if self.mode != UiMode::Dj {
             return false;
         }
@@ -110,7 +84,7 @@ impl NativeModel {
         }
         false
     }
-    fn poll_dj_load(&mut self, now: Instant) {
+    pub(in crate::model) fn poll_dj_load(&mut self, now: Instant) {
         if let Some(deck) = self.dj.due_load(now, Self::SLIDER_DOUBLE_TAP) {
             if self.dj.picker.is_none() {
                 self.open_dj_picker(deck);
@@ -122,7 +96,7 @@ impl NativeModel {
         self.dj.open_picker(deck);
         self.browser_knob.reset();
     }
-    fn open_dj_picker(&mut self, deck: u8) {
+    pub(in crate::model) fn open_dj_picker(&mut self, deck: u8) {
         self.library.rescan();
         self.dj.open_picker(deck);
         self.browser_knob.reset();
@@ -137,7 +111,7 @@ impl NativeModel {
         };
         self.mark_dirty();
     }
-    fn load_dj_selection(&mut self, outbox: &mut Outbox) {
+    pub(in crate::model) fn load_dj_selection(&mut self, outbox: &mut Outbox) {
         let Some(deck) = self.dj.picker else {
             return;
         };
@@ -151,7 +125,7 @@ impl NativeModel {
         self.status_line = format!("deck {} ← {}", crate::dj::deck_letter(deck as usize), title);
         self.close_dj_picker(outbox);
     }
-    fn close_dj_picker(&mut self, outbox: &mut Outbox) {
+    pub(in crate::model) fn close_dj_picker(&mut self, outbox: &mut Outbox) {
         if self.library.previewing() {
             self.library.stop_preview(outbox);
         }
@@ -159,7 +133,7 @@ impl NativeModel {
         self.browser_hold = None;
         self.mark_dirty();
     }
-    fn dj_browse(&mut self, action: crate::dj::BrowseAction, outbox: &mut Outbox) {
+    pub(in crate::model) fn dj_browse(&mut self, action: crate::dj::BrowseAction, outbox: &mut Outbox) {
         use crate::dj::BrowseAction as A;
         match action {
             A::Load => self.load_dj_selection(outbox),
@@ -200,7 +174,7 @@ impl NativeModel {
             (self.library.entries.len(), self.library.selected)
         }
     }
-    fn browser_select(&mut self, idx: usize, outbox: &mut Outbox) {
+    pub(in crate::model) fn browser_select(&mut self, idx: usize, outbox: &mut Outbox) {
         let (len, selected) = self.browser_cursor();
         if idx >= len || idx == selected {
             return;
@@ -212,14 +186,14 @@ impl NativeModel {
             self.status_line = self.library.status_line.clone();
         }
     }
-    fn browser_step(&mut self, delta: isize, outbox: &mut Outbox) {
+    pub(in crate::model) fn browser_step(&mut self, delta: isize, outbox: &mut Outbox) {
         if delta == 0 {
             return;
         }
         let (len, selected) = self.browser_cursor();
         self.browser_select(crate::browser::step(selected, delta, len), outbox);
     }
-    fn browser_page(&mut self, pages: isize, outbox: &mut Outbox) {
+    pub(in crate::model) fn browser_page(&mut self, pages: isize, outbox: &mut Outbox) {
         let Some(browser) = self.browser_layout() else {
             return;
         };
@@ -227,7 +201,7 @@ impl NativeModel {
         let next = crate::browser::page_step(selected, pages, browser.rows(), len);
         self.browser_select(next, outbox);
     }
-    fn on_browser_hit(
+    pub(in crate::model) fn on_browser_hit(
         &mut self,
         hit: crate::browser::BrowserHit,
         slot: usize,
@@ -273,7 +247,7 @@ impl NativeModel {
             }
         }
     }
-    fn tick_browser_hold(&mut self, outbox: &mut Outbox) {
+    pub(in crate::model) fn tick_browser_hold(&mut self, outbox: &mut Outbox) {
         let Some((slot, mut hold)) = self.browser_hold else {
             return;
         };
@@ -287,7 +261,7 @@ impl NativeModel {
         }
         self.browser_hold = Some((slot, hold));
     }
-    fn apply_dj_slider(&mut self, index: usize, px: i32, outbox: &mut Outbox) {
+    pub(in crate::model) fn apply_dj_slider(&mut self, index: usize, px: i32, outbox: &mut Outbox) {
         let track = self.layout.dj_slider(index);
         if matches!(
             jambox_core::DJ_KNOB_PARAMS.get(index),

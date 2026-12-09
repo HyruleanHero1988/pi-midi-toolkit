@@ -1,34 +1,35 @@
 //! Core NativeModel behavior shared across UI modes.
 
-use super::{
-    clean_fm_patch_name, Finger, FmUndo, KaossFxReleaseTail, KaossFxSpring, NativeModel,
-};
-use crate::arp::ArpUi;
-use crate::chords::{self, ChordSpec, Overlay as ChordsOverlay, QualityRow, PALETTE_SLOTS};
-use crate::client::Outbox;
-use crate::font::FontStyle;
-use crate::host::{self, HostTask};
-use crate::kaoss_ui::{self, KaossPicker, KaossProgramFilter, KAOSS_PROGRAMS};
-use crate::layout::{Hit, Layout, Rect, Surface, NAV_H, SCREEN_H};
-use crate::mode::UiMode;
-use crate::phrases::{self, PhrasePad};
-use crate::presets::{self, PresetSnapshot};
-use crate::screensaver;
-use crate::scroll::{self, ScrollCoast, ScrollEnd, ScrollGesture, ScrollKind, ScrollPhase, TOUCH_SCROLL_THRESH_PX};
-use crate::seq::{SeqAction, SeqModel, SEQ_CLIP_SLOT, SEQ_DRUM_MIX_SLOT, SEQ_KAOSS_MIX_SLOT};
-use crate::session::{self, ClipQuantize, OutMode, SessionState};
-use crate::song_viz::{self, VizNote};
-use crate::songs::{self, SONG_CLIP_SLOT};
-use crate::voice_bake;
-use crate::waves;
-use jambox_core::{drum_model_for_note, hw_repeat_owner, kaoss_scale, note_at_x, scale_notes, stick_note_x, tempo_fx_delay_unit, tempo_fx_flanger_rate_unit, tempo_fx_grid_label, tempo_fx_tone_lfo_unit, velocity_at_y, DrumKit, DrumMacros, DrumModel, DRUM_MODEL_COUNT, DRUM_PREVIEW_SAMPLES, DRUM_PREVIEW_SR};
-use jambox_protocol::{AudioDevicesReply, MidiNotice, MidiPortsReply, RepeatDivision, RepeatPhase, StatusReply, TouchPhase, WireClipEvent, WireClipVoice};
-use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, TryRecvError};
-use std::time::{Duration, Instant};
-
+use super::*;
 
 impl NativeModel {
+    pub(in crate::model) const SYNTH_PARAM_NAMES: [&'static str; 5] =
+        ["morph", "tone", "level", "attack", "release"];
+    pub(in crate::model) const SLIDER_JUMP: f32 = 0.40;
+    pub(in crate::model) const SLIDER_DOUBLE_TAP: Duration = Duration::from_millis(300);
+    pub(in crate::model) const FM_PARAM_NAMES: [&'static str; 4] =
+        ["fm_clang", "fm_tail", "fm_bright", "fm_hit"];
+    pub(in crate::model) const FM_PARAM_LABELS: [&'static str; 4] = ["RATIO", "OUT", "FOLD", "ENV"];
+    pub(in crate::model) const FX_PARAM_NAMES: [&'static str; 6] = [
+        "drive",
+        "delay_mix",
+        "reverb_mix",
+        "flanger_mix",
+        "chorus_mix",
+        "phaser_mix",
+    ];
+    pub const FX_INSERT_LABELS: [&'static str; 6] =
+        ["DRIVE", "DELAY", "REVERB", "FLANGE", "CHORUS", "PHASER"];
+    pub(in crate::model) const DRUM_MACRO_NAMES: [&'static str; 5] = [
+        "drum_tone",
+        "drum_noise",
+        "drum_pitch",
+        "drum_decay",
+        "drum_amp",
+    ];
+    pub(in crate::model) const DRUM_MACRO_LABELS: [&'static str; 5] =
+        ["TONE", "SNAP", "PITCH", "DECAY", "LEVEL"];
+
     pub fn new() -> Self {
         let fm_patch = jambox_core::fm_recipe_patch(0);
         let out = Self {
@@ -447,7 +448,7 @@ impl NativeModel {
             self.sync_kaoss_prog_favs_layout();
         }
     }
-    fn sync_melody_engine(&mut self, outbox: &mut Outbox) {
+    pub(in crate::model) fn sync_melody_engine(&mut self, outbox: &mut Outbox) {
         if self.melody_br {
             self.push_br_params(outbox);
             outbox.synth("br_enable", 1.0);
@@ -480,7 +481,7 @@ impl NativeModel {
         }
         self.send_knob_map(outbox);
     }
-    fn knob_map_name(&self) -> &'static str {
+    pub(in crate::model) fn knob_map_name(&self) -> &'static str {
         match self.mode {
             UiMode::Fm => "fm",
             UiMode::Br => "br",
@@ -494,12 +495,12 @@ impl NativeModel {
             _ => "keys",
         }
     }
-    fn send_knob_map(&mut self, outbox: &mut Outbox) {
+    pub(in crate::model) fn send_knob_map(&mut self, outbox: &mut Outbox) {
         let name = self.knob_map_name();
         outbox.knob_map(name);
         self.knob_map_sent = name;
     }
-    fn switch_mode(&mut self, mode: UiMode, outbox: &mut Outbox) {
+    pub(in crate::model) fn switch_mode(&mut self, mode: UiMode, outbox: &mut Outbox) {
         if self.mode == UiMode::Kaoss && mode != UiMode::Kaoss {
             self.leave_kaoss_mode(outbox);
         }
@@ -606,18 +607,18 @@ impl NativeModel {
             self.preset_occupied = presets::list_occupied(&dir);
         }
     }
-    fn refresh_song_list(&mut self) {
+    pub(in crate::model) fn refresh_song_list(&mut self) {
         let dir = songs::songs_dir_from_env();
         self.set_song_files(songs::list_songs(&dir));
         if self.song_selected >= self.song_files.len() {
             self.song_selected = self.song_files.len().saturating_sub(1);
         }
     }
-    fn set_song_files(&mut self, files: Vec<PathBuf>) {
+    pub(in crate::model) fn set_song_files(&mut self, files: Vec<PathBuf>) {
         self.song_bpms = files.iter().map(|p| songs::load_smf_bpm(p)).collect();
         self.song_files = files;
     }
-    fn tracks_nav_history(mode: UiMode) -> bool {
+    pub(in crate::model) fn tracks_nav_history(mode: UiMode) -> bool {
         matches!(
             mode,
             UiMode::Home
@@ -647,7 +648,7 @@ impl NativeModel {
                 | UiMode::Settings
         )
     }
-    fn push_nav_history(&mut self, next: UiMode) {
+    pub(in crate::model) fn push_nav_history(&mut self, next: UiMode) {
         if self.nav_back_navigating {
             return;
         }
@@ -666,7 +667,7 @@ impl NativeModel {
     pub fn can_nav_back(&self) -> bool {
         self.overlay_nav_target().is_some() || !self.nav_stack.is_empty()
     }
-    fn overlay_nav_target(&self) -> Option<&'static str> {
+    pub(in crate::model) fn overlay_nav_target(&self) -> Option<&'static str> {
         if self.power_menu_open {
             return Some("power");
         }
@@ -738,7 +739,7 @@ impl NativeModel {
         }
         None
     }
-    fn enter_arp_mode(&mut self, outbox: &mut Outbox) {
+    pub(in crate::model) fn enter_arp_mode(&mut self, outbox: &mut Outbox) {
         self.push_arp_config(outbox);
         self.push_arp_pattern(outbox);
         outbox.emit_mode("arp", self.arp.out.wire());
@@ -752,7 +753,7 @@ impl NativeModel {
             "ARP · hold the notes, in order. LATCH keeps them when you let go".into()
         };
     }
-    fn leave_arp_mode(&mut self, outbox: &mut Outbox) {
+    pub(in crate::model) fn leave_arp_mode(&mut self, outbox: &mut Outbox) {
         // Latched patterns keep running outside ARP UI; only tear down when
         // latch is off (or an explicit silence/panic/unlatch path runs).
         // Default OVER (feed_outside=false): capture off so Chords/keys play
@@ -772,7 +773,7 @@ impl NativeModel {
         self.disable_arp(outbox);
         outbox.all_notes_off();
     }
-    fn disable_arp(&mut self, outbox: &mut Outbox) {
+    pub(in crate::model) fn disable_arp(&mut self, outbox: &mut Outbox) {
         outbox.set_arp(
             false,
             self.arp.latch,
@@ -783,7 +784,7 @@ impl NativeModel {
             false,
         );
     }
-    fn push_arp_config(&mut self, outbox: &mut Outbox) {
+    pub(in crate::model) fn push_arp_config(&mut self, outbox: &mut Outbox) {
         // On the ARP page, capture is always armed so you can author/retarget.
         outbox.set_arp(
             true,
@@ -825,14 +826,14 @@ impl NativeModel {
         }
         self.mark_dirty();
     }
-    fn push_arp_pattern(&mut self, outbox: &mut Outbox) {
+    pub(in crate::model) fn push_arp_pattern(&mut self, outbox: &mut Outbox) {
         outbox.set_arp_len(self.arp.len);
         for i in 0..self.arp.len {
             outbox.set_arp_step(i, self.arp.steps[i as usize]);
         }
         self.session_dirty = true;
     }
-    fn leave_chords_mode(&mut self, outbox: &mut Outbox) {
+    pub(in crate::model) fn leave_chords_mode(&mut self, outbox: &mut Outbox) {
         self.chords_fingered.clear();
         let ids: Vec<i32> = self
             .fingers
@@ -858,7 +859,7 @@ impl NativeModel {
         }
         self.chords_strum_off(outbox);
     }
-    fn nav_back(&mut self, outbox: &mut Outbox) {
+    pub(in crate::model) fn nav_back(&mut self, outbox: &mut Outbox) {
         if !self.can_nav_back() {
             return;
         }
@@ -933,7 +934,7 @@ impl NativeModel {
         }
         self.mark_dirty();
     }
-    fn mode_from_session(raw: &str) -> UiMode {
+    pub(in crate::model) fn mode_from_session(raw: &str) -> UiMode {
         match raw.to_ascii_lowercase().as_str() {
             "home" => UiMode::Home,
             "syn" | "synth" => UiMode::Synth,
@@ -974,7 +975,7 @@ impl NativeModel {
     pub fn active_fingers(&self) -> usize {
         self.fingers.iter().filter(|f| f.active).count()
     }
-    fn filter_hit(&self, hit: Hit) -> Hit {
+    pub(in crate::model) fn filter_hit(&self, hit: Hit) -> Hit {
         if self.mode == UiMode::Pads && !self.pads_edit {
             match hit {
                 Hit::PadsClearArm
@@ -1064,7 +1065,7 @@ impl NativeModel {
             self.rebuild_kit_wave();
         }
     }
-    fn tick_scroll_coast(&mut self, dt: f32) {
+    pub(in crate::model) fn tick_scroll_coast(&mut self, dt: f32) {
         let Some(mut coast) = self.scroll_coast else {
             return;
         };
@@ -1092,7 +1093,7 @@ impl NativeModel {
     pub fn host_busy(&self) -> Option<HostTask> {
         self.host_busy
     }
-    fn start_host_job(&mut self, task: HostTask) {
+    pub(in crate::model) fn start_host_job(&mut self, task: HostTask) {
         if self.host_busy.is_some() {
             self.status_line = "busy — wait".into();
             self.push_log("host job already running");
@@ -1105,7 +1106,7 @@ impl NativeModel {
         self.host_busy = Some(task);
         self.mark_dirty();
     }
-    fn poll_throttle(&mut self) {
+    pub(in crate::model) fn poll_throttle(&mut self) {
         if self.frame > 1 && self.last_throttle_poll.elapsed() < Duration::from_secs(2) {
             return;
         }
@@ -1155,7 +1156,7 @@ impl NativeModel {
         }
         self.connected = connected;
     }
-    fn tick_probe(&mut self) {
+    pub(in crate::model) fn tick_probe(&mut self) {
         if !self.probe {
             return;
         }
@@ -1166,7 +1167,7 @@ impl NativeModel {
         }
         self.write_probe_sample();
     }
-    fn write_probe_sample(&mut self) {
+    pub(in crate::model) fn write_probe_sample(&mut self) {
         let thr = format!("thr={:#x}", self.throttle.flags);
         let line = crate::probe::format_line(
             self.connected,
@@ -1196,7 +1197,7 @@ impl NativeModel {
             ));
         }
     }
-    fn poll_host_job(&mut self) {
+    pub(in crate::model) fn poll_host_job(&mut self) {
         let Some(rx) = self.host_rx.as_ref() else {
             return;
         };
@@ -1226,7 +1227,7 @@ impl NativeModel {
     pub fn screensaver_orbit(&self) -> f32 {
         self.screensaver_orbit
     }
-    fn tick_screensaver(&mut self, dt: f32) {
+    pub(in crate::model) fn tick_screensaver(&mut self, dt: f32) {
         self.screensaver_elapsed += dt;
         if self.screensaver.active {
             self.screensaver_orbit += dt;
@@ -1238,7 +1239,7 @@ impl NativeModel {
             self.show_screensaver();
         }
     }
-    fn show_screensaver(&mut self) {
+    pub(in crate::model) fn show_screensaver(&mut self) {
         if !self.screensaver.activate() {
             return;
         }
@@ -1248,7 +1249,7 @@ impl NativeModel {
         self.close_wifi_panel();
         self.mark_dirty();
     }
-    fn wake_screensaver(&mut self) {
+    pub(in crate::model) fn wake_screensaver(&mut self) {
         if self.screensaver.poke() {
             self.panel_backlight.restore();
             self.mark_dirty();
@@ -4581,7 +4582,7 @@ impl NativeModel {
             self.finger_up(id, outbox);
         }
     }
-    fn show_pads_edit_chrome(&mut self) {
+    pub(in crate::model) fn show_pads_edit_chrome(&mut self) {
         let y = crate::layout::HUD_H
             + (crate::layout::SCREEN_H - crate::layout::HUD_H - crate::layout::NAV_H)
             - 56;
@@ -4649,7 +4650,7 @@ impl NativeModel {
         // OUT lives on the play footer; hide while edit chrome uses that strip.
         self.layout.pads_out.w = 0;
     }
-    fn hide_pads_edit_chrome(&mut self) {
+    pub(in crate::model) fn hide_pads_edit_chrome(&mut self) {
         self.layout.pads_clear.w = 0;
         self.layout.pads_trig.w = 0;
         self.layout.pads_mode.w = 0;
@@ -4670,13 +4671,13 @@ impl NativeModel {
             h: 48,
         };
     }
-    fn push_pad_rec(&mut self, on: bool, channel: u8, note: u8, velocity: u8) {
+    pub(in crate::model) fn push_pad_rec(&mut self, on: bool, channel: u8, note: u8, velocity: u8) {
         let Some(started) = self.pad_rec_started else {
             return;
         };
         self.push_pad_rec_at(on, channel, note, velocity, started.elapsed().as_secs_f64());
     }
-    fn push_pad_rec_at(&mut self, on: bool, channel: u8, note: u8, velocity: u8, t: f64) {
+    pub(in crate::model) fn push_pad_rec_at(&mut self, on: bool, channel: u8, note: u8, velocity: u8, t: f64) {
         if self.pads_recording.is_none() {
             return;
         }
@@ -4699,7 +4700,7 @@ impl NativeModel {
             jambox_core::pack_clipper_param(index, self.eng_params[index]),
         );
     }
-    fn apply_space_pad(&mut self, px: i32, py: i32, outbox: &mut Outbox) {
+    pub(in crate::model) fn apply_space_pad(&mut self, px: i32, py: i32, outbox: &mut Outbox) {
         let (cx, cy, radius) = self.layout.space_pad_circle();
         let r = radius.max(1) as f32;
         let x = (px - cx) as f32 / r;
@@ -4724,14 +4725,14 @@ impl NativeModel {
         );
         self.mark_dirty();
     }
-    fn apply_space_slider(&mut self, index: usize, px: i32, py: i32, outbox: &mut Outbox) {
+    pub(in crate::model) fn apply_space_slider(&mut self, index: usize, px: i32, py: i32, outbox: &mut Outbox) {
         let track = self.layout.space_slider(index);
         let Some(value) = Self::horizontal_slider_t(track, px, py) else {
             return;
         };
         self.set_space_slider_unit(index, value, outbox);
     }
-    fn set_space_slider_unit(&mut self, index: usize, value: f32, outbox: &mut Outbox) {
+    pub(in crate::model) fn set_space_slider_unit(&mut self, index: usize, value: f32, outbox: &mut Outbox) {
         if index >= Layout::SPACE_SLIDER_COUNT {
             return;
         }
@@ -4750,14 +4751,14 @@ impl NativeModel {
         );
         self.mark_dirty();
     }
-    fn apply_eng_slider(&mut self, slider: usize, px: i32, py: i32, outbox: &mut Outbox) {
+    pub(in crate::model) fn apply_eng_slider(&mut self, slider: usize, px: i32, py: i32, outbox: &mut Outbox) {
         let track = self.layout.br_slider(slider);
         let Some(value) = Self::horizontal_slider_t(track, px, py) else {
             return;
         };
         self.set_eng_slider_unit(slider, value, outbox);
     }
-    fn apply_br_slider(&mut self, slider: usize, px: i32, py: i32, outbox: &mut Outbox) {
+    pub(in crate::model) fn apply_br_slider(&mut self, slider: usize, px: i32, py: i32, outbox: &mut Outbox) {
         let Some(param) = self.br_slider_param_index(slider) else {
             return;
         };
@@ -4768,7 +4769,7 @@ impl NativeModel {
         self.set_br_slider_unit(slider, value, outbox);
         let _ = param;
     }
-    fn set_br_slider_unit(&mut self, slider: usize, value: f32, outbox: &mut Outbox) {
+    pub(in crate::model) fn set_br_slider_unit(&mut self, slider: usize, value: f32, outbox: &mut Outbox) {
         let Some(param) = self.br_slider_param_index(slider) else {
             return;
         };
@@ -4788,7 +4789,7 @@ impl NativeModel {
         };
         self.mark_dirty();
     }
-    fn connect_fm(&mut self, from: usize, to: usize, amount: f32, outbox: &mut Outbox) {
+    pub(in crate::model) fn connect_fm(&mut self, from: usize, to: usize, amount: f32, outbox: &mut Outbox) {
         let from = from % jambox_core::FM_OP_COUNT;
         let to = to % jambox_core::FM_OP_COUNT;
         if self.fm_matrix[from][to] > 0.02 {
@@ -4812,7 +4813,7 @@ impl NativeModel {
         };
         self.mark_dirty();
     }
-    fn erase_fm_link(&mut self, from: usize, to: usize, outbox: &mut Outbox) {
+    pub(in crate::model) fn erase_fm_link(&mut self, from: usize, to: usize, outbox: &mut Outbox) {
         let from = from % jambox_core::FM_OP_COUNT;
         let to = to % jambox_core::FM_OP_COUNT;
         if self.fm_matrix[from][to] <= 0.02 {
@@ -4834,7 +4835,7 @@ impl NativeModel {
         };
         self.mark_dirty();
     }
-    fn clear_fm_links(&mut self, outbox: &mut Outbox) {
+    pub(in crate::model) fn clear_fm_links(&mut self, outbox: &mut Outbox) {
         self.remember_fm();
         self.fm_user_live = false;
         self.fm_user_index = None;
@@ -4843,7 +4844,7 @@ impl NativeModel {
         self.status_line = "links cleared".into();
         self.mark_dirty();
     }
-    fn delete_selected_fm_patch(&mut self, outbox: &mut Outbox) {
+    pub(in crate::model) fn delete_selected_fm_patch(&mut self, outbox: &mut Outbox) {
         let Some(index) = self.fm_user_index.filter(|&i| i < self.fm_patches.len()) else {
             self.status_line = "select a saved patch to delete".into();
             self.mark_dirty();
@@ -4871,7 +4872,7 @@ impl NativeModel {
         self.status_line = format!("deleted {name}");
         self.mark_dirty();
     }
-    fn undo_fm(&mut self, outbox: &mut Outbox) {
+    pub(in crate::model) fn undo_fm(&mut self, outbox: &mut Outbox) {
         let Some(patch) = self.fm_undo.pop() else {
             self.status_line = "nothing to undo".into();
             self.mark_dirty();
@@ -4886,21 +4887,21 @@ impl NativeModel {
         self.status_line = "undid last FM edit".into();
         self.mark_dirty();
     }
-    fn open_fm_patches(&mut self) {
+    pub(in crate::model) fn open_fm_patches(&mut self) {
         self.fm_name_open = false;
         self.fm_patches_open = true;
         self.fm_patch_scroll = 0;
         self.status_line = "patches · tap to load · DEL removes saved".into();
         self.mark_dirty();
     }
-    fn open_fm_name(&mut self) {
+    pub(in crate::model) fn open_fm_name(&mut self) {
         self.fm_patches_open = false;
         self.fm_name_open = true;
         self.fm_name_buf = self.fm_patch_name.clone();
         self.status_line = "name this patch".into();
         self.mark_dirty();
     }
-    fn type_fm_name(&mut self, index: u8) {
+    pub(in crate::model) fn type_fm_name(&mut self, index: u8) {
         let label = crate::layout::fm_name_key_label(index as usize);
         match label {
             "DEL" => {
@@ -4923,7 +4924,7 @@ impl NativeModel {
         }
         self.mark_dirty();
     }
-    fn commit_fm_name(&mut self) {
+    pub(in crate::model) fn commit_fm_name(&mut self) {
         let name = clean_fm_patch_name(&self.fm_name_buf);
         let body = self.fm_snapshot();
         if let Some(index) = self.fm_patches.iter().position(|p| p.name == name) {
@@ -4947,7 +4948,7 @@ impl NativeModel {
         self.status_line = format!("saved {}", self.fm_patch_name);
         self.mark_dirty();
     }
-    fn load_fm_patch_index(&mut self, index: usize, outbox: &mut Outbox) {
+    pub(in crate::model) fn load_fm_patch_index(&mut self, index: usize, outbox: &mut Outbox) {
         if index < jambox_core::FM_RECIPE_COUNT {
             self.select_fm_recipe(index, outbox);
             return;
@@ -4966,7 +4967,7 @@ impl NativeModel {
         self.status_line = self.fm_patch_name.clone();
         self.mark_dirty();
     }
-    fn finish_fm_draw(&mut self, from: usize, px: i32, py: i32, outbox: &mut Outbox) {
+    pub(in crate::model) fn finish_fm_draw(&mut self, from: usize, px: i32, py: i32, outbox: &mut Outbox) {
         const TAP_PX: f32 = 24.0;
         let (sx, sy) = self.layout.fm_op_center(from);
         let dist = ((px - sx) as f32).hypot((py - sy) as f32);
@@ -4981,13 +4982,13 @@ impl NativeModel {
         }
         self.select_fm_op(from, outbox);
     }
-    fn toggle_fm_mono(&mut self, outbox: &mut Outbox) {
+    pub(in crate::model) fn toggle_fm_mono(&mut self, outbox: &mut Outbox) {
         self.fm_mono = !self.fm_mono;
         outbox.synth("fm_mono", if self.fm_mono { 1.0 } else { 0.0 });
         self.status_line = if self.fm_mono { "FM MONO on" } else { "FM MONO off" }.into();
         self.mark_dirty();
     }
-    fn toggle_acid_mono(&mut self, outbox: &mut Outbox) {
+    pub(in crate::model) fn toggle_acid_mono(&mut self, outbox: &mut Outbox) {
         self.acid_mono = !self.acid_mono;
         outbox.synth("acid_mono", if self.acid_mono { 1.0 } else { 0.0 });
         self.status_line = if self.acid_mono {
@@ -4998,7 +4999,7 @@ impl NativeModel {
         .into();
         self.mark_dirty();
     }
-    fn set_fm_slider_unit(&mut self, index: usize, value: f32, outbox: &mut Outbox) {
+    pub(in crate::model) fn set_fm_slider_unit(&mut self, index: usize, value: f32, outbox: &mut Outbox) {
         if index >= Layout::FM_SLIDER_COUNT {
             return;
         }
@@ -5055,14 +5056,14 @@ impl NativeModel {
             _ => &[],
         }
     }
-    fn push_fx_param(&mut self, name: &str, value: f32, outbox: &mut Outbox) {
+    pub(in crate::model) fn push_fx_param(&mut self, name: &str, value: f32, outbox: &mut Outbox) {
         match self.fx_target {
             FxEditTarget::Bus => outbox.fx_bus(name, value),
             FxEditTarget::Voice => self.push_voice_fx(name, value, outbox),
             FxEditTarget::DrumGroup => outbox.fx_drum_group(name, value),
         }
     }
-    fn push_fx_detail_target(&mut self, target: FxEditTarget, outbox: &mut Outbox) {
+    pub(in crate::model) fn push_fx_detail_target(&mut self, target: FxEditTarget, outbox: &mut Outbox) {
         let detail = self.fx_detail[target.index()];
         let prev = self.fx_target;
         self.fx_target = target;
@@ -5083,7 +5084,7 @@ impl NativeModel {
         }
         self.fx_target = prev;
     }
-    fn apply_effect_detail_slider(
+    pub(in crate::model) fn apply_effect_detail_slider(
         &mut self,
         param_index: usize,
         px: i32,
@@ -5141,14 +5142,14 @@ impl NativeModel {
             .get(name)
             .unwrap_or(0.0)
     }
-    fn selected_kit_note(&self) -> u8 {
+    pub(in crate::model) fn selected_kit_note(&self) -> u8 {
         let cell = phrases::PHRASE_GRID_CELLS[self.kit_selected.min(15)];
         self.controller_profile.note_for_phrase_cell(cell)
     }
     pub fn selected_drum_model(&self) -> DrumModel {
         drum_model_for_note(self.selected_kit_note())
     }
-    fn focus_kit_pad_for_note(&mut self, channel: u8, note: u8) {
+    pub(in crate::model) fn focus_kit_pad_for_note(&mut self, channel: u8, note: u8) {
         if channel != DRUM_CHANNEL || self.mode != UiMode::Drums {
             return;
         }
@@ -5167,7 +5168,7 @@ impl NativeModel {
             self.mark_dirty();
         }
     }
-    fn edit_source_macros(&self) -> [f32; 5] {
+    pub(in crate::model) fn edit_source_macros(&self) -> [f32; 5] {
         self.drum_macros[self.selected_drum_model().index()]
     }
     pub fn edit_drum_macros(&self) -> [f32; 5] {
@@ -5177,7 +5178,7 @@ impl NativeModel {
             self.edit_source_macros()
         }
     }
-    fn recording_origin(&self) -> Option<Instant> {
+    pub(in crate::model) fn recording_origin(&self) -> Option<Instant> {
         if self.seq.is_recording() {
             self.seq.rec_origin()
         } else if self.pads_recording.is_some() {
@@ -5186,30 +5187,30 @@ impl NativeModel {
             None
         }
     }
-    fn record_bpm(&self) -> f32 {
+    pub(in crate::model) fn record_bpm(&self) -> f32 {
         if self.seq.is_recording() {
             self.seq.bpm
         } else {
             self.bpm
         }
     }
-    fn lock_repeat_owner(note: u8) -> u32 {
+    pub(in crate::model) fn lock_repeat_owner(note: u8) -> u32 {
         hw_repeat_owner(note)
     }
-    fn set_drum_repeat_slots(&mut self, slots: &[u8]) {
+    pub(in crate::model) fn set_drum_repeat_slots(&mut self, slots: &[u8]) {
         for (i, choice) in self.drum_repeat.iter_mut().enumerate() {
             *choice = slots
                 .get(i)
                 .map_or(RepeatDivisionChoice::Off, |&s| RepeatDivisionChoice::from_slot(s));
         }
     }
-    fn sync_drum_repeat_map(&mut self, outbox: &mut Outbox) {
+    pub(in crate::model) fn sync_drum_repeat_map(&mut self, outbox: &mut Outbox) {
         outbox.drum_repeat_map(self.drum_repeat_slots(), self.drum_repeat_lock);
     }
-    fn repeat_voice_active(&self, index: usize) -> bool {
+    pub(in crate::model) fn repeat_voice_active(&self, index: usize) -> bool {
         self.repeat_held[index] > 0 || self.repeat_latched[index]
     }
-    fn arm_repeat_voice(&mut self, note: u8, now: Instant) {
+    pub(in crate::model) fn arm_repeat_voice(&mut self, note: u8, now: Instant) {
         let index = drum_model_for_note(note).index();
         self.repeat_capture_note[index] = note;
         self.repeat_capture_due[index] = None;
@@ -5229,7 +5230,7 @@ impl NativeModel {
         let next = (t / interval).floor() * interval + interval;
         self.repeat_capture_due[index] = Some(origin + Duration::from_secs_f64(next.max(0.0)));
     }
-    fn record_repeat_note_on_at(&mut self, note: u8, velocity: u8, at: Instant) {
+    pub(in crate::model) fn record_repeat_note_on_at(&mut self, note: u8, velocity: u8, at: Instant) {
         let Some(interval) = self
             .drum_repeat_for_note(note)
             .interval_secs(self.record_bpm())
@@ -5254,20 +5255,20 @@ impl NativeModel {
             self.push_pad_rec(true, DRUM_CHANNEL, note, velocity);
         }
     }
-    fn hold_repeat_voice(&mut self, note: u8, now: Instant) {
+    pub(in crate::model) fn hold_repeat_voice(&mut self, note: u8, now: Instant) {
         let index = drum_model_for_note(note).index();
         self.repeat_held[index] = self.repeat_held[index].saturating_add(1);
         if self.repeat_held[index] == 1 && !self.repeat_latched[index] {
             self.arm_repeat_voice(note, now);
         }
     }
-    fn release_repeat_voice(&mut self, index: usize) {
+    pub(in crate::model) fn release_repeat_voice(&mut self, index: usize) {
         self.repeat_held[index] = self.repeat_held[index].saturating_sub(1);
         if !self.repeat_voice_active(index) {
             self.repeat_capture_due[index] = None;
         }
     }
-    fn stop_repeat_voice(&mut self, index: usize, outbox: &mut Outbox) {
+    pub(in crate::model) fn stop_repeat_voice(&mut self, index: usize, outbox: &mut Outbox) {
         let note = self.repeat_capture_note[index];
         if note > 0 || self.repeat_latched[index] {
             outbox.repeat(
@@ -5283,7 +5284,7 @@ impl NativeModel {
         self.repeat_held[index] = 0;
         self.repeat_capture_due[index] = None;
     }
-    fn clear_drum_repeats(&mut self, outbox: &mut Outbox) {
+    pub(in crate::model) fn clear_drum_repeats(&mut self, outbox: &mut Outbox) {
         for index in 0..DRUM_MODEL_COUNT {
             if self.repeat_voice_active(index) {
                 self.stop_repeat_voice(index, outbox);
@@ -5293,7 +5294,7 @@ impl NativeModel {
         self.repeat_latched = [false; DRUM_MODEL_COUNT];
         self.repeat_capture_due = [None; DRUM_MODEL_COUNT];
     }
-    fn toggle_drum_repeat_lock(&mut self, outbox: &mut Outbox) {
+    pub(in crate::model) fn toggle_drum_repeat_lock(&mut self, outbox: &mut Outbox) {
         self.drum_repeat_lock = !self.drum_repeat_lock;
         if !self.drum_repeat_lock {
             for index in 0..DRUM_MODEL_COUNT {
@@ -5313,7 +5314,7 @@ impl NativeModel {
         self.push_log(self.status_line.clone());
         self.mark_dirty();
     }
-    fn begin_screen_drum(&mut self, note: u8, gesture: u32, outbox: &mut Outbox) -> bool {
+    pub(in crate::model) fn begin_screen_drum(&mut self, note: u8, gesture: u32, outbox: &mut Outbox) -> bool {
         let repeat = self.drum_repeat_for_note(note);
         let index = drum_model_for_note(note).index();
         if !repeat.is_on() {
@@ -5348,7 +5349,7 @@ impl NativeModel {
         }
         true
     }
-    fn release_screen_drum(
+    pub(in crate::model) fn release_screen_drum(
         &mut self,
         note: u8,
         gesture: u32,
@@ -5374,7 +5375,7 @@ impl NativeModel {
         self.seq.push_note(false, DRUM_CHANNEL, note, 0);
         self.push_pad_rec(false, DRUM_CHANNEL, note, 0);
     }
-    fn record_repeat_hit(&mut self, note: u8, at: Instant) {
+    pub(in crate::model) fn record_repeat_hit(&mut self, note: u8, at: Instant) {
         if self.seq.is_recording() {
             if let Some(origin) = self.seq.rec_origin() {
                 let t = at.saturating_duration_since(origin).as_secs_f64();
@@ -5390,7 +5391,7 @@ impl NativeModel {
             }
         }
     }
-    fn capture_held_repeats_at(&mut self, now: Instant) {
+    pub(in crate::model) fn capture_held_repeats_at(&mut self, now: Instant) {
         if !self.seq.is_recording() && self.pads_recording.is_none() {
             return;
         }
@@ -5455,7 +5456,7 @@ impl NativeModel {
             format!("NOTE REPEAT: {}", self.edit_drum_repeat().label())
         }
     }
-    fn open_kit_edit(&mut self) {
+    pub(in crate::model) fn open_kit_edit(&mut self) {
         self.kit_repeat_open = false;
         self.kit_edit_open = true;
         self.kit_wave_dirty = true;
@@ -5467,7 +5468,7 @@ impl NativeModel {
         self.status_line = format!("{name} — sliders reshape this voice");
         self.mark_dirty();
     }
-    fn open_kit_repeat(&mut self) {
+    pub(in crate::model) fn open_kit_repeat(&mut self) {
         self.kit_edit_open = false;
         self.kit_repeat_open = true;
         let name = if self.kit_all_drums {
@@ -5478,7 +5479,7 @@ impl NativeModel {
         self.status_line = format!("{name} — note repeat");
         self.mark_dirty();
     }
-    fn apply_drum_repeat(&mut self, choice: RepeatDivisionChoice, outbox: &mut Outbox) {
+    pub(in crate::model) fn apply_drum_repeat(&mut self, choice: RepeatDivisionChoice, outbox: &mut Outbox) {
         if self.kit_all_drums {
             self.drum_repeat = [choice; DRUM_MODEL_COUNT];
             self.status_line = format!("ALL DRUMS note repeat {}", choice.label());
@@ -5507,7 +5508,7 @@ impl NativeModel {
         }
         self.mark_dirty();
     }
-    fn audition_selected_drum(&mut self, outbox: &mut Outbox) {
+    pub(in crate::model) fn audition_selected_drum(&mut self, outbox: &mut Outbox) {
         let note = self.selected_kit_note();
         outbox.note_on(DRUM_CHANNEL, note, 110);
         outbox.note_off(DRUM_CHANNEL, note);
@@ -5517,7 +5518,7 @@ impl NativeModel {
         );
         self.mark_dirty();
     }
-    fn apply_kit_slider(
+    pub(in crate::model) fn apply_kit_slider(
         &mut self,
         index: usize,
         py: i32,
@@ -5544,7 +5545,7 @@ impl NativeModel {
         }
         self.apply_kit_slider_value(index, value, locked_drum, outbox);
     }
-    fn apply_kit_slider_value(
+    pub(in crate::model) fn apply_kit_slider_value(
         &mut self,
         index: usize,
         value: f32,
@@ -5579,7 +5580,7 @@ impl NativeModel {
         self.kit_wave_dirty = true;
         self.mark_dirty();
     }
-    fn rebuild_kit_wave(&mut self) {
+    pub(in crate::model) fn rebuild_kit_wave(&mut self) {
         let m = self.edit_drum_macros();
         let macros = DrumMacros {
             tone: m[0],
@@ -5600,7 +5601,7 @@ impl NativeModel {
         self.kit_wave_dirty = false;
         self.mark_dirty();
     }
-    fn apply_fx_slider(
+    pub(in crate::model) fn apply_fx_slider(
         &mut self,
         index: usize,
         px: i32,
@@ -5625,7 +5626,7 @@ impl NativeModel {
         }
         self.set_fx_slider_unit(index, value, outbox);
     }
-    fn set_fx_slider_unit(&mut self, index: usize, value: f32, outbox: &mut Outbox) {
+    pub(in crate::model) fn set_fx_slider_unit(&mut self, index: usize, value: f32, outbox: &mut Outbox) {
         if index >= Layout::FX_INSERT_COUNT {
             return;
         }
@@ -5657,7 +5658,7 @@ impl NativeModel {
     pub fn punch_active(&self) -> bool {
         self.punch_locked || self.punch_grabbing || self.punch_armed.iter().any(|on| *on)
     }
-    fn clear_punch(&mut self, outbox: &mut Outbox) {
+    pub(in crate::model) fn clear_punch(&mut self, outbox: &mut Outbox) {
         for i in 0..Layout::PUNCH_PAD_COUNT {
             if self.punch_armed[i] {
                 self.push_punch_fx_amount(i as u8, 0.0, outbox);
@@ -5675,7 +5676,7 @@ impl NativeModel {
             jambox_core::PunchSource::from_u8(self.punch_source).label()
         );
     }
-    fn set_punch_pads_fx(&mut self, enabled: bool, outbox: &mut Outbox) {
+    pub(in crate::model) fn set_punch_pads_fx(&mut self, enabled: bool, outbox: &mut Outbox) {
         self.punch_pads_fx = enabled;
         if !enabled {
             self.punch_aftertouch_pad = None;
@@ -5691,7 +5692,7 @@ impl NativeModel {
         };
         self.mark_dirty();
     }
-    fn apply_phrase_pad_midi(&mut self, notice: &MidiNotice, outbox: &mut Outbox) -> bool {
+    pub(in crate::model) fn apply_phrase_pad_midi(&mut self, notice: &MidiNotice, outbox: &mut Outbox) -> bool {
         if self.mode != UiMode::Pads || self.pads_edit {
             return false;
         }
@@ -5710,7 +5711,7 @@ impl NativeModel {
         self.toggle_phrase(cell, outbox);
         true
     }
-    fn apply_punch_midi(&mut self, notice: &MidiNotice, outbox: &mut Outbox) -> bool {
+    pub(in crate::model) fn apply_punch_midi(&mut self, notice: &MidiNotice, outbox: &mut Outbox) -> bool {
         if self.mode != UiMode::Fx {
             return false;
         }
@@ -5778,14 +5779,14 @@ impl NativeModel {
         }
         false
     }
-    fn set_punch_amount(&mut self, index: usize, py: i32, outbox: &mut Outbox) {
+    pub(in crate::model) fn set_punch_amount(&mut self, index: usize, py: i32, outbox: &mut Outbox) {
         if index >= Layout::PUNCH_PAD_COUNT {
             return;
         }
         let amount = self.layout.punch_amount_at(index, py);
         self.set_punch_amount_unit(index, amount, outbox);
     }
-    fn set_punch_amount_unit(&mut self, index: usize, amount: f32, outbox: &mut Outbox) {
+    pub(in crate::model) fn set_punch_amount_unit(&mut self, index: usize, amount: f32, outbox: &mut Outbox) {
         if index >= Layout::PUNCH_PAD_COUNT {
             return;
         }
@@ -5811,7 +5812,7 @@ impl NativeModel {
             if self.punch_armed[index] { " on" } else { "" }
         );
     }
-    fn toggle_punch_arm(&mut self, index: usize, outbox: &mut Outbox) {
+    pub(in crate::model) fn toggle_punch_arm(&mut self, index: usize, outbox: &mut Outbox) {
         if index >= Layout::PUNCH_PAD_COUNT {
             return;
         }
@@ -5831,13 +5832,13 @@ impl NativeModel {
             self.punch_amount[index] * 100.0
         );
     }
-    fn is_punch_destroy_param(name: &str) -> bool {
+    pub(in crate::model) fn is_punch_destroy_param(name: &str) -> bool {
         matches!(
             name,
             "punch_slice" | "punch_crush" | "punch_rpt" | "punch_tape" | "punch_drop"
         )
     }
-    fn punch_destroy_slot(name: &str) -> Option<usize> {
+    pub(in crate::model) fn punch_destroy_slot(name: &str) -> Option<usize> {
         match name {
             "punch_slice" => Some(jambox_core::PUNCH_SLICE as usize),
             "punch_crush" => Some(jambox_core::PUNCH_CRUSH as usize),
@@ -5847,7 +5848,7 @@ impl NativeModel {
             _ => None,
         }
     }
-    fn set_punch_source(&mut self, source: u8) {
+    pub(in crate::model) fn set_punch_source(&mut self, source: u8) {
         self.sync_punch_bank();
         self.punch_source = jambox_core::PunchSource::from_u8(source).as_u8();
         let s = self.punch_source as usize;
@@ -5861,14 +5862,14 @@ impl NativeModel {
         );
         self.mark_dirty();
     }
-    fn cycle_punch_source(&mut self) {
+    pub(in crate::model) fn cycle_punch_source(&mut self) {
         self.set_punch_source(
             jambox_core::PunchSource::from_u8(self.punch_source)
                 .next()
                 .as_u8(),
         );
     }
-    fn cycle_punch_rpt_mode(&mut self, outbox: &mut Outbox) {
+    pub(in crate::model) fn cycle_punch_rpt_mode(&mut self, outbox: &mut Outbox) {
         self.punch_rpt_mode = self.punch_rpt_mode.next();
         outbox.punch_rpt_mode(self.punch_rpt_mode.as_u8());
         self.status_line = match self.punch_rpt_mode {
@@ -5879,7 +5880,7 @@ impl NativeModel {
         };
         self.mark_dirty();
     }
-    fn cycle_punch_grid(&mut self, outbox: &mut Outbox) {
+    pub(in crate::model) fn cycle_punch_grid(&mut self, outbox: &mut Outbox) {
         self.punch_grid_mode = self.punch_grid_mode.next();
         outbox.punch_grid(self.punch_grid_mode.as_u8());
         self.status_line = match self.punch_grid_mode {
@@ -5890,7 +5891,7 @@ impl NativeModel {
         };
         self.mark_dirty();
     }
-    fn cycle_fx_target(&mut self) {
+    pub(in crate::model) fn cycle_fx_target(&mut self) {
         self.fx_target = match self.fx_target {
             FxEditTarget::Bus => FxEditTarget::Voice,
             FxEditTarget::Voice => FxEditTarget::DrumGroup,
@@ -5906,7 +5907,7 @@ impl NativeModel {
         };
         self.mark_dirty();
     }
-    fn cycle_fx_voice_scope(&mut self) {
+    pub(in crate::model) fn cycle_fx_voice_scope(&mut self) {
         self.fx_target = FxEditTarget::Voice;
         let i = session::VoiceFxScope::ALL
             .iter()
@@ -5923,7 +5924,7 @@ impl NativeModel {
             session::VoiceFxScope::Live | session::VoiceFxScope::Both => &self.fx_voice,
         }
     }
-    fn apply_voice_insert_fx(&mut self, index: usize, name: &str, value: f32, outbox: &mut Outbox) {
+    pub(in crate::model) fn apply_voice_insert_fx(&mut self, index: usize, name: &str, value: f32, outbox: &mut Outbox) {
         if self.fx_voice_scope.includes_live() {
             self.fx_voice[index] = value;
         }
@@ -5932,7 +5933,7 @@ impl NativeModel {
         }
         self.push_scoped_voice_fx(name, value, outbox);
     }
-    fn push_scoped_voice_fx(&mut self, name: &str, value: f32, outbox: &mut Outbox) {
+    pub(in crate::model) fn push_scoped_voice_fx(&mut self, name: &str, value: f32, outbox: &mut Outbox) {
         if self.fx_voice_scope.includes_live() {
             let a = self.morph_a;
             let b = self.morph_b;
@@ -5945,7 +5946,7 @@ impl NativeModel {
             outbox.fx_clip(SEQ_CLIP_SLOT, name, value);
         }
     }
-    fn push_scoped_voice_punch_fx(&self, slot: u8, amount: f32, outbox: &mut Outbox) {
+    pub(in crate::model) fn push_scoped_voice_punch_fx(&self, slot: u8, amount: f32, outbox: &mut Outbox) {
         if self.fx_voice_scope.includes_live() {
             outbox.punch_fx(jambox_core::PunchSource::Keys.as_u8(), slot, amount);
         }
@@ -5953,11 +5954,11 @@ impl NativeModel {
             outbox.punch_fx(jambox_core::PunchSource::Seq.as_u8(), slot, amount);
         }
     }
-    fn push_legacy_keys_punch_fx(&self, slot: u8, amount: f32, outbox: &mut Outbox) {
+    pub(in crate::model) fn push_legacy_keys_punch_fx(&self, slot: u8, amount: f32, outbox: &mut Outbox) {
         outbox.punch_fx(jambox_core::PunchSource::Keys.as_u8(), slot, amount);
         outbox.punch_fx(jambox_core::PunchSource::Seq.as_u8(), slot, amount);
     }
-    fn push_punch_fx_amount(&self, slot: u8, amount: f32, outbox: &mut Outbox) {
+    pub(in crate::model) fn push_punch_fx_amount(&self, slot: u8, amount: f32, outbox: &mut Outbox) {
         if self.punch_source == jambox_core::PunchSource::Keys.as_u8() {
             if self.fx_target == FxEditTarget::Voice {
                 self.push_scoped_voice_punch_fx(slot, amount, outbox);
@@ -5968,7 +5969,7 @@ impl NativeModel {
             outbox.punch_fx(self.punch_source, slot, amount);
         }
     }
-    fn each_keys_punch_source<F: Fn(&mut Outbox, u8)>(&self, outbox: &mut Outbox, f: F) {
+    pub(in crate::model) fn each_keys_punch_source<F: Fn(&mut Outbox, u8)>(&self, outbox: &mut Outbox, f: F) {
         if self.punch_source == jambox_core::PunchSource::Keys.as_u8() {
             if self.fx_target == FxEditTarget::Voice {
                 if self.fx_voice_scope.includes_live() {
@@ -5985,30 +5986,30 @@ impl NativeModel {
             f(outbox, self.punch_source);
         }
     }
-    fn sync_punch_bank(&mut self) {
+    pub(in crate::model) fn sync_punch_bank(&mut self) {
         let s = (self.punch_source as usize).min(2);
         self.punch_bank[s] = self.punch_amount;
         self.punch_armed_bank[s] = self.punch_armed;
         self.punch_locked_bank[s] = self.punch_locked;
         self.punch_grabbing_bank[s] = self.punch_grabbing;
     }
-    fn mix_slider_value(track: Rect, py: i32) -> f32 {
+    pub(in crate::model) fn mix_slider_value(track: Rect, py: i32) -> f32 {
         let y = 1.0 - ((py - track.y) as f32 / track.h.max(1) as f32);
         y.clamp(0.0, 1.0)
     }
-    fn apply_mix_bus(&mut self, index: usize, py: i32, outbox: &mut Outbox) {
+    pub(in crate::model) fn apply_mix_bus(&mut self, index: usize, py: i32, outbox: &mut Outbox) {
         let track = self.layout.mix_bus_slider(index);
         let t = Self::mix_slider_value(track, py);
         self.apply_mix_bus_unit(index, t, outbox);
     }
-    fn apply_env_slider(&mut self, index: usize, py: i32, outbox: &mut Outbox) {
+    pub(in crate::model) fn apply_env_slider(&mut self, index: usize, py: i32, outbox: &mut Outbox) {
         let track = self.layout.env_slider(index);
         let Some(t) = Self::vertical_slider_t(track, py) else {
             return;
         };
         self.set_env_slider_unit(index, t, outbox);
     }
-    fn set_env_slider_unit(&mut self, index: usize, t: f32, outbox: &mut Outbox) {
+    pub(in crate::model) fn set_env_slider_unit(&mut self, index: usize, t: f32, outbox: &mut Outbox) {
         let t = t.clamp(0.0, 1.0);
         match index % Layout::ENV_SLIDER_COUNT {
             0 => {
@@ -6034,7 +6035,7 @@ impl NativeModel {
         }
         self.mark_dirty();
     }
-    fn apply_mix_cc(&mut self, notice: &MidiNotice) -> bool {
+    pub(in crate::model) fn apply_mix_cc(&mut self, notice: &MidiNotice) -> bool {
         let profile = self.profile_for_notice(notice);
         if !profile.faders_on_channel(notice.channel) {
             return false;
@@ -6049,7 +6050,7 @@ impl NativeModel {
         let _ = out.take();
         true
     }
-    fn apply_mix_bus_unit(&mut self, index: usize, t: f32, outbox: &mut Outbox) {
+    pub(in crate::model) fn apply_mix_bus_unit(&mut self, index: usize, t: f32, outbox: &mut Outbox) {
         let t = t.clamp(0.0, 1.0);
         match index {
             Layout::MIX_LIVE => {
@@ -6089,7 +6090,7 @@ impl NativeModel {
         }
         self.mark_dirty();
     }
-    fn apply_mix_pad(&mut self, index: usize, py: i32, outbox: &mut Outbox) {
+    pub(in crate::model) fn apply_mix_pad(&mut self, index: usize, py: i32, outbox: &mut Outbox) {
         if index >= 16 || self.phrases[index].empty {
             return;
         }
@@ -6103,10 +6104,10 @@ impl NativeModel {
         self.status_line = format!("{} {:.1}", phrases::pad_label(index), gain);
         self.mark_dirty();
     }
-    fn push_voice_fx(&mut self, name: &str, value: f32, outbox: &mut Outbox) {
+    pub(in crate::model) fn push_voice_fx(&mut self, name: &str, value: f32, outbox: &mut Outbox) {
         self.push_scoped_voice_fx(name, value, outbox);
     }
-    fn nudge_vibrato_depth(&mut self, delta_semis: f32, outbox: &mut Outbox) {
+    pub(in crate::model) fn nudge_vibrato_depth(&mut self, delta_semis: f32, outbox: &mut Outbox) {
         self.vibrato_depth = (self.vibrato_depth + delta_semis).clamp(0.0, 2.0);
         outbox.synth("vibrato_depth", self.vibrato_depth / 2.0);
         // Tk: bumping depth with wheel-gate off arms always-on so it is audible.
@@ -6117,7 +6118,7 @@ impl NativeModel {
         self.status_line = format!("vib depth {:.2} st", self.vibrato_depth);
         self.mark_dirty();
     }
-    fn nudge_vibrato_rate(&mut self, delta_hz: f32, outbox: &mut Outbox) {
+    pub(in crate::model) fn nudge_vibrato_rate(&mut self, delta_hz: f32, outbox: &mut Outbox) {
         self.vibrato_rate = (self.vibrato_rate + delta_hz).clamp(1.0, 9.0);
         outbox.synth(
             "vibrato_rate",
@@ -6126,7 +6127,7 @@ impl NativeModel {
         self.status_line = format!("vib rate {:.1} Hz", self.vibrato_rate);
         self.mark_dirty();
     }
-    fn toggle_vibrato_always(&mut self, outbox: &mut Outbox) {
+    pub(in crate::model) fn toggle_vibrato_always(&mut self, outbox: &mut Outbox) {
         self.vibrato_always = if self.vibrato_always > 0.01 { 0.0 } else { 1.0 };
         outbox.synth("vibrato_always", self.vibrato_always);
         self.status_line = if self.vibrato_always > 0.01 {
@@ -6136,7 +6137,7 @@ impl NativeModel {
         };
         self.mark_dirty();
     }
-    fn restore_borrowed_vibrato(&mut self, outbox: &mut Outbox) {
+    pub(in crate::model) fn restore_borrowed_vibrato(&mut self, outbox: &mut Outbox) {
         if !self.kaoss_vib_borrowed {
             return;
         }
@@ -6146,7 +6147,7 @@ impl NativeModel {
         self.kaoss_vib_borrowed = false;
         self.push_vibrato_params(outbox);
     }
-    fn push_vibrato_params(&self, outbox: &mut Outbox) {
+    pub(in crate::model) fn push_vibrato_params(&self, outbox: &mut Outbox) {
         outbox.synth("vibrato_always", self.vibrato_always);
         outbox.synth("vibrato_depth", self.vibrato_depth / 2.0);
         outbox.synth(
@@ -6154,7 +6155,7 @@ impl NativeModel {
             ((self.vibrato_rate - 1.0) / 8.0).clamp(0.0, 1.0),
         );
     }
-    fn tap_ui(&mut self, slot: usize, id: i32, gesture: u32, px: i32, py: i32) {
+    pub(in crate::model) fn tap_ui(&mut self, slot: usize, id: i32, gesture: u32, px: i32, py: i32) {
         self.fingers[slot] = Finger {
             active: true,
             id,
@@ -6167,7 +6168,7 @@ impl NativeModel {
             gate_on: false,
         };
     }
-    fn emit_gesture_cc(&mut self, cc: u8, value: u8, outbox: &mut Outbox) {
+    pub(in crate::model) fn emit_gesture_cc(&mut self, cc: u8, value: u8, outbox: &mut Outbox) {
         if !self.kaoss_out.includes_usb() {
             return;
         }
@@ -6186,7 +6187,7 @@ impl NativeModel {
             Some(u16::from(value)),
         );
     }
-    fn emit_gesture_pressure(&mut self, value: u8, outbox: &mut Outbox) {
+    pub(in crate::model) fn emit_gesture_pressure(&mut self, value: u8, outbox: &mut Outbox) {
         if !self.kaoss_out.includes_usb() {
             return;
         }
@@ -6204,7 +6205,7 @@ impl NativeModel {
             Some(u16::from(value)),
         );
     }
-    fn apply_named_param(&mut self, name: &str, value: f32, outbox: &mut Outbox) {
+    pub(in crate::model) fn apply_named_param(&mut self, name: &str, value: f32, outbox: &mut Outbox) {
         let mut v = value.clamp(0.0, 1.0);
         // Kaoss delay time / flanger rate snap to beat divisions from transport BPM.
         if name == "delay_time" {
@@ -6236,7 +6237,7 @@ impl NativeModel {
             }
         }
     }
-    fn emit_expr_wheel(&mut self, wheel: u16, outbox: &mut Outbox) {
+    pub(in crate::model) fn emit_expr_wheel(&mut self, wheel: u16, outbox: &mut Outbox) {
         let mut mask = 0u16;
         if self.kaoss_out.includes_usb() {
             mask |= 1u16 << (self.kaoss_channel & 0x0f);
@@ -6257,7 +6258,7 @@ impl NativeModel {
             self.kaoss_expr_wheel[ch as usize] = wheel;
         }
     }
-    fn apply_fx_mix_sextet(&mut self, voice: [f32; 6], drum: [f32; 6], outbox: &mut Outbox) {
+    pub(in crate::model) fn apply_fx_mix_sextet(&mut self, voice: [f32; 6], drum: [f32; 6], outbox: &mut Outbox) {
         for i in 0..6 {
             let live_changed =
                 self.fx_voice_scope.includes_live() && (self.fx_voice[i] - voice[i]).abs() > 0.0005;
@@ -6278,7 +6279,7 @@ impl NativeModel {
             }
         }
     }
-    fn voice_fx_slider_index(name: &str) -> Option<usize> {
+    pub(in crate::model) fn voice_fx_slider_index(name: &str) -> Option<usize> {
         match name {
             "drive" => Some(0),
             "delay_mix" => Some(1),
@@ -6289,7 +6290,7 @@ impl NativeModel {
             _ => None,
         }
     }
-    fn is_pad_fx_param(name: &str) -> bool {
+    pub(in crate::model) fn is_pad_fx_param(name: &str) -> bool {
         matches!(
             name,
             "drive"
@@ -6310,7 +6311,7 @@ impl NativeModel {
         let deg = c4_note.saturating_sub(Layout::SYNTH_KEY_BASE);
         self.synth_key_base().saturating_add(deg).min(127)
     }
-    fn nudge_synth_octave(&mut self, delta: i8) {
+    pub(in crate::model) fn nudge_synth_octave(&mut self, delta: i8) {
         let next =
             (self.synth_octave + delta).clamp(Layout::SYNTH_OCTAVE_MIN, Layout::SYNTH_OCTAVE_MAX);
         if next == self.synth_octave {
@@ -6320,11 +6321,11 @@ impl NativeModel {
         self.status_line = format!("keyboard {}", Self::c_note_label(self.synth_key_base()));
         self.mark_dirty();
     }
-    fn c_note_label(midi: u8) -> String {
+    pub(in crate::model) fn c_note_label(midi: u8) -> String {
         let octave = (midi as i32 / 12) - 1;
         format!("C{octave}")
     }
-    fn open_synth_pick(&mut self, pick_a: bool) {
+    pub(in crate::model) fn open_synth_pick(&mut self, pick_a: bool) {
         self.synth_vib_open = false;
         self.synth_pick_a = Some(pick_a);
         self.synth_pick_scroll = 0;
@@ -6334,7 +6335,7 @@ impl NativeModel {
             "pick wave B · drag to scroll".into()
         };
     }
-    fn open_vib_menu(&mut self) {
+    pub(in crate::model) fn open_vib_menu(&mut self) {
         self.synth_pick_a = None;
         self.synth_vib_open = true;
         self.status_line = format!(
@@ -6349,10 +6350,10 @@ impl NativeModel {
         );
         self.mark_dirty();
     }
-    fn home_grid(&self) -> crate::scroll::GridScroll {
+    pub(in crate::model) fn home_grid(&self) -> crate::scroll::GridScroll {
         self.layout.home_grid_for(self.home_tile_order.len())
     }
-    fn reorder_home_tile(&mut self, from: usize, to: usize) {
+    pub(in crate::model) fn reorder_home_tile(&mut self, from: usize, to: usize) {
         let len = self.home_tile_order.len();
         if from >= len || to >= len || from == to {
             return;
@@ -6367,7 +6368,7 @@ impl NativeModel {
             to + 1
         );
     }
-    fn scroll_offset(&self, kind: ScrollKind) -> i32 {
+    pub(in crate::model) fn scroll_offset(&self, kind: ScrollKind) -> i32 {
         match kind {
             ScrollKind::SynthMorphPick => self.synth_pick_scroll,
             ScrollKind::KaossPicker => self.kaoss_picker_scroll,
@@ -6378,7 +6379,7 @@ impl NativeModel {
             ScrollKind::SettingsPicker => self.settings_picker_scroll,
         }
     }
-    fn set_scroll_offset(&mut self, kind: ScrollKind, value: i32) {
+    pub(in crate::model) fn set_scroll_offset(&mut self, kind: ScrollKind, value: i32) {
         match kind {
             ScrollKind::SynthMorphPick => {
                 let grid = self.layout.synth_voice_grid(self.wave_names.len());
@@ -6424,7 +6425,7 @@ impl NativeModel {
         }
         self.mark_dirty();
     }
-    fn apply_scroll_drag(
+    pub(in crate::model) fn apply_scroll_drag(
         &mut self,
         kind: ScrollKind,
         start_py: i32,
@@ -6457,7 +6458,7 @@ impl NativeModel {
             }
         }
     }
-    fn resolve_scroll_tap(&mut self, kind: ScrollKind, px: i32, py: i32, outbox: &mut Outbox) {
+    pub(in crate::model) fn resolve_scroll_tap(&mut self, kind: ScrollKind, px: i32, py: i32, outbox: &mut Outbox) {
         match kind {
             ScrollKind::SynthMorphPick => {
                 let grid = self.layout.synth_voice_grid(self.wave_names.len());
@@ -6529,7 +6530,7 @@ impl NativeModel {
             }
         }
     }
-    fn save_voice_as(&mut self, outbox: &mut Outbox) {
+    pub(in crate::model) fn save_voice_as(&mut self, outbox: &mut Outbox) {
         self.ensure_library_loaded();
         let name_a = self
             .wave_names
@@ -6610,7 +6611,7 @@ impl NativeModel {
             }
         }
     }
-    fn swap_morph_pair(&mut self, outbox: &mut Outbox) {
+    pub(in crate::model) fn swap_morph_pair(&mut self, outbox: &mut Outbox) {
         std::mem::swap(&mut self.morph_a, &mut self.morph_b);
         self.synth_params[0] = 1.0 - self.synth_params[0];
         outbox.morph_pair(self.morph_a, self.morph_b);
@@ -6623,7 +6624,7 @@ impl NativeModel {
             self.wave_label(self.morph_b)
         );
     }
-    fn assign_morph_endpoint(&mut self, index: usize, outbox: &mut Outbox) {
+    pub(in crate::model) fn assign_morph_endpoint(&mut self, index: usize, outbox: &mut Outbox) {
         if index >= self.wave_names.len() {
             return;
         }
@@ -6642,7 +6643,7 @@ impl NativeModel {
             self.wave_label(index as u16)
         );
     }
-    fn load_preset(&mut self, index: usize, outbox: &mut Outbox) {
+    pub(in crate::model) fn load_preset(&mut self, index: usize, outbox: &mut Outbox) {
         self.preset_selected = index.min(7);
         let dir = presets::presets_dir_from_env();
         let Some(p) = presets::load_slot(&dir, self.preset_selected) else {
@@ -6676,7 +6677,7 @@ impl NativeModel {
             self.status_line = format!("loaded {}", p.name);
         }
     }
-    fn apply_preset_drum_repeat(&mut self, p: &PresetSnapshot, outbox: &mut Outbox) {
+    pub(in crate::model) fn apply_preset_drum_repeat(&mut self, p: &PresetSnapshot, outbox: &mut Outbox) {
         if p.drum_repeat.is_none() && p.drum_repeat_lock.is_none() {
             return;
         }
@@ -6694,7 +6695,7 @@ impl NativeModel {
         self.sync_drum_repeat_map(outbox);
         self.mark_dirty();
     }
-    fn apply_preset_phrases(
+    pub(in crate::model) fn apply_preset_phrases(
         &mut self,
         files: &[Option<phrases::PhraseFile>],
         bpm: f32,
@@ -6710,7 +6711,7 @@ impl NativeModel {
             self.send_phrase_clip(slot, outbox);
         }
     }
-    fn save_preset(&mut self, index: usize) {
+    pub(in crate::model) fn save_preset(&mut self, index: usize) {
         let index = index.min(7);
         let dir = presets::presets_dir_from_env();
         let name = presets::load_slot(&dir, index)
@@ -6744,7 +6745,7 @@ impl NativeModel {
             self.status_line = "preset save failed".into();
         }
     }
-    fn delete_preset(&mut self, index: usize) {
+    pub(in crate::model) fn delete_preset(&mut self, index: usize) {
         let dir = presets::presets_dir_from_env();
         let index = index.min(7);
         if presets::delete_slot(&dir, index) {
@@ -6754,7 +6755,7 @@ impl NativeModel {
             self.status_line = "preset delete failed".into();
         }
     }
-    fn factory_reset_synth(&mut self, outbox: &mut Outbox) {
+    pub(in crate::model) fn factory_reset_synth(&mut self, outbox: &mut Outbox) {
         self.synth_params = [0.5, 0.5, 0.8, 0.05, 0.3];
         self.env_decay = 0.35;
         self.env_sustain = 1.0;
@@ -6786,7 +6787,7 @@ impl NativeModel {
         self.status_line = "synth factory defaults".into();
         self.mark_dirty();
     }
-    fn open_pad_name(&mut self) {
+    pub(in crate::model) fn open_pad_name(&mut self) {
         if !self.pads_edit {
             self.status_line = "switch to EDIT first".into();
             return;
@@ -6801,7 +6802,7 @@ impl NativeModel {
         self.status_line = format!("name {}", phrases::pad_label(index));
         self.mark_dirty();
     }
-    fn type_pad_name(&mut self, index: u8) {
+    pub(in crate::model) fn type_pad_name(&mut self, index: u8) {
         let label = crate::layout::fm_name_key_label(index as usize);
         match label {
             "DEL" => {
@@ -6824,7 +6825,7 @@ impl NativeModel {
         }
         self.mark_dirty();
     }
-    fn commit_pad_name(&mut self) {
+    pub(in crate::model) fn commit_pad_name(&mut self) {
         let index = self.pads_selected.min(15);
         if self.phrases[index].empty {
             self.pad_name_open = false;
@@ -6839,7 +6840,7 @@ impl NativeModel {
         self.status_line = phrases::pad_title(index, &self.phrases[index]);
         self.mark_dirty();
     }
-    fn hit_chords_overlay(&self, px: i32, py: i32) -> Hit {
+    pub(in crate::model) fn hit_chords_overlay(&self, px: i32, py: i32) -> Hit {
         if self.layout.chords_overlay_close().contains(px, py) {
             return Hit::ChordsOverlayClose;
         }
@@ -6867,7 +6868,7 @@ impl NativeModel {
         }
         Hit::ChordsOverlayClose
     }
-    fn chords_press_button(
+    pub(in crate::model) fn chords_press_button(
         &mut self,
         gesture: u32,
         col: usize,
@@ -6886,7 +6887,7 @@ impl NativeModel {
         }
         self.chords_sync_from_held(outbox);
     }
-    fn chords_release_button(
+    pub(in crate::model) fn chords_release_button(
         &mut self,
         gesture: u32,
         _col: usize,
@@ -6918,7 +6919,7 @@ impl NativeModel {
             self.chords_block_off(outbox);
         }
     }
-    fn chords_contact_held(&self) -> bool {
+    pub(in crate::model) fn chords_contact_held(&self) -> bool {
         self.chords_held.iter().any(|(g, _, _)| g.is_some())
             || self.fingers.iter().any(|f| {
                 f.active
@@ -6928,22 +6929,22 @@ impl NativeModel {
                     )
             })
     }
-    fn chords_held_list(&self) -> Vec<(usize, QualityRow)> {
+    pub(in crate::model) fn chords_held_list(&self) -> Vec<(usize, QualityRow)> {
         self.chords_held
             .iter()
             .filter_map(|(g, col, row)| g.map(|_| (*col, *row)))
             .collect()
     }
-    fn chords_current_is_combo(&self) -> bool {
+    pub(in crate::model) fn chords_current_is_combo(&self) -> bool {
         self.chords_current.map(chords::is_combo).unwrap_or(false)
     }
-    fn chords_held_is_subset_of_current(&self) -> bool {
+    pub(in crate::model) fn chords_held_is_subset_of_current(&self) -> bool {
         let Some(spec) = self.chords_current else {
             return false;
         };
         chords::held_is_subset_of(&self.chords_held_list(), spec)
     }
-    fn tick_chords_combo_grace(&mut self, dt: f32, outbox: &mut Outbox) {
+    pub(in crate::model) fn tick_chords_combo_grace(&mut self, dt: f32, outbox: &mut Outbox) {
         if self.chords_combo_grace <= 0.0 {
             return;
         }
@@ -6964,13 +6965,13 @@ impl NativeModel {
         }
         self.chords_held_list()
     }
-    fn chords_sync_from_held(&mut self, outbox: &mut Outbox) {
+    pub(in crate::model) fn chords_sync_from_held(&mut self, outbox: &mut Outbox) {
         let held = self.chords_held_list();
         if let Some(spec) = chords::resolve_held(&held) {
             self.chords_select(spec, true, outbox);
         }
     }
-    fn chords_fingered_edge(&mut self, channel: u8, note: u8, on: bool, outbox: &mut Outbox) {
+    pub(in crate::model) fn chords_fingered_edge(&mut self, channel: u8, note: u8, on: bool, outbox: &mut Outbox) {
         if self.mode != UiMode::Chords || channel == DRUM_CHANNEL {
             return;
         }
@@ -6988,7 +6989,7 @@ impl NativeModel {
             self.chords_fingered.retain(|n| *n != note);
         }
     }
-    fn chords_select(&mut self, spec: ChordSpec, play_block: bool, outbox: &mut Outbox) {
+    pub(in crate::model) fn chords_select(&mut self, spec: ChordSpec, play_block: bool, outbox: &mut Outbox) {
         self.chords_combo_grace = 0.0;
         self.chords_current = Some(spec);
         self.status_line = spec.name();
@@ -6996,7 +6997,7 @@ impl NativeModel {
             self.chords_block_on(spec, outbox);
         }
     }
-    fn chords_block_on(&mut self, spec: ChordSpec, outbox: &mut Outbox) {
+    pub(in crate::model) fn chords_block_on(&mut self, spec: ChordSpec, outbox: &mut Outbox) {
         self.chords_block_off(outbox);
         let base = chords::block_base_for_octave(self.chords_octave);
         let notes = spec.block_notes_at(base);
@@ -7005,7 +7006,7 @@ impl NativeModel {
             self.chords_note_on(note, 110, outbox);
         }
     }
-    fn set_chords_key(&mut self, new_key: u8, outbox: &mut Outbox) {
+    pub(in crate::model) fn set_chords_key(&mut self, new_key: u8, outbox: &mut Outbox) {
         let new_key = new_key.min(11);
         let old_key = self.chords_key;
         if new_key == old_key {
@@ -7041,14 +7042,14 @@ impl NativeModel {
             self.chords_strum_to(y, outbox);
         }
     }
-    fn chords_block_off(&mut self, outbox: &mut Outbox) {
+    pub(in crate::model) fn chords_block_off(&mut self, outbox: &mut Outbox) {
         let notes = self.chords_block;
         self.chords_block = [None; 4];
         for note in notes.into_iter().flatten() {
             self.chords_release_if_free(note, outbox);
         }
     }
-    fn nudge_chords_octave(&mut self, delta: i8, outbox: &mut Outbox) {
+    pub(in crate::model) fn nudge_chords_octave(&mut self, delta: i8, outbox: &mut Outbox) {
         let next = (self.chords_octave + delta).clamp(chords::OCTAVE_MIN, chords::OCTAVE_MAX);
         if next == self.chords_octave {
             return;
@@ -7074,7 +7075,7 @@ impl NativeModel {
             self.chords_strum_to(y, outbox);
         }
     }
-    fn chords_strum_to(&mut self, y: f32, outbox: &mut Outbox) {
+    pub(in crate::model) fn chords_strum_to(&mut self, y: f32, outbox: &mut Outbox) {
         let Some(spec) = self.chords_current else {
             return;
         };
@@ -7090,18 +7091,18 @@ impl NativeModel {
         self.chords_strum_note = Some(note);
         self.chords_note_on(note, 118, outbox);
     }
-    fn chords_strum_off(&mut self, outbox: &mut Outbox) {
+    pub(in crate::model) fn chords_strum_off(&mut self, outbox: &mut Outbox) {
         if let Some(note) = self.chords_strum_note.take() {
             self.chords_release_if_free(note, outbox);
         }
     }
-    fn chords_release_if_free(&mut self, note: u8, outbox: &mut Outbox) {
+    pub(in crate::model) fn chords_release_if_free(&mut self, note: u8, outbox: &mut Outbox) {
         if self.chords_block.contains(&Some(note)) || self.chords_strum_note == Some(note) {
             return;
         }
         self.chords_note_off(note, outbox);
     }
-    fn chords_palette_tap(&mut self, slot: usize, outbox: &mut Outbox) {
+    pub(in crate::model) fn chords_palette_tap(&mut self, slot: usize, outbox: &mut Outbox) {
         if slot >= PALETTE_SLOTS {
             return;
         }
@@ -7121,12 +7122,12 @@ impl NativeModel {
             self.status_line = format!("palette {} ← {}", slot + 1, spec.name());
         }
     }
-    fn chords_palette_press(&mut self, slot: usize, outbox: &mut Outbox) {
+    pub(in crate::model) fn chords_palette_press(&mut self, slot: usize, outbox: &mut Outbox) {
         if let Some(spec) = self.chords_palette.get(slot).copied().flatten() {
             self.chords_select(spec, true, outbox);
         }
     }
-    fn chords_palette_release(&mut self, outbox: &mut Outbox) {
+    pub(in crate::model) fn chords_palette_release(&mut self, outbox: &mut Outbox) {
         if self.chords_hold {
             // Latch like the Omnichord memory / grid HOLD path.
             return;
@@ -7135,7 +7136,7 @@ impl NativeModel {
             self.chords_block_off(outbox);
         }
     }
-    fn load_changes(&mut self, index: usize) {
+    pub(in crate::model) fn load_changes(&mut self, index: usize) {
         let Some(prog) = chords::PROGRESSIONS.get(index) else {
             return;
         };
@@ -7148,7 +7149,7 @@ impl NativeModel {
         );
         self.mark_dirty();
     }
-    fn chords_note_on(&mut self, note: u8, vel: u8, outbox: &mut Outbox) {
+    pub(in crate::model) fn chords_note_on(&mut self, note: u8, vel: u8, outbox: &mut Outbox) {
         if self.chords_out.includes_local() {
             outbox.note_on(0, note, vel);
         }
@@ -7158,7 +7159,7 @@ impl NativeModel {
         self.seq.push_note(true, 0, note, vel);
         self.push_pad_rec(true, 0, note, vel);
     }
-    fn chords_note_off(&mut self, note: u8, outbox: &mut Outbox) {
+    pub(in crate::model) fn chords_note_off(&mut self, note: u8, outbox: &mut Outbox) {
         if self.chords_out.includes_local() {
             outbox.note_off(0, note);
         }
@@ -7198,7 +7199,7 @@ impl NativeModel {
             .to_string();
         self.mark_dirty();
     }
-    fn apply_song_file_tempo(&mut self, path: &std::path::Path, outbox: &mut Outbox) {
+    pub(in crate::model) fn apply_song_file_tempo(&mut self, path: &std::path::Path, outbox: &mut Outbox) {
         let Some(bpm) = songs::load_smf_bpm(path) else {
             return;
         };
@@ -7234,7 +7235,7 @@ impl NativeModel {
             path.file_name().and_then(|n| n.to_str()).unwrap_or("song")
         );
     }
-    fn arm_song_viz(
+    pub(in crate::model) fn arm_song_viz(
         &mut self,
         path: &std::path::Path,
         events: &[WireClipEvent],
@@ -7249,7 +7250,7 @@ impl NativeModel {
             .replace('-', " ")
             .replace('_', " ");
     }
-    fn load_selected_song_viz(&mut self) -> bool {
+    pub(in crate::model) fn load_selected_song_viz(&mut self) -> bool {
         let Some(path) = self.song_files.get(self.song_selected).cloned() else {
             return false;
         };
@@ -7276,7 +7277,7 @@ impl NativeModel {
         self.status_line = "song visualizer".into();
         self.mark_dirty();
     }
-    fn close_song_viz(&mut self) {
+    pub(in crate::model) fn close_song_viz(&mut self) {
         self.song_viz_open = false;
         self.status_line = if self.song_playing {
             "song playing".into()
@@ -7285,7 +7286,7 @@ impl NativeModel {
         };
         self.mark_dirty();
     }
-    fn start_song_clock(&mut self) {
+    pub(in crate::model) fn start_song_clock(&mut self) {
         self.song_elapsed_ticks = 0.0;
         self.song_origin = Some(Instant::now() + self.song_launch_delay());
     }
@@ -7294,7 +7295,7 @@ impl NativeModel {
         self.song_origin = None;
         self.song_elapsed_ticks = 0.0;
     }
-    fn song_launch_delay(&self) -> Duration {
+    pub(in crate::model) fn song_launch_delay(&self) -> Duration {
         match self.clip_quantize {
             ClipQuantize::Off => Duration::ZERO,
             q => {
@@ -7316,7 +7317,7 @@ impl NativeModel {
             }
         }
     }
-    fn tick_song_playhead(&mut self, dt: f32) {
+    pub(in crate::model) fn tick_song_playhead(&mut self, dt: f32) {
         let _ = dt;
         if !self.song_playing {
             return;
@@ -7352,7 +7353,7 @@ impl NativeModel {
     pub fn song_playhead_tick(&self) -> u32 {
         self.song_elapsed_ticks.max(0.0) as u32
     }
-    fn paint_cells(&mut self) {
+    pub(in crate::model) fn paint_cells(&mut self) {
         let t = self.kaoss_viz_time;
         let mut finger_buf = [(0.0_f32, 0.0_f32); MAX_FINGERS];
         let n = self.copy_kaoss_fingers(&mut finger_buf);
@@ -7378,7 +7379,7 @@ impl NativeModel {
     }
 }
 
-fn downsample_wave(src: &[f32], dst: &mut [f32]) {
+pub(in crate::model) fn downsample_wave(src: &[f32], dst: &mut [f32]) {
     let points = dst.len();
     if points == 0 || src.is_empty() {
         return;

@@ -1,35 +1,9 @@
 //! Sequencer surface.
 
-use super::{
-    clean_fm_patch_name, Finger, FmUndo, KaossFxReleaseTail, KaossFxSpring, NativeModel,
-};
-use crate::arp::ArpUi;
-use crate::chords::{self, ChordSpec, Overlay as ChordsOverlay, QualityRow, PALETTE_SLOTS};
-use crate::client::Outbox;
-use crate::font::FontStyle;
-use crate::host::{self, HostTask};
-use crate::kaoss_ui::{self, KaossPicker, KaossProgramFilter, KAOSS_PROGRAMS};
-use crate::layout::{Hit, Layout, Rect, Surface, NAV_H, SCREEN_H};
-use crate::mode::UiMode;
-use crate::phrases::{self, PhrasePad};
-use crate::presets::{self, PresetSnapshot};
-use crate::screensaver;
-use crate::scroll::{self, ScrollCoast, ScrollEnd, ScrollGesture, ScrollKind, ScrollPhase, TOUCH_SCROLL_THRESH_PX};
-use crate::seq::{SeqAction, SeqModel, SEQ_CLIP_SLOT, SEQ_DRUM_MIX_SLOT, SEQ_KAOSS_MIX_SLOT};
-use crate::session::{self, ClipQuantize, OutMode, SessionState};
-use crate::song_viz::{self, VizNote};
-use crate::songs::{self, SONG_CLIP_SLOT};
-use crate::voice_bake;
-use crate::waves;
-use jambox_core::{drum_model_for_note, hw_repeat_owner, kaoss_scale, note_at_x, scale_notes, stick_note_x, tempo_fx_delay_unit, tempo_fx_flanger_rate_unit, tempo_fx_grid_label, tempo_fx_tone_lfo_unit, velocity_at_y, DrumKit, DrumMacros, DrumModel, DRUM_MODEL_COUNT, DRUM_PREVIEW_SAMPLES, DRUM_PREVIEW_SR};
-use jambox_protocol::{AudioDevicesReply, MidiNotice, MidiPortsReply, RepeatDivision, RepeatPhase, StatusReply, TouchPhase, WireClipEvent, WireClipVoice};
-use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, TryRecvError};
-use std::time::{Duration, Instant};
-
+use super::*;
 
 impl NativeModel {
-    fn leave_seq_grid_if_disallowed(&mut self, outbox: &mut Outbox) {
+    pub(in crate::model) fn leave_seq_grid_if_disallowed(&mut self, outbox: &mut Outbox) {
         if self.mode != UiMode::SeqGrid || self.seq.backbone_grid_allowed() {
             return;
         }
@@ -41,7 +15,7 @@ impl NativeModel {
         self.status_line = self.seq.status.clone();
         self.mark_dirty();
     }
-    fn dump_seq_take(&mut self) {
+    pub(in crate::model) fn dump_seq_take(&mut self) {
         let path = crate::paths::data_root().join("takes").join("seq_dump.json");
         let state = format!("{:?}", self.seq.state);
         let recording = self.seq.is_recording();
@@ -71,7 +45,7 @@ impl NativeModel {
         }
         self.mark_dirty();
     }
-    fn arm_seq_to_pad(&mut self, outbox: &mut Outbox) {
+    pub(in crate::model) fn arm_seq_to_pad(&mut self, outbox: &mut Outbox) {
         if self.seq.snapshot().is_none() {
             self.status_line = "SEQ empty — nothing to assign".into();
             self.seq_to_pad_armed = false;
@@ -84,7 +58,7 @@ impl NativeModel {
         self.show_pads_edit_chrome();
         self.status_line = "→PAD armed — tap a pad slot".into();
     }
-    fn finish_seq_to_pad(&mut self, index: usize, outbox: &mut Outbox) {
+    pub(in crate::model) fn finish_seq_to_pad(&mut self, index: usize, outbox: &mut Outbox) {
         self.seq_to_pad_armed = false;
         let Some((events, length_ticks, _)) = self.seq.snapshot() else {
             self.status_line = "SEQ empty".into();
@@ -110,7 +84,7 @@ impl NativeModel {
         self.status_line = format!("{} ← SEQ", phrases::pad_title(index, &self.phrases[index]));
         self.push_log(format!("seq→pad {}", phrases::pad_label(index)));
     }
-    fn sync_seq_clip_fx(&self, outbox: &mut Outbox) {
+    pub(in crate::model) fn sync_seq_clip_fx(&self, outbox: &mut Outbox) {
         for (i, name) in Self::FX_PARAM_NAMES.iter().enumerate() {
             outbox.fx_clip(SEQ_CLIP_SLOT, name, self.fx_seq[i]);
         }
@@ -118,7 +92,7 @@ impl NativeModel {
             outbox.fx_clip(SEQ_CLIP_SLOT, "flanger_rate", self.fx_flanger_rate);
         }
     }
-    fn apply_seq_action(&mut self, action: SeqAction, outbox: &mut Outbox) {
+    pub(in crate::model) fn apply_seq_action(&mut self, action: SeqAction, outbox: &mut Outbox) {
         match action {
             SeqAction::None => {}
             SeqAction::CueBeep(enabled) => {

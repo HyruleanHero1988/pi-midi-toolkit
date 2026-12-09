@@ -1,35 +1,9 @@
 //! Kaoss pad surface.
 
-use super::{
-    clean_fm_patch_name, Finger, FmUndo, KaossFxReleaseTail, KaossFxSpring, NativeModel,
-};
-use crate::arp::ArpUi;
-use crate::chords::{self, ChordSpec, Overlay as ChordsOverlay, QualityRow, PALETTE_SLOTS};
-use crate::client::Outbox;
-use crate::font::FontStyle;
-use crate::host::{self, HostTask};
-use crate::kaoss_ui::{self, KaossPicker, KaossProgramFilter, KAOSS_PROGRAMS};
-use crate::layout::{Hit, Layout, Rect, Surface, NAV_H, SCREEN_H};
-use crate::mode::UiMode;
-use crate::phrases::{self, PhrasePad};
-use crate::presets::{self, PresetSnapshot};
-use crate::screensaver;
-use crate::scroll::{self, ScrollCoast, ScrollEnd, ScrollGesture, ScrollKind, ScrollPhase, TOUCH_SCROLL_THRESH_PX};
-use crate::seq::{SeqAction, SeqModel, SEQ_CLIP_SLOT, SEQ_DRUM_MIX_SLOT, SEQ_KAOSS_MIX_SLOT};
-use crate::session::{self, ClipQuantize, OutMode, SessionState};
-use crate::song_viz::{self, VizNote};
-use crate::songs::{self, SONG_CLIP_SLOT};
-use crate::voice_bake;
-use crate::waves;
-use jambox_core::{drum_model_for_note, hw_repeat_owner, kaoss_scale, note_at_x, scale_notes, stick_note_x, tempo_fx_delay_unit, tempo_fx_flanger_rate_unit, tempo_fx_grid_label, tempo_fx_tone_lfo_unit, velocity_at_y, DrumKit, DrumMacros, DrumModel, DRUM_MODEL_COUNT, DRUM_PREVIEW_SAMPLES, DRUM_PREVIEW_SR};
-use jambox_protocol::{AudioDevicesReply, MidiNotice, MidiPortsReply, RepeatDivision, RepeatPhase, StatusReply, TouchPhase, WireClipEvent, WireClipVoice};
-use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, TryRecvError};
-use std::time::{Duration, Instant};
-
+use super::*;
 
 impl NativeModel {
-    fn leave_kaoss_mode(&mut self, outbox: &mut Outbox) {
+    pub(in crate::model) fn leave_kaoss_mode(&mut self, outbox: &mut Outbox) {
         self.kaoss_settings_open = false;
         self.kaoss_color_picker_open = false;
         self.kaoss_bpm_open = false;
@@ -55,14 +29,14 @@ impl NativeModel {
         }
         self.restore_borrowed_vibrato(outbox);
     }
-    fn close_kaoss_settings(&mut self) {
+    pub(in crate::model) fn close_kaoss_settings(&mut self) {
         self.kaoss_settings_open = false;
         self.kaoss_settings_scroll = 0;
         self.scroll_coast = None;
         self.kaoss_color_picker_open = false;
         self.status_line.clear();
     }
-    fn open_kaoss_settings(&mut self) {
+    pub(in crate::model) fn open_kaoss_settings(&mut self) {
         if self.kaoss_settings_open {
             return;
         }
@@ -81,7 +55,7 @@ impl NativeModel {
         self.status_line = "KAOSS settings".into();
         self.mark_dirty();
     }
-    fn apply_kaoss_settings_control(&mut self, hit: Hit, outbox: &mut Outbox) {
+    pub(in crate::model) fn apply_kaoss_settings_control(&mut self, hit: Hit, outbox: &mut Outbox) {
         match hit {
             Hit::KaossWipeFx => self.wipe_kaoss_fx(outbox),
             Hit::KaossFxDest(index) => {
@@ -159,7 +133,7 @@ impl NativeModel {
             _ => {}
         }
     }
-    fn open_kaoss_bpm(&mut self) {
+    pub(in crate::model) fn open_kaoss_bpm(&mut self) {
         if self.kaoss_full {
             self.leave_kaoss_full();
         }
@@ -174,26 +148,26 @@ impl NativeModel {
         self.status_line = format!("tempo {:.0}", self.bpm);
         self.mark_dirty();
     }
-    fn close_kaoss_bpm(&mut self) {
+    pub(in crate::model) fn close_kaoss_bpm(&mut self) {
         self.kaoss_bpm_open = false;
         self.kaoss_bpm_numpad = false;
         self.kaoss_bpm_digits.clear();
         self.status_line.clear();
         self.mark_dirty();
     }
-    fn open_kaoss_bpm_numpad(&mut self) {
+    pub(in crate::model) fn open_kaoss_bpm_numpad(&mut self) {
         self.kaoss_bpm_numpad = true;
         self.kaoss_bpm_digits.clear();
         self.status_line.clear();
         self.mark_dirty();
     }
-    fn close_kaoss_bpm_numpad(&mut self) {
+    pub(in crate::model) fn close_kaoss_bpm_numpad(&mut self) {
         self.kaoss_bpm_numpad = false;
         self.kaoss_bpm_digits.clear();
         self.status_line = format!("tempo {:.0}", self.bpm);
         self.mark_dirty();
     }
-    fn open_kaoss_color_picker(&mut self) {
+    pub(in crate::model) fn open_kaoss_color_picker(&mut self) {
         self.kaoss_bpm_open = false;
         self.kaoss_bpm_numpad = false;
         self.kaoss_bpm_digits.clear();
@@ -201,7 +175,7 @@ impl NativeModel {
         self.status_line = "PAD COLOR".into();
         self.mark_dirty();
     }
-    fn close_kaoss_color_picker(&mut self) {
+    pub(in crate::model) fn close_kaoss_color_picker(&mut self) {
         self.kaoss_color_picker_open = false;
         self.status_line = "KAOSS settings".into();
     }
@@ -266,7 +240,7 @@ impl NativeModel {
             0.0
         }
     }
-    fn push_kaoss_y_range(&self, outbox: &mut Outbox) {
+    pub(in crate::model) fn push_kaoss_y_range(&self, outbox: &mut Outbox) {
         let (lo, hi) = self.kaoss_y_vel;
         // Unit tests run in parallel in one process; keep the shared globals at
         // their defaults there (jambox-core tests the mapping itself).
@@ -280,7 +254,7 @@ impl NativeModel {
     pub fn kaoss_y_vel_label(&self) -> String {
         format!("Y VEL {}-{}", self.kaoss_y_vel.0, self.kaoss_y_vel.1)
     }
-    fn cycle_kaoss_punch_link(&mut self) {
+    pub(in crate::model) fn cycle_kaoss_punch_link(&mut self) {
         let next = match self.kaoss_punch_link {
             None => Some(0),
             Some(i) if i + 1 < Layout::PUNCH_PAD_COUNT => Some(i + 1),
@@ -297,7 +271,7 @@ impl NativeModel {
         };
         self.mark_dirty();
     }
-    fn begin_kaoss_punch_strip(&mut self, index: usize, py: i32, outbox: &mut Outbox) {
+    pub(in crate::model) fn begin_kaoss_punch_strip(&mut self, index: usize, py: i32, outbox: &mut Outbox) {
         if index >= Layout::PUNCH_PAD_COUNT {
             return;
         }
@@ -315,14 +289,14 @@ impl NativeModel {
             amount * 100.0
         );
     }
-    fn move_kaoss_punch_strip(&mut self, index: usize, py: i32, outbox: &mut Outbox) {
+    pub(in crate::model) fn move_kaoss_punch_strip(&mut self, index: usize, py: i32, outbox: &mut Outbox) {
         if index >= Layout::PUNCH_PAD_COUNT {
             return;
         }
         let amount = self.layout.kaoss_punch_strip_amount(py);
         self.set_punch_amount_unit(index, amount, outbox);
     }
-    fn end_kaoss_punch_strip(&mut self, index: usize, outbox: &mut Outbox) {
+    pub(in crate::model) fn end_kaoss_punch_strip(&mut self, index: usize, outbox: &mut Outbox) {
         if index >= Layout::PUNCH_PAD_COUNT {
             return;
         }
@@ -339,7 +313,7 @@ impl NativeModel {
             self.mark_dirty();
         }
     }
-    fn apply_kaoss_punch_slot(&mut self, index: usize, amount: f32, outbox: &mut Outbox) {
+    pub(in crate::model) fn apply_kaoss_punch_slot(&mut self, index: usize, amount: f32, outbox: &mut Outbox) {
         if index >= Layout::PUNCH_PAD_COUNT {
             return;
         }
@@ -353,7 +327,7 @@ impl NativeModel {
         self.sync_punch_bank();
         self.push_kaoss_voice_punch_fx(index as u8, amount, outbox);
     }
-    fn apply_kaoss_punch_destroy(&mut self, name: &str, value: f32, outbox: &mut Outbox) {
+    pub(in crate::model) fn apply_kaoss_punch_destroy(&mut self, name: &str, value: f32, outbox: &mut Outbox) {
         let Some(index) = Self::punch_destroy_slot(name) else {
             return;
         };
@@ -374,7 +348,7 @@ impl NativeModel {
             amount * 100.0
         );
     }
-    fn apply_kaoss_isolator(&mut self, x: f32, outbox: &mut Outbox) {
+    pub(in crate::model) fn apply_kaoss_isolator(&mut self, x: f32, outbox: &mut Outbox) {
         let x = kaoss_ui::apply_center_deadzone(x, kaoss_ui::SWEEP_CENTER_DEADZONE);
         let (lpf, hpf) = if x < 0.5 {
             (((0.5 - x) * 2.0).clamp(0.0, 1.0), 0.0)
@@ -391,7 +365,7 @@ impl NativeModel {
             "ISOL open".into()
         };
     }
-    fn restore_kaoss_destroy_punch(&mut self, snap: KaossFxSpring, outbox: &mut Outbox) {
+    pub(in crate::model) fn restore_kaoss_destroy_punch(&mut self, snap: KaossFxSpring, outbox: &mut Outbox) {
         for i in 0..Layout::PUNCH_PAD_COUNT {
             let amount_changed = (self.punch_amount[i] - snap.punch_amount[i]).abs() > 0.001;
             let armed_changed = self.punch_armed[i] != snap.punch_armed[i];
@@ -410,7 +384,7 @@ impl NativeModel {
         self.sync_punch_bank();
         self.kaoss_destroy_punch_mask = 0;
     }
-    fn tap_kaoss_fav(&mut self, slot: usize, outbox: &mut Outbox) {
+    pub(in crate::model) fn tap_kaoss_fav(&mut self, slot: usize, outbox: &mut Outbox) {
         let slot = slot % kaoss_ui::KAOSS_FAV_SLOTS;
         let cur = self.kaoss_program as u16;
         match self.kaoss_prog_favs[slot] {
@@ -440,7 +414,7 @@ impl NativeModel {
             }
         }
     }
-    fn set_kaoss_program(&mut self, index: usize, outbox: &mut Outbox) {
+    pub(in crate::model) fn set_kaoss_program(&mut self, index: usize, outbox: &mut Outbox) {
         let prev = kaoss_ui::program(self.kaoss_program);
         let next_idx = index % KAOSS_PROGRAMS.len();
         let p = kaoss_ui::program(next_idx);
@@ -472,14 +446,14 @@ impl NativeModel {
         }
         self.mark_dirty();
     }
-    fn push_kaoss_voice_punch_fx(&self, slot: u8, amount: f32, outbox: &mut Outbox) {
+    pub(in crate::model) fn push_kaoss_voice_punch_fx(&self, slot: u8, amount: f32, outbox: &mut Outbox) {
         if self.kaoss_fx_target.includes_voice() {
             self.push_scoped_voice_punch_fx(slot, amount, outbox);
         } else {
             outbox.punch_fx(self.punch_source, slot, amount);
         }
     }
-    fn borrow_vibrato_for_kaoss(&mut self) {
+    pub(in crate::model) fn borrow_vibrato_for_kaoss(&mut self) {
         if self.kaoss_vib_borrowed {
             return;
         }
@@ -488,14 +462,14 @@ impl NativeModel {
         self.kaoss_vib_saved_always = self.vibrato_always;
         self.kaoss_vib_borrowed = true;
     }
-    fn sync_kaoss_prog_favs_layout(&mut self) {
+    pub(in crate::model) fn sync_kaoss_prog_favs_layout(&mut self) {
         if self.kaoss_full {
             return;
         }
         let show = matches!(self.kaoss_picker, Some(KaossPicker::Program));
         self.layout.apply_kaoss_prog_favs(show);
     }
-    fn toggle_kaoss_picker(&mut self, kind: KaossPicker) {
+    pub(in crate::model) fn toggle_kaoss_picker(&mut self, kind: KaossPicker) {
         self.kaoss_picker = match self.kaoss_picker {
             Some(open) if open == kind => None,
             _ => Some(kind),
@@ -512,7 +486,7 @@ impl NativeModel {
             };
         }
     }
-    fn apply_kaoss_picker(&mut self, index: usize, outbox: &mut Outbox) {
+    pub(in crate::model) fn apply_kaoss_picker(&mut self, index: usize, outbox: &mut Outbox) {
         let Some(kind) = self.kaoss_picker.take() else {
             return;
         };
@@ -565,7 +539,7 @@ impl NativeModel {
         }
         self.sync_kaoss_prog_favs_layout();
     }
-    fn push_kaoss_scale(&mut self, outbox: &mut Outbox) {
+    pub(in crate::model) fn push_kaoss_scale(&mut self, outbox: &mut Outbox) {
         outbox.kaoss_scale(
             self.kaoss_scale_index,
             self.kaoss_key,
@@ -577,14 +551,14 @@ impl NativeModel {
         // Whole-BPM steps so ±1 can land on 120 after coarse song tempos, etc.
         self.commit_kaoss_bpm(self.bpm.round() + delta, outbox);
     }
-    fn commit_kaoss_bpm(&mut self, bpm: f32, outbox: &mut Outbox) {
+    pub(in crate::model) fn commit_kaoss_bpm(&mut self, bpm: f32, outbox: &mut Outbox) {
         self.bpm = bpm.clamp(KAOSS_BPM_MIN, KAOSS_BPM_MAX);
         self.seq.bpm = self.bpm;
         outbox.tempo(self.bpm);
         self.status_line = format!("tempo {:.0}", self.bpm);
         self.mark_dirty();
     }
-    fn apply_kaoss_bpm_entry(&mut self, outbox: &mut Outbox) {
+    pub(in crate::model) fn apply_kaoss_bpm_entry(&mut self, outbox: &mut Outbox) {
         let parsed = self.kaoss_bpm_digits.parse::<f32>().ok();
         if let Some(bpm) = parsed {
             if (KAOSS_BPM_MIN..=KAOSS_BPM_MAX).contains(&bpm) {
@@ -597,7 +571,7 @@ impl NativeModel {
         self.status_line = format!("BPM {:.0}-{:.0}", KAOSS_BPM_MIN, KAOSS_BPM_MAX);
         self.mark_dirty();
     }
-    fn toggle_kaoss_hold(&mut self, outbox: &mut Outbox) {
+    pub(in crate::model) fn toggle_kaoss_hold(&mut self, outbox: &mut Outbox) {
         self.kaoss_hold = !self.kaoss_hold;
         if !self.kaoss_hold {
             if let Some(gesture) = self.kaoss_hold_gesture.take() {
@@ -617,7 +591,7 @@ impl NativeModel {
         }
         self.mark_dirty();
     }
-    fn toggle_kaoss_fx_hold(&mut self, outbox: &mut Outbox) {
+    pub(in crate::model) fn toggle_kaoss_fx_hold(&mut self, outbox: &mut Outbox) {
         self.kaoss_fx_hold = !self.kaoss_fx_hold;
         if !self.kaoss_fx_hold && !self.kaoss_touching && !self.kaoss_hold {
             let prog = kaoss_ui::program(self.kaoss_program);
@@ -630,13 +604,13 @@ impl NativeModel {
         };
         self.mark_dirty();
     }
-    fn kaoss_active_count(&self) -> usize {
+    pub(in crate::model) fn kaoss_active_count(&self) -> usize {
         self.fingers
             .iter()
             .filter(|f| f.active && f.surface == Surface::Kaoss)
             .count()
     }
-    fn reconcile_kaoss_from_fingers(&mut self, outbox: &mut Outbox) {
+    pub(in crate::model) fn reconcile_kaoss_from_fingers(&mut self, outbox: &mut Outbox) {
         let prog = kaoss_ui::program(self.kaoss_program);
         if !prog.note || kaoss_ui::gate(self.kaoss_gate).beats > 0.0 {
             return;
@@ -652,7 +626,7 @@ impl NativeModel {
             }
         }
     }
-    fn begin_kaoss_touch(&mut self, gesture: u32, x: f32, y: f32, outbox: &mut Outbox) {
+    pub(in crate::model) fn begin_kaoss_touch(&mut self, gesture: u32, x: f32, y: f32, outbox: &mut Outbox) {
         let x = self.kaoss_play_x(gesture, x);
         // Count excludes this contact only if it isn't registered yet — callers
         // always arm the Finger slot before invoking us, so subtract one.
@@ -713,7 +687,7 @@ impl NativeModel {
         }
         self.apply_kaoss_xy(prog, x, y, outbox);
     }
-    fn move_kaoss_touch(&mut self, gesture: u32, x: f32, y: f32, outbox: &mut Outbox) {
+    pub(in crate::model) fn move_kaoss_touch(&mut self, gesture: u32, x: f32, y: f32, outbox: &mut Outbox) {
         let x = self.kaoss_play_x(gesture, x);
         self.kaoss_latched_xy = (x, y);
         self.push_kaoss_trail(x, y);
@@ -753,7 +727,7 @@ impl NativeModel {
         self.kaoss_usb_xy(x, y, outbox);
         self.apply_kaoss_xy(prog, x, y, outbox);
     }
-    fn end_kaoss_touch(
+    pub(in crate::model) fn end_kaoss_touch(
         &mut self,
         slot: usize,
         gesture: u32,
@@ -835,7 +809,7 @@ impl NativeModel {
             }
         }
     }
-    fn release_kaoss_gate(&mut self, outbox: &mut Outbox) {
+    pub(in crate::model) fn release_kaoss_gate(&mut self, outbox: &mut Outbox) {
         let (x, y) = self.kaoss_latched_xy;
         for slot in 0..MAX_FINGERS {
             if self.fingers[slot].active
@@ -868,7 +842,7 @@ impl NativeModel {
             self.kaoss_gate_gesture = None;
         }
     }
-    fn tick_kaoss_gate(&mut self, outbox: &mut Outbox) {
+    pub(in crate::model) fn tick_kaoss_gate(&mut self, outbox: &mut Outbox) {
         let prog = kaoss_ui::program(self.kaoss_program);
         let gate = kaoss_ui::gate(self.kaoss_gate);
         if !prog.note || gate.beats <= 0.0 {
@@ -959,7 +933,7 @@ impl NativeModel {
         }
         self.kaoss_gate_on = any_on;
     }
-    fn record_kaoss_note(&mut self, on: bool, x: f32, y: f32) {
+    pub(in crate::model) fn record_kaoss_note(&mut self, on: bool, x: f32, y: f32) {
         if !self.kaoss_out.includes_local() {
             return;
         }
@@ -979,14 +953,14 @@ impl NativeModel {
         // SEQ captures the XY gesture instead of flattening to MIDI notes.
         self.push_pad_rec(on, self.kaoss_channel, note, velocity);
     }
-    fn kaoss_gesture_mode(&self) -> u8 {
+    pub(in crate::model) fn kaoss_gesture_mode(&self) -> u8 {
         if kaoss_ui::program(self.kaoss_program).y_param == "pitch_bend" {
             1
         } else {
             0
         }
     }
-    fn record_kaoss_gesture(
+    pub(in crate::model) fn record_kaoss_gesture(
         &mut self,
         phase: crate::seq::GesturePhase,
         owner: u32,
@@ -1002,7 +976,7 @@ impl NativeModel {
         self.seq
             .push_gesture(phase, (owner % 32) as u8, x, y, self.kaoss_gesture_mode());
     }
-    fn kaoss_touch_edge(
+    pub(in crate::model) fn kaoss_touch_edge(
         &self,
         gesture: u32,
         phase: TouchPhase,
@@ -1020,10 +994,10 @@ impl NativeModel {
             outbox.touch(gesture, phase, x, touch_y, self.kaoss_channel);
         }
     }
-    fn kaoss_root_midi(&self) -> u8 {
+    pub(in crate::model) fn kaoss_root_midi(&self) -> u8 {
         kaoss_ui::clamp_root_midi(self.kaoss_root_midi)
     }
-    fn nudge_kaoss_root_octave(&mut self, step: i8, outbox: &mut Outbox) {
+    pub(in crate::model) fn nudge_kaoss_root_octave(&mut self, step: i8, outbox: &mut Outbox) {
         let next = (self.kaoss_root_midi() as i16 + step as i16 * 12).clamp(
             kaoss_ui::ROOT_OCTAVE_MIDI[0] as i16,
             kaoss_ui::ROOT_OCTAVE_MIDI[kaoss_ui::ROOT_OCTAVE_MIDI.len() - 1] as i16,
@@ -1040,7 +1014,7 @@ impl NativeModel {
         );
         self.mark_dirty();
     }
-    fn kaoss_n_notes(&self) -> usize {
+    pub(in crate::model) fn kaoss_n_notes(&self) -> usize {
         let scale = kaoss_scale(self.kaoss_scale_index as usize);
         let notes = scale_notes(
             scale.degrees,
@@ -1054,7 +1028,7 @@ impl NativeModel {
             .map(|i| i + 1)
             .unwrap_or(1)
     }
-    fn kaoss_play_x(&mut self, gesture: u32, x: f32) -> f32 {
+    pub(in crate::model) fn kaoss_play_x(&mut self, gesture: u32, x: f32) -> f32 {
         if kaoss_ui::program(self.kaoss_program).y_param != "pitch_bend" {
             return x;
         }
@@ -1085,7 +1059,7 @@ impl NativeModel {
             .unwrap_or(1);
         note_at_x(x, &notes[..n], n)
     }
-    fn kaoss_emit_cc(&mut self, control: u8, value: u8, outbox: &mut Outbox) {
+    pub(in crate::model) fn kaoss_emit_cc(&mut self, control: u8, value: u8, outbox: &mut Outbox) {
         if !self.kaoss_out.includes_usb() {
             return;
         }
@@ -1127,27 +1101,27 @@ impl NativeModel {
             );
         }
     }
-    fn kaoss_usb_pad_down(&mut self, x: f32, y: f32, outbox: &mut Outbox) {
+    pub(in crate::model) fn kaoss_usb_pad_down(&mut self, x: f32, y: f32, outbox: &mut Outbox) {
         self.kaoss_emit_cc(KAOSS_CC_TOUCH, 127, outbox);
         self.kaoss_usb_xy(x, y, outbox);
     }
-    fn kaoss_usb_pad_up(&mut self, outbox: &mut Outbox) {
+    pub(in crate::model) fn kaoss_usb_pad_up(&mut self, outbox: &mut Outbox) {
         self.kaoss_emit_cc(KAOSS_CC_TOUCH, 0, outbox);
         self.kaoss_cc_x_sent = None;
         self.kaoss_cc_y_sent = None;
     }
-    fn kaoss_usb_xy(&mut self, x: f32, y: f32, outbox: &mut Outbox) {
+    pub(in crate::model) fn kaoss_usb_xy(&mut self, x: f32, y: f32, outbox: &mut Outbox) {
         self.kaoss_emit_cc(KAOSS_CC_X, Self::midi_cc01(x), outbox);
         self.kaoss_emit_cc(KAOSS_CC_Y, Self::midi_cc01(y), outbox);
     }
-    fn kaoss_usb_velocity(&self, y: f32) -> u8 {
+    pub(in crate::model) fn kaoss_usb_velocity(&self, y: f32) -> u8 {
         if kaoss_ui::program(self.kaoss_program).y_param == "pitch_bend" {
             100
         } else {
             velocity_at_y(y)
         }
     }
-    fn kaoss_usb_note_live(&self, except_slot: Option<usize>, except_hold: bool, note: u8) -> bool {
+    pub(in crate::model) fn kaoss_usb_note_live(&self, except_slot: Option<usize>, except_hold: bool, note: u8) -> bool {
         if !except_hold && self.kaoss_usb_hold == Some(note) {
             return true;
         }
@@ -1156,7 +1130,7 @@ impl NativeModel {
             .enumerate()
             .any(|(i, held)| Some(i) != except_slot && *held == Some(note))
     }
-    fn kaoss_usb_emit_on(&self, note: u8, velocity: u8, outbox: &mut Outbox) {
+    pub(in crate::model) fn kaoss_usb_emit_on(&self, note: u8, velocity: u8, outbox: &mut Outbox) {
         if !self.kaoss_out.includes_usb() {
             return;
         }
@@ -1169,7 +1143,7 @@ impl NativeModel {
             None,
         );
     }
-    fn kaoss_usb_emit_off(&self, note: u8, outbox: &mut Outbox) {
+    pub(in crate::model) fn kaoss_usb_emit_off(&self, note: u8, outbox: &mut Outbox) {
         if !self.kaoss_out.includes_usb() {
             return;
         }
@@ -1182,7 +1156,7 @@ impl NativeModel {
             None,
         );
     }
-    fn kaoss_usb_assign_slot(&mut self, slot: usize, x: f32, y: f32, outbox: &mut Outbox) {
+    pub(in crate::model) fn kaoss_usb_assign_slot(&mut self, slot: usize, x: f32, y: f32, outbox: &mut Outbox) {
         if !self.kaoss_out.includes_usb() {
             return;
         }
@@ -1201,14 +1175,14 @@ impl NativeModel {
             self.kaoss_usb_emit_on(note, self.kaoss_usb_velocity(y), outbox);
         }
     }
-    fn kaoss_usb_release_slot(&mut self, slot: usize, outbox: &mut Outbox) {
+    pub(in crate::model) fn kaoss_usb_release_slot(&mut self, slot: usize, outbox: &mut Outbox) {
         if let Some(note) = self.kaoss_usb_notes[slot].take() {
             if !self.kaoss_usb_note_live(None, false, note) {
                 self.kaoss_usb_emit_off(note, outbox);
             }
         }
     }
-    fn kaoss_usb_assign_hold(&mut self, x: f32, y: f32, outbox: &mut Outbox) {
+    pub(in crate::model) fn kaoss_usb_assign_hold(&mut self, x: f32, y: f32, outbox: &mut Outbox) {
         if !self.kaoss_out.includes_usb() {
             return;
         }
@@ -1227,14 +1201,14 @@ impl NativeModel {
             self.kaoss_usb_emit_on(note, self.kaoss_usb_velocity(y), outbox);
         }
     }
-    fn kaoss_usb_release_hold(&mut self, outbox: &mut Outbox) {
+    pub(in crate::model) fn kaoss_usb_release_hold(&mut self, outbox: &mut Outbox) {
         if let Some(note) = self.kaoss_usb_hold.take() {
             if !self.kaoss_usb_note_live(None, true, note) {
                 self.kaoss_usb_emit_off(note, outbox);
             }
         }
     }
-    fn kaoss_usb_slot_to_hold(&mut self, slot: usize, outbox: &mut Outbox) {
+    pub(in crate::model) fn kaoss_usb_slot_to_hold(&mut self, slot: usize, outbox: &mut Outbox) {
         let note = self.kaoss_usb_notes[slot].take();
         if self.kaoss_usb_hold == note {
             return;
@@ -1246,7 +1220,7 @@ impl NativeModel {
         }
         self.kaoss_usb_hold = note;
     }
-    fn kaoss_usb_silence(&mut self, outbox: &mut Outbox, clear_touch_cc: bool) {
+    pub(in crate::model) fn kaoss_usb_silence(&mut self, outbox: &mut Outbox, clear_touch_cc: bool) {
         for slot in 0..MAX_FINGERS {
             self.kaoss_usb_release_slot(slot, outbox);
         }
@@ -1255,7 +1229,7 @@ impl NativeModel {
             self.kaoss_usb_pad_up(outbox);
         }
     }
-    fn apply_kaoss_xy(
+    pub(in crate::model) fn apply_kaoss_xy(
         &mut self,
         prog: kaoss_ui::KaossProgram,
         x: f32,
@@ -1333,7 +1307,7 @@ impl NativeModel {
             self.mark_dirty();
         }
     }
-    fn apply_kaoss_midi_gesture(
+    pub(in crate::model) fn apply_kaoss_midi_gesture(
         &mut self,
         prog: kaoss_ui::KaossProgram,
         x: f32,
@@ -1380,13 +1354,13 @@ impl NativeModel {
             }
         }
     }
-    fn release_kaoss_midi_gesture(&mut self, prog: kaoss_ui::KaossProgram, outbox: &mut Outbox) {
+    pub(in crate::model) fn release_kaoss_midi_gesture(&mut self, prog: kaoss_ui::KaossProgram, outbox: &mut Outbox) {
         if prog.midi_gesture().is_none() {
             return;
         }
         self.apply_kaoss_midi_gesture(prog, 0.0, 0.0, true, outbox);
     }
-    fn apply_kaoss_tone_lfo(&mut self, y: f32, label: &str, outbox: &mut Outbox) {
+    pub(in crate::model) fn apply_kaoss_tone_lfo(&mut self, y: f32, label: &str, outbox: &mut Outbox) {
         let y = y.clamp(0.0, 1.0);
         let rate = tempo_fx_tone_lfo_unit(y, self.bpm);
         outbox.synth("tone_lfo_rate", rate);
@@ -1399,7 +1373,7 @@ impl NativeModel {
             self.bpm
         );
     }
-    fn push_kaoss_fx(&mut self, name: &str, value: f32, outbox: &mut Outbox) {
+    pub(in crate::model) fn push_kaoss_fx(&mut self, name: &str, value: f32, outbox: &mut Outbox) {
         match name {
             "delay_time" => self.kaoss_delay_time = value,
             "delay_fb" => self.kaoss_delay_fb = value,
@@ -1428,7 +1402,7 @@ impl NativeModel {
             outbox.fx_drum_group(name, value);
         }
     }
-    fn tick_kaoss_midi_expression(&mut self, dt: f32, outbox: &mut Outbox) {
+    pub(in crate::model) fn tick_kaoss_midi_expression(&mut self, dt: f32, outbox: &mut Outbox) {
         let vib_on = self.vibrato_always > 0.01 && self.vibrato_depth > 0.001;
         if !vib_on {
             if self.kaoss_expr_vib {
@@ -1450,7 +1424,7 @@ impl NativeModel {
         let wheel = kaoss_ui::semis_to_pitch_bend_midi(semis);
         self.emit_expr_wheel(wheel, outbox);
     }
-    fn tick_kaoss_held_bend(&mut self, outbox: &mut Outbox) {
+    pub(in crate::model) fn tick_kaoss_held_bend(&mut self, outbox: &mut Outbox) {
         if self.mode != UiMode::Kaoss || !self.kaoss_touching {
             return;
         }
@@ -1462,7 +1436,7 @@ impl NativeModel {
         };
         self.apply_kaoss_pitch_bend(y, outbox);
     }
-    fn apply_kaoss_pitch_bend(&mut self, y: f32, outbox: &mut Outbox) {
+    pub(in crate::model) fn apply_kaoss_pitch_bend(&mut self, y: f32, outbox: &mut Outbox) {
         let semis = kaoss_ui::y_to_pitch_bend_semis(y);
         let changed = (self.kaoss_expr_bend - semis).abs() > 0.001;
         self.kaoss_expr_bend = semis;
@@ -1482,7 +1456,7 @@ impl NativeModel {
             self.mark_dirty();
         }
     }
-    fn reset_kaoss_pitch_bend(&mut self, outbox: &mut Outbox) {
+    pub(in crate::model) fn reset_kaoss_pitch_bend(&mut self, outbox: &mut Outbox) {
         self.kaoss_expr_bend = 0.0;
         outbox.synth("pitch_bend", 0.0);
         if self.kaoss_out.includes_usb() {
@@ -1496,23 +1470,23 @@ impl NativeModel {
             );
         }
     }
-    fn reset_kaoss_tone_lfo(&mut self, outbox: &mut Outbox) {
+    pub(in crate::model) fn reset_kaoss_tone_lfo(&mut self, outbox: &mut Outbox) {
         self.kaoss_tone_lfo_amount = 0.0;
         outbox.synth("tone_lfo_amount", 0.0);
     }
-    fn apply_kaoss_sweep(&mut self, value: f32, outbox: &mut Outbox) {
+    pub(in crate::model) fn apply_kaoss_sweep(&mut self, value: f32, outbox: &mut Outbox) {
         let shaped = kaoss_ui::apply_center_deadzone(value, kaoss_ui::SWEEP_CENTER_DEADZONE);
         self.sweep = shaped;
         outbox.synth("sweep", shaped);
         self.kaoss_emit_cc(KAOSS_CC_PAN, Self::midi_cc01(shaped), outbox);
         self.mark_dirty();
     }
-    fn reset_kaoss_sweep(&mut self, outbox: &mut Outbox) {
+    pub(in crate::model) fn reset_kaoss_sweep(&mut self, outbox: &mut Outbox) {
         self.sweep = 0.5;
         outbox.synth("sweep", 0.5);
         self.kaoss_emit_cc(KAOSS_CC_PAN, 64, outbox);
     }
-    fn capture_kaoss_fx_spring(&self) -> KaossFxSpring {
+    pub(in crate::model) fn capture_kaoss_fx_spring(&self) -> KaossFxSpring {
         KaossFxSpring {
             synth_params: self.synth_params,
             vibrato_depth: self.vibrato_depth,
@@ -1531,7 +1505,7 @@ impl NativeModel {
             punch_armed: self.punch_armed,
         }
     }
-    fn engage_kaoss_wet_fx(&mut self, prog: kaoss_ui::KaossProgram, outbox: &mut Outbox) {
+    pub(in crate::model) fn engage_kaoss_wet_fx(&mut self, prog: kaoss_ui::KaossProgram, outbox: &mut Outbox) {
         for name in prog.wet_engage_mixes() {
             let Some(i) = Self::voice_fx_slider_index(name) else {
                 continue;
@@ -1549,7 +1523,7 @@ impl NativeModel {
             }
         }
     }
-    fn spring_kaoss_fx(&mut self, prog: kaoss_ui::KaossProgram, outbox: &mut Outbox) {
+    pub(in crate::model) fn spring_kaoss_fx(&mut self, prog: kaoss_ui::KaossProgram, outbox: &mut Outbox) {
         if let Some(snap) = self.kaoss_fx_spring.take() {
             self.restore_kaoss_fx_spring_hard(snap, outbox);
             self.begin_kaoss_fx_release(snap, outbox);
@@ -1566,7 +1540,7 @@ impl NativeModel {
         }
         self.release_kaoss_midi_gesture(prog, outbox);
     }
-    fn begin_kaoss_fx_release(&mut self, snap: KaossFxSpring, outbox: &mut Outbox) {
+    pub(in crate::model) fn begin_kaoss_fx_release(&mut self, snap: KaossFxSpring, outbox: &mut Outbox) {
         let voice_from = self.fx_voice;
         let drum_from = self.fx_drum;
         let voice_to = snap.fx_voice;
@@ -1590,7 +1564,7 @@ impl NativeModel {
         });
         // First sample of the ramp is the live (from) value — no jump yet.
     }
-    fn tick_kaoss_fx_release(&mut self, dt: f32, outbox: &mut Outbox) {
+    pub(in crate::model) fn tick_kaoss_fx_release(&mut self, dt: f32, outbox: &mut Outbox) {
         let Some(mut tail) = self.kaoss_fx_release else {
             return;
         };
@@ -1615,7 +1589,7 @@ impl NativeModel {
         }
         self.mark_dirty();
     }
-    fn restore_kaoss_fx_spring_hard(&mut self, snap: KaossFxSpring, outbox: &mut Outbox) {
+    pub(in crate::model) fn restore_kaoss_fx_spring_hard(&mut self, snap: KaossFxSpring, outbox: &mut Outbox) {
         const SYNTH: [&str; 5] = ["morph", "tone", "level", "attack", "release"];
         for i in 0..5 {
             if (self.synth_params[i] - snap.synth_params[i]).abs() <= 0.001 {
@@ -1698,10 +1672,10 @@ impl NativeModel {
         // not the pad depth this gesture borrowed.
         self.kaoss_vib_borrowed = false;
     }
-    fn in_kaoss_full_exit_zone(py: i32) -> bool {
+    pub(in crate::model) fn in_kaoss_full_exit_zone(py: i32) -> bool {
         py > SCREEN_H - NAV_H - KAOSS_FULL_EXIT_EDGE_PX
     }
-    fn watch_kaoss_full_exit(&mut self, py: i32, touching: bool) {
+    pub(in crate::model) fn watch_kaoss_full_exit(&mut self, py: i32, touching: bool) {
         if !self.kaoss_full {
             self.kaoss_full_exit_since = None;
             return;
@@ -1718,7 +1692,7 @@ impl NativeModel {
             self.kaoss_full_exit_since = None;
         }
     }
-    fn tick_kaoss_full_exit(&mut self) {
+    pub(in crate::model) fn tick_kaoss_full_exit(&mut self) {
         if !self.kaoss_full {
             return;
         }
@@ -1729,7 +1703,7 @@ impl NativeModel {
             self.leave_kaoss_full();
         }
     }
-    fn leave_kaoss_full(&mut self) {
+    pub(in crate::model) fn leave_kaoss_full(&mut self) {
         self.kaoss_full = false;
         self.kaoss_full_exit_since = None;
         self.layout.apply_kaoss_full(false);
@@ -1737,7 +1711,7 @@ impl NativeModel {
         self.status_line = "split pad".into();
         self.mark_dirty();
     }
-    fn wipe_kaoss_fx(&mut self, outbox: &mut Outbox) {
+    pub(in crate::model) fn wipe_kaoss_fx(&mut self, outbox: &mut Outbox) {
         // SPIKE 1 — abort any soft FX Release; wipe is an immediate dry cut.
         self.kaoss_fx_release = None;
         self.kaoss_fx_spring = None;
@@ -1786,7 +1760,7 @@ impl NativeModel {
         self.push_log("KAOSS FX wiped");
         self.mark_dirty();
     }
-    fn wipe_kaoss_midi_gestures(&mut self, outbox: &mut Outbox) {
+    pub(in crate::model) fn wipe_kaoss_midi_gestures(&mut self, outbox: &mut Outbox) {
         let rests = [
             (11u8, 127u8),
             (74, 127),
@@ -1803,7 +1777,7 @@ impl NativeModel {
         self.kaoss_gesture_pressure = None;
         self.emit_gesture_pressure(0, outbox);
     }
-    fn push_kaoss_trail(&mut self, x: f32, y: f32) {
+    pub(in crate::model) fn push_kaoss_trail(&mut self, x: f32, y: f32) {
         // Prefer updating the nearest recent spark so two fingers don't thrash
         // a single shared "last" point.
         const NEAR: f32 = 0.0004;
@@ -1830,7 +1804,7 @@ impl NativeModel {
             self.kaoss_trail.drain(0..drop);
         }
     }
-    fn age_kaoss_viz(&mut self, dt: f32) {
+    pub(in crate::model) fn age_kaoss_viz(&mut self, dt: f32) {
         self.kaoss_viz_time += dt;
         let trail_life = 0.45_f32;
         for p in &mut self.kaoss_trail {

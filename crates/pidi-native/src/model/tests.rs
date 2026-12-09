@@ -1,11 +1,9 @@
-//! Unit tests for [`super::NativeModel`].
+//! Unit tests for NativeModel.
 
-#[cfg(test)]
-mod tests {
+use super::*;
     use super::*;
     use jambox_protocol::Request;
     use crate::client::Outbox;
-    use jambox_protocol::Request;
 
     fn model_on_kaoss() -> NativeModel {
         let mut model = NativeModel::new();
@@ -8932,4 +8930,3 @@ mod tests {
         assert_eq!(model.kaoss_program, midi_pan);
         assert_eq!(model.status_line, "F1 → MIDI PAN");
     }
-}

@@ -1,35 +1,9 @@
 //! Settings, MAP/PORTS, WIFI, and OTA panels.
 
-use super::{
-    clean_fm_patch_name, Finger, FmUndo, KaossFxReleaseTail, KaossFxSpring, NativeModel,
-};
-use crate::arp::ArpUi;
-use crate::chords::{self, ChordSpec, Overlay as ChordsOverlay, QualityRow, PALETTE_SLOTS};
-use crate::client::Outbox;
-use crate::font::FontStyle;
-use crate::host::{self, HostTask};
-use crate::kaoss_ui::{self, KaossPicker, KaossProgramFilter, KAOSS_PROGRAMS};
-use crate::layout::{Hit, Layout, Rect, Surface, NAV_H, SCREEN_H};
-use crate::mode::UiMode;
-use crate::phrases::{self, PhrasePad};
-use crate::presets::{self, PresetSnapshot};
-use crate::screensaver;
-use crate::scroll::{self, ScrollCoast, ScrollEnd, ScrollGesture, ScrollKind, ScrollPhase, TOUCH_SCROLL_THRESH_PX};
-use crate::seq::{SeqAction, SeqModel, SEQ_CLIP_SLOT, SEQ_DRUM_MIX_SLOT, SEQ_KAOSS_MIX_SLOT};
-use crate::session::{self, ClipQuantize, OutMode, SessionState};
-use crate::song_viz::{self, VizNote};
-use crate::songs::{self, SONG_CLIP_SLOT};
-use crate::voice_bake;
-use crate::waves;
-use jambox_core::{drum_model_for_note, hw_repeat_owner, kaoss_scale, note_at_x, scale_notes, stick_note_x, tempo_fx_delay_unit, tempo_fx_flanger_rate_unit, tempo_fx_grid_label, tempo_fx_tone_lfo_unit, velocity_at_y, DrumKit, DrumMacros, DrumModel, DRUM_MODEL_COUNT, DRUM_PREVIEW_SAMPLES, DRUM_PREVIEW_SR};
-use jambox_protocol::{AudioDevicesReply, MidiNotice, MidiPortsReply, RepeatDivision, RepeatPhase, StatusReply, TouchPhase, WireClipEvent, WireClipVoice};
-use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, TryRecvError};
-use std::time::{Duration, Instant};
-
+use super::*;
 
 impl NativeModel {
-    fn open_settings_picker(&mut self, kind: SettingsPicker) {
+    pub(in crate::model) fn open_settings_picker(&mut self, kind: SettingsPicker) {
         if kind == SettingsPicker::PadsChannel && !self.pads_edit {
             self.status_line = "switch to EDIT first".into();
             self.mark_dirty();
@@ -53,13 +27,13 @@ impl NativeModel {
         };
         self.mark_dirty();
     }
-    fn close_settings_picker(&mut self) {
+    pub(in crate::model) fn close_settings_picker(&mut self) {
         self.settings_picker = None;
         self.settings_picker_scroll = 0;
         self.status_line.clear();
         self.mark_dirty();
     }
-    fn audio_picker_outputs(names: &[String]) -> Vec<&String> {
+    pub(in crate::model) fn audio_picker_outputs(names: &[String]) -> Vec<&String> {
         let skip = |lower: &str| -> bool {
             lower == "null"
                 || lower.starts_with("dmix:")
@@ -166,7 +140,7 @@ impl NativeModel {
         };
         format!("IN {name}")
     }
-    fn map_picker_ports(names: &[String]) -> Vec<&String> {
+    pub(in crate::model) fn map_picker_ports(names: &[String]) -> Vec<&String> {
         let hardware: Vec<&String> = names
             .iter()
             .filter(|n| !midi_core::is_virtual_port_name(n))
@@ -390,7 +364,7 @@ impl NativeModel {
             }
         }
     }
-    fn apply_settings_picker(&mut self, index: usize, outbox: &mut Outbox) {
+    pub(in crate::model) fn apply_settings_picker(&mut self, index: usize, outbox: &mut Outbox) {
         let Some(kind) = self.settings_picker else {
             return;
         };
@@ -504,7 +478,7 @@ impl NativeModel {
         }
         self.mark_dirty();
     }
-    fn audio_filter_for_device(name: &str) -> String {
+    pub(in crate::model) fn audio_filter_for_device(name: &str) -> String {
         let lower = name.to_ascii_lowercase();
         if lower.contains("hifiberry")
             || lower.contains("sndrpihifiberry")
@@ -540,7 +514,7 @@ impl NativeModel {
         }
         name.to_string()
     }
-    fn open_power_menu(&mut self) {
+    pub(in crate::model) fn open_power_menu(&mut self) {
         if self.power_menu_open {
             return;
         }
@@ -566,7 +540,7 @@ impl NativeModel {
         self.status_line = "power menu".into();
         self.mark_dirty();
     }
-    fn close_power_menu(&mut self, restore_mode: bool) {
+    pub(in crate::model) fn close_power_menu(&mut self, restore_mode: bool) {
         if !self.power_menu_open {
             return;
         }
@@ -576,7 +550,7 @@ impl NativeModel {
         }
         self.mark_dirty();
     }
-    fn open_update_panel(&mut self) {
+    pub(in crate::model) fn open_update_panel(&mut self) {
         self.power_menu_open = false;
         self.midi_panel_open = false;
         self.wifi_panel_open = false;
@@ -599,7 +573,7 @@ impl NativeModel {
         self.status_line = "Update".into();
         self.mark_dirty();
     }
-    fn open_midi_panel(&mut self) {
+    pub(in crate::model) fn open_midi_panel(&mut self) {
         self.power_menu_open = false;
         self.update_panel_open = false;
         self.wifi_panel_open = false;
@@ -614,7 +588,7 @@ impl NativeModel {
         );
         self.mark_dirty();
     }
-    fn close_midi_panel(&mut self) {
+    pub(in crate::model) fn close_midi_panel(&mut self) {
         if !self.midi_panel_open {
             return;
         }
@@ -622,7 +596,7 @@ impl NativeModel {
         self.status_line.clear();
         self.mark_dirty();
     }
-    fn send_midi_assign(&self, outbox: &mut Outbox) {
+    pub(in crate::model) fn send_midi_assign(&self, outbox: &mut Outbox) {
         outbox.midi_assign(
             self.midi_stick_x,
             self.midi_stick_y,
@@ -638,7 +612,7 @@ impl NativeModel {
             _ => midi_core::StickRange::Distance,
         }
     }
-    fn toggle_midi_range(&mut self, source: usize, outbox: &mut Outbox) {
+    pub(in crate::model) fn toggle_midi_range(&mut self, source: usize, outbox: &mut Outbox) {
         let source = source % midi_core::MidiSource::ALL.len();
         match source {
             0 => self.midi_stick_x_range = self.midi_stick_x_range.toggled(),
@@ -662,7 +636,7 @@ impl NativeModel {
             _ => self.midi_aftertouch,
         }
     }
-    fn set_midi_dest(&mut self, source: usize, dest: midi_core::MidiDest, outbox: &mut Outbox) {
+    pub(in crate::model) fn set_midi_dest(&mut self, source: usize, dest: midi_core::MidiDest, outbox: &mut Outbox) {
         match source % midi_core::MidiSource::ALL.len() {
             0 => self.midi_stick_x = dest,
             1 => self.midi_stick_y = dest,
@@ -678,7 +652,7 @@ impl NativeModel {
         self.session_dirty = true;
         self.mark_dirty();
     }
-    fn close_update_panel(&mut self) {
+    pub(in crate::model) fn close_update_panel(&mut self) {
         if !self.update_panel_open {
             return;
         }
@@ -690,7 +664,7 @@ impl NativeModel {
         self.status_line.clear();
         self.mark_dirty();
     }
-    fn open_wifi_panel(&mut self) {
+    pub(in crate::model) fn open_wifi_panel(&mut self) {
         self.power_menu_open = false;
         self.update_panel_open = false;
         self.midi_panel_open = false;
@@ -711,7 +685,7 @@ impl NativeModel {
             self.wifi_status = "Powering Wi-Fi…".into();
         }
     }
-    fn close_wifi_panel(&mut self) {
+    pub(in crate::model) fn close_wifi_panel(&mut self) {
         self.close_wifi_keyboard();
         if !self.wifi_panel_open {
             return;
@@ -722,7 +696,7 @@ impl NativeModel {
         self.status_line.clear();
         self.mark_dirty();
     }
-    fn start_wifi_scan(&mut self) {
+    pub(in crate::model) fn start_wifi_scan(&mut self) {
         if self.wifi_busy {
             return;
         }
@@ -732,7 +706,7 @@ impl NativeModel {
         self.status_line = "SCAN…".into();
         self.mark_dirty();
     }
-    fn start_wifi_rejoin(&mut self) {
+    pub(in crate::model) fn start_wifi_rejoin(&mut self) {
         if self.wifi_busy {
             return;
         }
@@ -742,7 +716,7 @@ impl NativeModel {
         self.status_line = "REJOIN…".into();
         self.mark_dirty();
     }
-    fn start_wifi_join(&mut self, ssid: String, password: String) {
+    pub(in crate::model) fn start_wifi_join(&mut self, ssid: String, password: String) {
         if self.wifi_busy {
             return;
         }
@@ -755,7 +729,7 @@ impl NativeModel {
         self.status_line = "JOIN…".into();
         self.mark_dirty();
     }
-    fn open_wifi_keyboard(&mut self, ssid: String) {
+    pub(in crate::model) fn open_wifi_keyboard(&mut self, ssid: String) {
         self.wifi_kb_open = true;
         self.wifi_kb_ssid = ssid;
         self.wifi_kb_text.clear();
@@ -765,7 +739,7 @@ impl NativeModel {
         self.wifi_status = format!("Enter password for {}", self.wifi_kb_ssid);
         self.mark_dirty();
     }
-    fn close_wifi_keyboard(&mut self) {
+    pub(in crate::model) fn close_wifi_keyboard(&mut self) {
         if !self.wifi_kb_open {
             return;
         }
@@ -777,7 +751,7 @@ impl NativeModel {
         self.wifi_kb_show = false;
         self.mark_dirty();
     }
-    fn wifi_scroll_by(&mut self, delta: i32) {
+    pub(in crate::model) fn wifi_scroll_by(&mut self, delta: i32) {
         let max_scroll = self
             .wifi_networks
             .len()
@@ -786,7 +760,7 @@ impl NativeModel {
         self.wifi_scroll = next as usize;
         self.mark_dirty();
     }
-    fn wifi_select_row(&mut self, row: usize) {
+    pub(in crate::model) fn wifi_select_row(&mut self, row: usize) {
         if self.wifi_busy {
             return;
         }
@@ -800,7 +774,7 @@ impl NativeModel {
             self.open_wifi_keyboard(net.ssid);
         }
     }
-    fn handle_wifi_kb_key(&mut self, row: usize, col: usize) {
+    pub(in crate::model) fn handle_wifi_kb_key(&mut self, row: usize, col: usize) {
         let rows = if self.wifi_kb_sym {
             crate::wifi::keyboard_sym_rows()
         } else {
@@ -846,7 +820,7 @@ impl NativeModel {
         }
         self.mark_dirty();
     }
-    fn wifi_usb_wanted(&self) -> bool {
+    pub(in crate::model) fn wifi_usb_wanted(&self) -> bool {
         crate::wifi_power::usb_wanted(
             self.wifi_panel_open,
             self.wifi_kb_open,
@@ -856,7 +830,7 @@ impl NativeModel {
             self.wifi_usb_hold,
         ) || self.reload_ui_in.is_some()
     }
-    fn sync_wifi_usb(&mut self) {
+    pub(in crate::model) fn sync_wifi_usb(&mut self) {
         if self.wifi_usb_job.is_some() {
             return;
         }
@@ -876,7 +850,7 @@ impl NativeModel {
         }
         self.mark_dirty();
     }
-    fn poll_wifi_usb(&mut self) {
+    pub(in crate::model) fn poll_wifi_usb(&mut self) {
         let Some(rx) = self.wifi_usb_job.as_ref() else {
             return;
         };
@@ -917,7 +891,7 @@ impl NativeModel {
         }
         self.mark_dirty();
     }
-    fn poll_wifi_job(&mut self) {
+    pub(in crate::model) fn poll_wifi_job(&mut self) {
         let Some(rx) = self.wifi_job.as_ref() else {
             return;
         };
@@ -965,7 +939,7 @@ impl NativeModel {
         }
         self.mark_dirty();
     }
-    fn start_update_check(&mut self) {
+    pub(in crate::model) fn start_update_check(&mut self) {
         if self.update_busy {
             return;
         }
@@ -986,7 +960,7 @@ impl NativeModel {
         self.status_line = "CHECK…".into();
         self.mark_dirty();
     }
-    fn start_update_apply(&mut self) {
+    pub(in crate::model) fn start_update_apply(&mut self) {
         if self.update_busy {
             return;
         }
@@ -1027,7 +1001,7 @@ impl NativeModel {
         self.status_line = "INSTALL…".into();
         self.mark_dirty();
     }
-    fn poll_update_job(&mut self) {
+    pub(in crate::model) fn poll_update_job(&mut self) {
         let Some(rx) = self.update_job.as_ref() else {
             return;
         };
@@ -1085,7 +1059,7 @@ impl NativeModel {
         }
         self.mark_dirty();
     }
-    fn tick_ota_reload(&mut self, dt: f32) {
+    pub(in crate::model) fn tick_ota_reload(&mut self, dt: f32) {
         let Some(left) = self.reload_ui_in.as_mut() else {
             return;
         };
@@ -1099,7 +1073,7 @@ impl NativeModel {
     pub fn take_reexec(&mut self) -> bool {
         std::mem::take(&mut self.request_reexec)
     }
-    fn on_midi_screensaver(&mut self, notice: &MidiNotice) {
+    pub(in crate::model) fn on_midi_screensaver(&mut self, notice: &MidiNotice) {
         if !screensaver::midi_notice_is_user_activity(&notice.kind) {
             return;
         }
@@ -1111,7 +1085,7 @@ impl NativeModel {
             self.mark_dirty();
         }
     }
-    fn run_pi_power(&mut self, action: &str, outbox: &mut Outbox) {
+    pub(in crate::model) fn run_pi_power(&mut self, action: &str, outbox: &mut Outbox) {
         outbox.panic();
         self.panic_ui_state(outbox);
         let path = session::session_path_from_env();
@@ -1225,11 +1199,11 @@ impl NativeModel {
         self.layout.pad_notes = self.controller_profile.phrase_notes;
         self.sync_on_screen_keys_from_ports();
     }
-    fn sync_on_screen_keys_from_ports(&mut self) {
+    pub(in crate::model) fn sync_on_screen_keys_from_ports(&mut self) {
         self.layout.show_on_screen_keys =
             midi_core::on_screen_keys_visible(&self.midi_in_connected, &self.midi_inputs);
     }
-    fn live_controller_profile(&self) -> midi_core::ControllerProfile {
+    pub(in crate::model) fn live_controller_profile(&self) -> midi_core::ControllerProfile {
         let from_connected = midi_core::profile_for_port_name(&self.midi_in_connected);
         if from_connected.id != "generic" {
             return from_connected;
@@ -1243,7 +1217,7 @@ impl NativeModel {
     pub fn hardware_keybed_connected(&self) -> bool {
         midi_core::hardware_keybed_present(&self.midi_in_connected, &self.midi_inputs)
     }
-    fn write_midi_ports_file(&self) {
+    pub(in crate::model) fn write_midi_ports_file(&self) {
         let path = crate::paths::midi_ports_path();
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
@@ -1256,11 +1230,11 @@ impl NativeModel {
         });
         let _ = std::fs::write(path, body.to_string() + "\n");
     }
-    fn persist_midi_filters(&mut self) {
+    pub(in crate::model) fn persist_midi_filters(&mut self) {
         self.mark_dirty();
         self.write_midi_ports_file();
     }
-    fn apply_midi_select(&mut self, outbox: &mut Outbox) {
+    pub(in crate::model) fn apply_midi_select(&mut self, outbox: &mut Outbox) {
         outbox.midi_select(
             Some(self.midi_in_filter.clone()),
             Some(self.midi_out_filter.clone()),
@@ -1298,7 +1272,7 @@ impl NativeModel {
         }
         self.mark_dirty();
     }
-    fn apply_audio_out_select(&mut self, outbox: &mut Outbox) {
+    pub(in crate::model) fn apply_audio_out_select(&mut self, outbox: &mut Outbox) {
         outbox.all_notes_off();
         outbox.audio_select(Some(self.audio_out_filter.clone()), None);
         self.mark_dirty();
@@ -1310,7 +1284,7 @@ impl NativeModel {
         self.status_line = format!("audio out={label}");
         self.push_log(self.status_line.clone());
     }
-    fn apply_audio_in_select(&mut self, outbox: &mut Outbox) {
+    pub(in crate::model) fn apply_audio_in_select(&mut self, outbox: &mut Outbox) {
         outbox.audio_select(None, Some(self.audio_in_filter.clone()));
         self.mark_dirty();
         let label = if self.audio_in_filter.trim().is_empty() {
@@ -1321,7 +1295,7 @@ impl NativeModel {
         self.status_line = format!("audio in={label}");
         self.push_log(self.status_line.clone());
     }
-    fn pick_midi_in_row(&mut self, index: usize, outbox: &mut Outbox) {
+    pub(in crate::model) fn pick_midi_in_row(&mut self, index: usize, outbox: &mut Outbox) {
         let Some(name) = self.midi_inputs.get(index).cloned() else {
             return;
         };
@@ -1336,14 +1310,14 @@ impl NativeModel {
         self.midi_in_filter = name;
         self.apply_midi_select(outbox);
     }
-    fn pick_midi_out_row(&mut self, index: usize, outbox: &mut Outbox) {
+    pub(in crate::model) fn pick_midi_out_row(&mut self, index: usize, outbox: &mut Outbox) {
         let Some(name) = self.midi_outputs.get(index).cloned() else {
             return;
         };
         self.midi_out_filter = name;
         self.apply_midi_select(outbox);
     }
-    fn tap_map_channel(&mut self, channel: u8, outbox: &mut Outbox) {
+    pub(in crate::model) fn tap_map_channel(&mut self, channel: u8, outbox: &mut Outbox) {
         let channel = channel.min(15);
         if let Some(input) = self.map_out_edit {
             self.channel_map_bits[input as usize] =
@@ -1362,7 +1336,7 @@ impl NativeModel {
         self.status_line = format!("CH {} → tap outputs", channel + 1);
         self.mark_dirty();
     }
-    fn apply_channel_map(&mut self, outbox: &mut Outbox) {
+    pub(in crate::model) fn apply_channel_map(&mut self, outbox: &mut Outbox) {
         outbox.channel_map(self.channel_map_bits);
         self.mark_dirty();
         self.write_midi_ports_file();
@@ -1373,7 +1347,7 @@ impl NativeModel {
             self.full_vel,
         );
     }
-    fn maybe_full_vel(&self, _channel: u8, velocity: u8) -> u8 {
+    pub(in crate::model) fn maybe_full_vel(&self, _channel: u8, velocity: u8) -> u8 {
         if self.full_vel && velocity > 0 {
             127
         } else {
@@ -1386,7 +1360,7 @@ impl NativeModel {
             .iter()
             .fold(0u16, |m, d| m | 1 << (d % 12))
     }
-    fn push_scale_lock(&self, outbox: &mut Outbox) {
+    pub(in crate::model) fn push_scale_lock(&self, outbox: &mut Outbox) {
         outbox.scale_lock(
             self.scale_lock != 0,
             self.chords_key,
@@ -1404,7 +1378,7 @@ impl NativeModel {
             )
         }
     }
-    fn toggle_full_vel(&mut self, outbox: &mut Outbox) {
+    pub(in crate::model) fn toggle_full_vel(&mut self, outbox: &mut Outbox) {
         self.full_vel = !self.full_vel;
         outbox.full_vel(self.full_vel);
         self.write_midi_ports_file();
@@ -1425,24 +1399,24 @@ impl NativeModel {
         ));
         self.mark_dirty();
     }
-    fn test_midi_out(&mut self, outbox: &mut Outbox) {
+    pub(in crate::model) fn test_midi_out(&mut self, outbox: &mut Outbox) {
         outbox.midi_emit("note_on", 0, Some(60), Some(100), None, None);
         outbox.midi_emit("note_off", 0, Some(60), Some(0), None, None);
         self.last_midi_activity = "OUT  test C4".into();
         self.status_line = "sent test note C4 on USB out".into();
         self.push_log(self.status_line.clone());
     }
-    fn panic_midi_notes(&mut self, outbox: &mut Outbox) {
+    pub(in crate::model) fn panic_midi_notes(&mut self, outbox: &mut Outbox) {
         for channel in 0..16u8 {
             outbox.midi_emit("cc", channel, None, None, Some(120), Some(0));
             outbox.midi_emit("cc", channel, None, None, Some(123), Some(0));
             outbox.midi_emit("cc", channel, None, None, Some(64), Some(0));
         }
     }
-    fn midi_cc01(value: f32) -> u8 {
+    pub(in crate::model) fn midi_cc01(value: f32) -> u8 {
         (value.clamp(0.0, 1.0) * 127.0).round() as u8
     }
-    fn note_midi_held(&mut self, channel: u8, on: bool) {
+    pub(in crate::model) fn note_midi_held(&mut self, channel: u8, on: bool) {
         if channel == DRUM_CHANNEL {
             return;
         }
@@ -1453,7 +1427,7 @@ impl NativeModel {
             *slot = slot.saturating_sub(1);
         }
     }
-    fn audio_sample_rate(&self) -> f64 {
+    pub(in crate::model) fn audio_sample_rate(&self) -> f64 {
         44_100.0
     }
 }
