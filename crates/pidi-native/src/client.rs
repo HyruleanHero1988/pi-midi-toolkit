@@ -223,6 +223,12 @@ impl Outbox {
         self.reliable.push_back(Request::Tempo { bpm });
     }
 
+    pub fn clip_swing(&mut self, amount: u8) {
+        self.reliable.push_back(Request::ClipSwing {
+            amount: amount.min(100),
+        });
+    }
+
     pub fn panic(&mut self) {
         self.reliable.push_back(Request::Panic);
     }

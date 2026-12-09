@@ -260,6 +260,10 @@ pub enum Command {
     SetBeatsPerBar {
         beats: u8,
     },
+    /// Phrase/SEQ playback swing amount 0..100 (odd-16th delay).
+    SetClipSwing {
+        amount: u8,
+    },
     LaunchClip {
         slot: u8,
         quantize: Quantize,

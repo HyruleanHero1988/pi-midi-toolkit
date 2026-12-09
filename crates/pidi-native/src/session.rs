@@ -117,6 +117,46 @@ impl ClipQuantize {
     }
 }
 
+/// Playback swing for Pads/SEQ clips (odd-16th delay). Cycles in 25% steps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClipSwing(pub u8);
+
+impl Default for ClipSwing {
+    fn default() -> Self {
+        Self(0)
+    }
+}
+
+impl ClipSwing {
+    pub const STEPS: [u8; 5] = [0, 25, 50, 75, 100];
+
+    pub fn amount(self) -> u8 {
+        self.0.min(100)
+    }
+
+    pub fn cycle(self) -> Self {
+        let cur = self.amount();
+        let next = Self::STEPS
+            .iter()
+            .copied()
+            .find(|&s| s > cur)
+            .unwrap_or(0);
+        Self(next)
+    }
+
+    pub fn label(self) -> String {
+        format!("SW {}", self.amount())
+    }
+
+    pub fn color(self) -> u32 {
+        if self.amount() == 0 {
+            0x3c3836
+        } else {
+            0xb16286
+        }
+    }
+}
+
 /// Where KAOSS pad FX (echo / reverb / drive / flange) lands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -395,6 +435,9 @@ pub struct SessionState {
     /// Clip launch/stop grid. Missing in old sessions → bar (current default).
     #[serde(default)]
     pub clip_quantize: ClipQuantize,
+    /// Phrase/SEQ playback swing 0..100. Missing in old sessions → 0 (straight).
+    #[serde(default)]
+    pub clip_swing: ClipSwing,
     /// Lightweight probe log of engine/audio health. Missing in old sessions → off.
     #[serde(default)]
     pub probe: bool,
@@ -746,6 +789,7 @@ impl Default for SessionState {
             audio_in: String::new(),
             channel_map: [0; 16],
             clip_quantize: ClipQuantize::Bar,
+            clip_swing: ClipSwing::default(),
             probe: false,
             power_warn: false,
             wifi_usb_hold: false,
@@ -840,6 +884,10 @@ mod tests {
         assert_eq!(ClipQuantize::Beat.cycle(), ClipQuantize::Off);
         assert_eq!(ClipQuantize::Off.cycle(), ClipQuantize::Bar);
         assert_eq!(ClipQuantize::Bar.wire(), "bar");
+        assert_eq!(ClipSwing(0).cycle(), ClipSwing(25));
+        assert_eq!(ClipSwing(25).cycle(), ClipSwing(50));
+        assert_eq!(ClipSwing(100).cycle(), ClipSwing(0));
+        assert_eq!(ClipSwing(50).label(), "SW 50");
     }
 
     #[test]
@@ -885,6 +933,7 @@ mod tests {
         assert!((s.seq_level - 1.0).abs() < 1e-6);
         assert_eq!(s.kaoss_fx_target, KaossFxTarget::Voice);
         assert_eq!(s.clip_quantize, ClipQuantize::Bar);
+        assert_eq!(s.clip_swing, ClipSwing(0));
         assert!(!s.probe);
         assert!(!s.power_warn);
         assert!(!s.wifi_usb_hold);

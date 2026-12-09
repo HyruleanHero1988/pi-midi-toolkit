@@ -91,6 +91,10 @@ pub enum Request {
     BeatsPerBar {
         beats: u8,
     },
+    /// Phrase/SEQ playback swing 0..100 (odd sixteenth delay).
+    ClipSwing {
+        amount: u8,
+    },
     ClipLoad {
         slot: u8,
         #[serde(default)]
@@ -977,6 +981,9 @@ pub fn decode(request: Request) -> Result<Decoded, String> {
         Request::MorphPair { a, b } => Decoded::Command(Command::SetMorphPair { a, b }),
         Request::Tempo { bpm } => Decoded::Command(Command::SetTempo { bpm }),
         Request::BeatsPerBar { beats } => Decoded::Command(Command::SetBeatsPerBar { beats }),
+        Request::ClipSwing { amount } => Decoded::Command(Command::SetClipSwing {
+            amount: amount.min(100),
+        }),
         Request::ClipLoad {
             slot,
             length_ticks,

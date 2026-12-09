@@ -1609,6 +1609,9 @@ impl JamboxEngine {
             Command::SetBeatsPerBar { beats } => {
                 self.transport.set_beats_per_bar(beats as u32);
             }
+            Command::SetClipSwing { amount } => {
+                self.sequencer.set_swing(amount);
+            }
             Command::LaunchClip { slot, quantize } => {
                 self.sequencer
                     .launch(slot as usize, absolute_frame, quantize, &self.transport);

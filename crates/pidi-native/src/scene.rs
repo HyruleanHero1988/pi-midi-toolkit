@@ -2048,6 +2048,8 @@ fn draw_pads(scene: &mut Scene, model: &NativeModel) {
     let layout = model.layout;
     scene.fill_rect(layout.pads_qnt, model.clip_quantize.color());
     scene.text_centered(layout.pads_qnt, model.clip_quantize.label(), 0xffffff, 1);
+    scene.fill_rect(layout.pads_swing, model.clip_swing.color());
+    scene.text_centered(layout.pads_swing, &model.clip_swing.label(), 0xffffff, 1);
     scene.fill_rect(
         layout.pads_play,
         if !model.pads_edit { 0x689d6a } else { 0x3c3836 },
@@ -3997,6 +3999,8 @@ fn draw_seq(scene: &mut Scene, model: &NativeModel) {
     scene.text_centered(layout.seq_bpm_up, "+ BPM", 0xffffff, 2);
     scene.fill_rect(layout.seq_qnt, model.clip_quantize.color());
     scene.text_centered(layout.seq_qnt, model.clip_quantize.label(), 0xffffff, 2);
+    scene.fill_rect(layout.seq_swing, model.clip_swing.color());
+    scene.text_centered(layout.seq_swing, &model.clip_swing.label(), 0xffffff, 2);
 
     if grid_offer {
         scene.fill_rect(layout.seq_grid_mode, 0x458588);
