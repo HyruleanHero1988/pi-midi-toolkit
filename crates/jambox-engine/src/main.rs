@@ -204,7 +204,7 @@ fn run(
         waves::load_dir(std::path::Path::new(&user_waves), &mut bank);
     }
 
-    let (control_side, midi_in_side, midi_out_side, audio_side) = bus::channel();
+    let (control_side, midi_in_side, midi_out_side, fanout_rx, audio_side) = bus::channel();
     let scope = scope::ScopeTap::new();
     let hub = Arc::new(ipc::ClientHub::default());
     let midi_map = Arc::new(midi::MidiMap::default());
@@ -248,10 +248,10 @@ fn run(
     }
 
     let midi_io = Arc::new(midi::MidiIo::new(midi_in, midi_out));
+    ipc::spawn_midi_fanout(fanout_rx, Arc::clone(&hub), running.clone());
     midi::spawn_input(
         Arc::clone(&midi_io),
         Arc::clone(&midi_in_bus),
-        Arc::clone(&hub),
         Arc::clone(&midi_map),
         running.clone(),
     );

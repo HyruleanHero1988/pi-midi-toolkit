@@ -235,7 +235,7 @@ mod tests {
 
     #[test]
     fn a_finished_load_swaps_into_audio_and_bumps_info() {
-        let (mut control, _midi_in, _midi_out, mut audio) = bus::channel();
+        let (mut control, _midi_in, _midi_out, _fanout, mut audio) = bus::channel();
         let (tx, _rx) = mpsc::channel();
         let mut dj = DjState {
             jobs: Some(tx),
@@ -262,7 +262,7 @@ mod tests {
 
     #[test]
     fn a_stale_load_is_discarded() {
-        let (mut control, _midi_in, _midi_out, mut audio) = bus::channel();
+        let (mut control, _midi_in, _midi_out, _fanout, mut audio) = bus::channel();
         let (tx, _rx) = mpsc::channel();
         let mut dj = DjState {
             jobs: Some(tx),
@@ -284,7 +284,7 @@ mod tests {
 
     #[test]
     fn the_same_file_on_both_decks_shares_one_buffer() {
-        let (mut control, _midi_in, _midi_out, _audio) = bus::channel();
+        let (mut control, _midi_in, _midi_out, _fanout, _audio) = bus::channel();
         let (tx, _rx) = mpsc::channel();
         let mut dj = DjState {
             jobs: Some(tx),
@@ -307,7 +307,7 @@ mod tests {
 
     #[test]
     fn an_empty_path_ejects() {
-        let (mut control, _midi_in, _midi_out, mut audio) = bus::channel();
+        let (mut control, _midi_in, _midi_out, _fanout, mut audio) = bus::channel();
         let mut dj = DjState::default();
         dj.request(&mut control, 0, String::new(), String::new())
             .unwrap();
@@ -337,7 +337,7 @@ mod tests {
 
     #[test]
     fn each_deck_reports_its_own_analysed_bpm() {
-        let (mut control, _midi_in, _midi_out, _audio) = bus::channel();
+        let (mut control, _midi_in, _midi_out, _fanout, _audio) = bus::channel();
         let (tx, _rx) = mpsc::channel();
         let mut dj = DjState {
             jobs: Some(tx),
@@ -370,7 +370,7 @@ mod tests {
 
     #[test]
     fn a_failed_load_reports_the_error() {
-        let (mut control, _midi_in, _midi_out, _audio) = bus::channel();
+        let (mut control, _midi_in, _midi_out, _fanout, _audio) = bus::channel();
         let (tx, _rx) = mpsc::channel();
         let mut dj = DjState {
             jobs: Some(tx),

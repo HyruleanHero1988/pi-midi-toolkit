@@ -29,6 +29,47 @@ const DJ_TRACK_CAPACITY: usize = 8;
 const STATUS_CAPACITY: usize = 8;
 /// MIDI events waiting for the sender thread.
 const MIDI_OUT_CAPACITY: usize = 1024;
+/// UI MIDI notices waiting for JSON fan-out (producer: ingest, consumer: fan-out thread).
+const MIDI_FANOUT_CAPACITY: usize = 4096;
+
+/// Small copy payload for hardware / ingest → UI MIDI notices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MidiFanoutNotice {
+    pub event: MidiEvent,
+    /// Control session to skip (`None` = hardware path, every UI hears it).
+    pub origin: Option<u32>,
+    controller: [u8; 16],
+    controller_len: u8,
+}
+
+impl MidiFanoutNotice {
+    pub fn from_profile(event: MidiEvent, origin: Option<u32>, profile_id: &str) -> Self {
+        Self::with_controller(event, origin, Some(profile_id))
+    }
+
+    pub fn with_controller(event: MidiEvent, origin: Option<u32>, controller: Option<&str>) -> Self {
+        let mut bytes = [0u8; 16];
+        let mut len = 0u8;
+        if let Some(id) = controller {
+            let n = id.len().min(bytes.len());
+            bytes[..n].copy_from_slice(&id.as_bytes()[..n]);
+            len = n as u8;
+        }
+        Self {
+            event,
+            origin,
+            controller: bytes,
+            controller_len: len,
+        }
+    }
+
+    pub fn controller_str(&self) -> Option<&str> {
+        if self.controller_len == 0 {
+            return None;
+        }
+        std::str::from_utf8(&self.controller[..self.controller_len as usize]).ok()
+    }
+}
 
 /// A clip handed to the audio thread, or `None` to clear the slot.
 /// PCM handed to the audio thread for Library preview playback.
@@ -116,12 +157,22 @@ impl ControlSide {
 /// Producer half held by the MIDI input thread.
 pub struct MidiInSide {
     pub commands: Producer<Command>,
+    pub fanout: Producer<MidiFanoutNotice>,
 }
 
 impl MidiInSide {
     pub fn send(&mut self, command: Command) -> bool {
         self.commands.push(command).is_ok()
     }
+
+    pub fn send_fanout(&mut self, notice: MidiFanoutNotice) -> bool {
+        self.fanout.push(notice).is_ok()
+    }
+}
+
+/// Consumer half drained by the MIDI fan-out thread (JSON + ClientHub).
+pub struct MidiFanoutRx {
+    pub notices: Consumer<MidiFanoutNotice>,
 }
 
 /// Consumer half held by the MIDI output thread.
@@ -144,9 +195,10 @@ pub struct AudioSide {
 }
 
 /// Build every ring and split it into thread-owned halves.
-pub fn channel() -> (ControlSide, MidiInSide, MidiOutSide, AudioSide) {
+pub fn channel() -> (ControlSide, MidiInSide, MidiOutSide, MidiFanoutRx, AudioSide) {
     let (control_tx, control_rx) = RingBuffer::<Command>::new(COMMAND_CAPACITY);
     let (midi_tx, midi_rx) = RingBuffer::<Command>::new(COMMAND_CAPACITY);
+    let (fanout_tx, fanout_rx) = RingBuffer::<MidiFanoutNotice>::new(MIDI_FANOUT_CAPACITY);
     let (clip_tx, clip_rx) = RingBuffer::<ClipUpdate>::new(CLIP_CAPACITY);
     let (preview_tx, preview_rx) = RingBuffer::<PreviewUpdate>::new(PREVIEW_CAPACITY);
     let (dj_track_tx, dj_track_rx) = RingBuffer::<DjTrackSwap>::new(DJ_TRACK_CAPACITY);
@@ -167,9 +219,15 @@ pub fn channel() -> (ControlSide, MidiInSide, MidiOutSide, AudioSide) {
             dj_garbage: dj_garbage_rx,
             latest: Arc::clone(&latest),
         },
-        MidiInSide { commands: midi_tx },
+        MidiInSide {
+            commands: midi_tx,
+            fanout: fanout_tx,
+        },
         MidiOutSide {
             events: midi_out_rx,
+        },
+        MidiFanoutRx {
+            notices: fanout_rx,
         },
         AudioSide {
             control_commands: control_rx,
@@ -193,7 +251,7 @@ mod tests {
 
     #[test]
     fn commands_cross_the_ring_in_order() {
-        let (mut control, _midi_in, _midi_out, mut audio) = channel();
+        let (mut control, _midi_in, _midi_out, _fanout, mut audio) = channel();
         assert!(control.send(Command::AllNotesOff));
         assert!(control.send(Command::Panic));
         assert_eq!(audio.control_commands.pop().unwrap(), Command::AllNotesOff);
@@ -203,7 +261,7 @@ mod tests {
 
     #[test]
     fn midi_and_control_use_separate_rings() {
-        let (mut control, mut midi_in, _midi_out, mut audio) = channel();
+        let (mut control, mut midi_in, _midi_out, _fanout, mut audio) = channel();
         control.send(Command::Panic);
         midi_in.send(Command::AllNotesOff);
         assert_eq!(audio.control_commands.pop().unwrap(), Command::Panic);
@@ -212,7 +270,7 @@ mod tests {
 
     #[test]
     fn a_full_ring_reports_instead_of_blocking() {
-        let (mut control, _midi_in, _midi_out, _audio) = channel();
+        let (mut control, _midi_in, _midi_out, _fanout, _audio) = channel();
         let mut accepted = 0;
         for _ in 0..(COMMAND_CAPACITY + 64) {
             if control.send(Command::Panic) {
@@ -225,7 +283,7 @@ mod tests {
 
     #[test]
     fn replaced_clips_are_freed_on_the_control_thread() {
-        let (mut control, _midi_in, _midi_out, mut audio) = channel();
+        let (mut control, _midi_in, _midi_out, _fanout, mut audio) = channel();
         let clip = Box::new(Clip::new(
             vec![ClipEvent {
                 tick: 0,
@@ -251,7 +309,7 @@ mod tests {
 
     #[test]
     fn replaced_dj_tracks_come_back_to_the_control_thread() {
-        let (mut control, _midi_in, _midi_out, mut audio) = channel();
+        let (mut control, _midi_in, _midi_out, _fanout, mut audio) = channel();
         let track = Arc::new(DjTrack::with_grid(vec![0.0; 64], 48_000, None));
         assert!(control.send_dj_track(DjTrackSwap {
             deck: 0,
@@ -267,7 +325,7 @@ mod tests {
 
     #[test]
     fn status_reader_keeps_only_the_newest() {
-        let (mut control, _midi_in, _midi_out, mut audio) = channel();
+        let (mut control, _midi_in, _midi_out, _fanout, mut audio) = channel();
         for position in 0..3u64 {
             audio
                 .status
@@ -282,5 +340,32 @@ mod tests {
         }
         assert_eq!(control.latest_status().unwrap().engine.position, 2);
         assert!(control.latest_status().is_none());
+    }
+
+    #[test]
+    fn midi_fanout_notices_keep_push_order() {
+        let (_control, mut midi_in, _midi_out, mut fanout, _audio) = channel();
+        let a = MidiFanoutNotice::with_controller(
+            MidiEvent::NoteOn {
+                channel: 0,
+                note: 60,
+                velocity: 100,
+            },
+            None,
+            Some("generic"),
+        );
+        let b = MidiFanoutNotice::with_controller(
+            MidiEvent::NoteOff {
+                channel: 0,
+                note: 60,
+                velocity: 0,
+            },
+            Some(7),
+            None,
+        );
+        assert!(midi_in.send_fanout(a));
+        assert!(midi_in.send_fanout(b));
+        assert_eq!(fanout.notices.pop().unwrap(), a);
+        assert_eq!(fanout.notices.pop().unwrap(), b);
     }
 }
