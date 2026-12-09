@@ -153,6 +153,16 @@ impl VoicePool {
             .count()
     }
 
+    /// Held live keys for Punch RETRIG: (channel, note, velocity, group).
+    pub fn for_each_held_live(&self, mut f: impl FnMut(u8, u8, u8, usize)) {
+        for v in &self.voices {
+            if v.active && !v.recorded && !v.releasing {
+                let vel = (v.vel_tone * 127.0).round().clamp(1.0, 127.0) as u8;
+                f(v.channel, v.note, vel, v.group);
+            }
+        }
+    }
+
     /// Start (or retrigger) a live note on `group`'s wavetable.
     pub fn note_on(&mut self, channel: u8, note: u8, velocity: u8, group: usize) {
         self.start_note(

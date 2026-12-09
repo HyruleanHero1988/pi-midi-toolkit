@@ -2970,7 +2970,7 @@ impl Layout {
     pub const FX_SLIDER_COUNT: usize = Self::FX_INSERT_COUNT;
     /// Width reserved for the per-row EDIT button on EFFECTS.
     pub const EFFECTS_EDIT_W: i32 = 72;
-    pub const PUNCH_PAD_COUNT: usize = 8;
+    pub const PUNCH_PAD_COUNT: usize = jambox_core::PUNCH_PAD_COUNT;
     /// Right-edge width (px) of the KAOSS↔Punch sculpt strip when a slot is linked.
     pub const KAOSS_PUNCH_STRIP_W: i32 = 56;
 
@@ -5096,15 +5096,18 @@ impl Layout {
 
     pub fn punch_pad_cell(&self, index: usize) -> Rect {
         let i = (index % Self::PUNCH_PAD_COUNT) as i32;
-        let col = i % 4;
-        let row = i / 4;
+        let cols = 4i32;
+        let rows = ((Self::PUNCH_PAD_COUNT as i32) + cols - 1) / cols;
+        let col = i % cols;
+        let row = i / cols;
         // Full-width punch grid (insert rack lives on EFFECTS now).
+        // Nine pads → three rows of four (last row has RETRIG alone).
         let left = 16;
         let top = HUD_H + 60;
         let area_w = SCREEN_W - 16 - left;
         let area_h = 340;
-        let cw = area_w / 4;
-        let rh = area_h / 2;
+        let cw = area_w / cols;
+        let rh = area_h / rows.max(1);
         Rect {
             x: left + col * cw + 4,
             y: top + row * rh + 4,

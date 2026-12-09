@@ -25,7 +25,9 @@ use crate::fm::FmSynth;
 use crate::fx::{FxParams, FxUnit};
 use crate::kaoss::{unpack_xy, KaossMapper, LatestTouch, TouchDelta};
 use crate::mix::MixSource;
-use crate::punch::{boost_send_mix, PunchRack, PunchSource, PUNCH_PAD_COUNT};
+use crate::punch::{
+    boost_send_mix, punch_rate_period_samples, PunchRack, PunchSource, PUNCH_PAD_COUNT, PUNCH_RETRIG,
+};
 use crate::repeat::{
     note_from_hw_repeat_owner, RepeatEvent, RepeatRack, MAX_REPEAT_EVENTS_PER_BLOCK,
 };
@@ -259,6 +261,8 @@ pub struct JamboxEngine {
     drum_group_fx: FxUnit,
     bus_fx: FxUnit,
     punch: [PunchRack; PunchSource::COUNT],
+    /// Shared phase (samples) for Punch RETRIG note re-fires.
+    retrig_phase: f32,
     clip_fx: Vec<FxUnit>,
     clip_table: [[f32; TABLE_SIZE]; MAX_CLIPS],
     clip_baked: [bool; MAX_CLIPS],
@@ -465,6 +469,7 @@ impl JamboxEngine {
             drum_group_fx: FxUnit::new(sr),
             bus_fx: FxUnit::new(sr),
             punch: new_punch_racks(sr),
+            retrig_phase: 0.0,
             clip_fx: (0..MAX_CLIPS).map(|_| FxUnit::new(sr)).collect(),
             clip_table: [[0.0; TABLE_SIZE]; MAX_CLIPS],
             clip_baked: [false; MAX_CLIPS],
@@ -1002,12 +1007,72 @@ impl JamboxEngine {
         (&self.stereo_l[..n], &self.stereo_r[..n])
     }
 
+    /// Punch RETRIG: re-fire held Keys/Seq voices at the Slice-style rate.
+    /// Skips Clipper. Amount ≤ engage leaves sustain alone (no orphan note-offs).
+    fn tick_punch_retrig(&mut self, n: usize) {
+        const ENGAGE: f32 = 0.04;
+        let amount = self.punch[PunchSource::Keys as usize].amount(PUNCH_RETRIG);
+        if amount <= ENGAGE {
+            self.retrig_phase = 0.0;
+            return;
+        }
+        let sr = self.transport.sample_rate() as f32;
+        let bpm = self.transport.bpm().max(1.0) as f32;
+        let grid = self.punch[0].grid_mode();
+        let period = punch_rate_period_samples(amount, bpm, sr, grid).max(1) as f32;
+        self.retrig_phase += n as f32;
+        let mut fires = 0u32;
+        while self.retrig_phase >= period {
+            self.retrig_phase -= period;
+            fires = fires.saturating_add(1);
+            if fires > 8 {
+                self.retrig_phase = self.retrig_phase % period;
+                break;
+            }
+        }
+        if fires == 0 {
+            return;
+        }
+        // Live Keys / FM only for MVP (Seq clip retrig can follow later).
+        {
+            let mut held = [(0u8, 0u8, 0u8, 0usize); crate::voice::MAX_VOICES];
+            let mut count = 0usize;
+            self.voices.for_each_held_live(|ch, note, vel, group| {
+                if count < held.len() {
+                    held[count] = (ch, note, vel, group);
+                    count += 1;
+                }
+            });
+            for &(ch, note, vel, group) in held.iter().take(count) {
+                for _ in 0..fires {
+                    self.voices.note_on(ch, note, vel, group);
+                }
+            }
+        }
+        if self.fm_enabled {
+            let mut fm_buf = [(0u8, 0u8, 0u8); 16];
+            let mut fm_count = 0usize;
+            self.fm.for_each_held_live(|ch, note, vel| {
+                if fm_count < fm_buf.len() {
+                    fm_buf[fm_count] = (ch, note, vel);
+                    fm_count += 1;
+                }
+            });
+            for &(ch, note, vel) in fm_buf.iter().take(fm_count) {
+                for _ in 0..fires {
+                    self.fm.note_on_retrigger(ch, note, vel);
+                }
+            }
+        }
+    }
+
     /// Render one span with the current parameter set. No events happen inside.
     fn render_span(&mut self, out: &mut [f32]) {
         let n = out.len();
         if n == 0 {
             return;
         }
+        self.tick_punch_retrig(n);
         let Self {
             transport,
             bank,
@@ -1568,7 +1633,12 @@ impl JamboxEngine {
                 source,
                 slot,
                 amount,
-            } => self.punch_src(source).set_amount(slot, amount),
+            } => {
+                self.punch_src(source).set_amount(slot, amount);
+                if slot == PUNCH_RETRIG && amount <= 0.04 {
+                    self.retrig_phase = 0.0;
+                }
+            }
             Command::SetPunchLock { source, locked } => self.punch_src(source).set_locked(locked),
             Command::SetPunchGrab { source, active } => self.punch_src(source).set_grabbing(active),
             Command::SetPunchBufferPrio { mode } => {
@@ -3294,6 +3364,61 @@ mod tests {
         assert!((e.fx_params(FxTarget::Drum(0)).delay_mix - 0.7).abs() < 1e-6);
         assert_eq!(e.fx_params(FxTarget::Bus).delay_mix, 0.0);
         assert_eq!(e.fx_params(FxTarget::Voice(0)).delay_mix, 0.0);
+    }
+
+    #[test]
+    fn punch_retrig_restarts_held_wavetable_envelope() {
+        let mut e = engine();
+        let mut midi = MidiOutSink::new();
+        let mut out = vec![0.0f32; 512];
+        e.render(
+            &mut out,
+            &[ScheduledCommand::now(Command::NoteOn {
+                channel: 0,
+                note: 60,
+                velocity: 120,
+            })],
+            &mut midi,
+        );
+        // Settle into sustain.
+        for _ in 0..40 {
+            e.render(&mut out, &[], &mut midi);
+        }
+        let amp_before = e.voices.held_count();
+        assert_eq!(amp_before, 1);
+        apply_now(
+            &mut e,
+            Command::SetPunchFx {
+                source: PunchSource::Keys as u8,
+                slot: crate::PUNCH_RETRIG,
+                amount: 1.0, // 1/32 — frequent fires
+            },
+        );
+        // Enough samples for at least one retrig period at 120 BPM / 48k.
+        for _ in 0..20 {
+            e.render(&mut out, &[], &mut midi);
+        }
+        assert_eq!(e.voices.held_count(), 1, "retrig must not strand notes");
+        apply_now(
+            &mut e,
+            Command::SetPunchFx {
+                source: PunchSource::Keys as u8,
+                slot: crate::PUNCH_RETRIG,
+                amount: 0.0,
+            },
+        );
+        e.render(
+            &mut out,
+            &[ScheduledCommand::now(Command::NoteOff {
+                channel: 0,
+                note: 60,
+            })],
+            &mut midi,
+        );
+        for _ in 0..80 {
+            e.render(&mut out, &[], &mut midi);
+        }
+        assert_eq!(e.voices.held_count(), 0, "note-off after retrig must release");
     }
 
     #[test]

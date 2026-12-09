@@ -5872,6 +5872,7 @@ fn draw_fx(scene: &mut Scene, model: &NativeModel) {
     scene.text_centered(clear, "CLEAR", 0xffffff, 2);
     const PUNCH_COLOR: [u32; Layout::PUNCH_PAD_COUNT] = [
         0xfb4934, 0xfe8019, 0xd79921, 0xb8bb26, 0x8ec07c, 0x458588, 0xb16286, 0xcc241d,
+        0xd3869b,
     ];
     for index in 0..Layout::PUNCH_PAD_COUNT {
         let cell = layout.punch_pad_cell(index);
