@@ -5380,10 +5380,20 @@ fn draw_map(scene: &mut Scene, model: &NativeModel) {
         );
         scene.fill_rect(layout.map_cc_delete_btn(), 0x9d0006);
         scene.text_centered(layout.map_cc_delete_btn(), "DEL", 0xffffff, 2);
+        let inv_on = model
+            .cc_map
+            .get(model.cc_map_selected)
+            .map(|e| e.invert)
+            .unwrap_or(false);
+        scene.fill_rect(
+            layout.map_cc_invert_btn(),
+            if inv_on { 0xb8bb26 } else { 0x458588 },
+        );
+        scene.text_centered(layout.map_cc_invert_btn(), "INV", 0xffffff, 2);
         scene.text(
-            500,
+            548,
             crate::layout::HUD_H + 16,
-            "CC REMAP — tap rule to select, re-tap +1 out CC",
+            "CC — select, re-tap +1 out CC",
             0xfbf1c7,
         );
         if model.cc_map.is_empty() {
@@ -5399,13 +5409,27 @@ fn draw_map(scene: &mut Scene, model: &NativeModel) {
             let selected = model.cc_map_selected == i;
             scene.fill_rect(rect, if selected { 0x689d6a } else { 0x504945 });
             let label = format!(
-                "ch{} CC{} → ch{} CC{}",
+                "ch{} CC{} → ch{} CC{}  {}-{}→{}-{}{}",
                 e.in_channel + 1,
                 e.in_cc,
                 e.out_channel + 1,
-                e.out_cc
+                e.out_cc,
+                e.in_min,
+                e.in_max,
+                e.out_min,
+                e.out_max,
+                if e.invert { " INV" } else { "" }
             );
             scene.text_cell(rect, &label, 0xfbf1c7, 2, TextAlign::Left);
+        }
+        let labels = ["INlo", "INhi", "OUTlo", "OUThi"];
+        for field in 0..4u8 {
+            let down = layout.map_cc_nudge_btn(field, false);
+            let up = layout.map_cc_nudge_btn(field, true);
+            scene.fill_rect(down, 0x3c3836);
+            scene.fill_rect(up, 0x3c3836);
+            scene.text_centered(down, &format!("-{}", labels[field as usize]), 0xfbf1c7, 1);
+            scene.text_centered(up, &format!("+{}", labels[field as usize]), 0xfbf1c7, 1);
         }
         return;
     }

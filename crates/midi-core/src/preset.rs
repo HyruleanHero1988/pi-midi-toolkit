@@ -113,13 +113,61 @@ impl ChannelMapMode {
     }
 }
 
-/// One CC rewrite rule: `(in_ch, in_cc) → (out_ch, out_cc)`.
+fn default_cc_max() -> u8 {
+    127
+}
+
+/// One CC rewrite rule: `(in_ch, in_cc) → (out_ch, out_cc)` with optional value scale.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CcMapEntry {
     pub in_channel: u8,
     pub in_cc: u8,
     pub out_channel: u8,
     pub out_cc: u8,
+    #[serde(default)]
+    pub in_min: u8,
+    #[serde(default = "default_cc_max")]
+    pub in_max: u8,
+    #[serde(default)]
+    pub out_min: u8,
+    #[serde(default = "default_cc_max")]
+    pub out_max: u8,
+    #[serde(default)]
+    pub invert: bool,
+}
+
+impl CcMapEntry {
+    pub fn identity_number(in_channel: u8, in_cc: u8) -> Self {
+        Self {
+            in_channel: in_channel & 0x0f,
+            in_cc: in_cc & 0x7f,
+            out_channel: in_channel & 0x0f,
+            out_cc: in_cc & 0x7f,
+            in_min: 0,
+            in_max: 127,
+            out_min: 0,
+            out_max: 127,
+            invert: false,
+        }
+    }
+
+    /// Linear map of `value` through in/out ranges, with optional invert, clamp 0–127.
+    pub fn map_value(self, value: u8) -> u8 {
+        let v = value.min(127);
+        let in_lo = self.in_min.min(self.in_max).min(127);
+        let in_hi = self.in_min.max(self.in_max).min(127);
+        let out_lo = self.out_min.min(self.out_max).min(127);
+        let out_hi = self.out_min.max(self.out_max).min(127);
+        let clamped = v.clamp(in_lo, in_hi);
+        let mapped = if in_hi == in_lo {
+            out_lo
+        } else {
+            let t = (clamped as u16 - in_lo as u16) as f32 / (in_hi - in_lo) as f32;
+            let t = if self.invert { 1.0 - t } else { t };
+            (out_lo as f32 + t * (out_hi - out_lo) as f32).round() as u8
+        };
+        mapped.min(127)
+    }
 }
 
 fn default_true() -> bool {

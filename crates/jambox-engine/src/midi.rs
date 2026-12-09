@@ -253,7 +253,7 @@ impl MidiMap {
             MidiEvent::ControlChange {
                 channel: mapped.out_channel & 0x0f,
                 controller: mapped.out_cc & 0x7f,
-                value,
+                value: mapped.map_value(value),
             }
         } else {
             event

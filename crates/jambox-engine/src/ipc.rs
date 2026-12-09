@@ -549,6 +549,11 @@ pub fn handle_line(
                         in_cc: e.in_cc,
                         out_channel: e.out_channel,
                         out_cc: e.out_cc,
+                        in_min: e.in_min,
+                        in_max: e.in_max,
+                        out_min: e.out_min,
+                        out_max: e.out_max,
+                        invert: e.invert,
                     })
                     .collect(),
             );

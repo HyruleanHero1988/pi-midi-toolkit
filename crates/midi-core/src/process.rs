@@ -133,12 +133,7 @@ pub struct ProcessorChain {
 
 impl ProcessorChain {
     pub fn from_preset(preset: &EnginePreset) -> Self {
-        let mut cc_map = [CcMapEntry {
-            in_channel: 0,
-            in_cc: 0,
-            out_channel: 0,
-            out_cc: 0,
-        }; MAX_CC_MAP];
+        let mut cc_map = [CcMapEntry::identity_number(0, 0); MAX_CC_MAP];
         let n = preset.cc_map.len().min(MAX_CC_MAP);
         cc_map[..n].clone_from_slice(&preset.cc_map[..n]);
         Self {
@@ -165,12 +160,7 @@ impl ProcessorChain {
             transpose_skip_drums: true,
             zones: Vec::new(),
             channel_map: ChannelMapMode::Identity,
-            cc_map: [CcMapEntry {
-                in_channel: 0,
-                in_cc: 0,
-                out_channel: 0,
-                out_cc: 0,
-            }; MAX_CC_MAP],
+            cc_map: [CcMapEntry::identity_number(0, 0); MAX_CC_MAP],
             cc_len: 0,
             velocity: VelocityRuntime::PassThrough,
         }
@@ -270,7 +260,7 @@ fn process_mapped(chain: &ProcessorChain, event: MidiEvent) -> ProcessOutput {
                 out.push(MidiEvent::ControlChange {
                     channel: mapped.out_channel & 0x0f,
                     controller: mapped.out_cc & 0x7f,
-                    value,
+                    value: mapped.map_value(value),
                 });
             } else {
                 push_mapped_channel_events(&mut out, chain, event);
@@ -474,14 +464,12 @@ mod tests {
 
     #[test]
     fn cc_remap_overrides_channel_map() {
+        let mut entry = CcMapEntry::identity_number(0, 1);
+        entry.out_channel = 2;
+        entry.out_cc = 11;
         let c = chain(
             ChannelMapMode::AllTo { channel: 5 },
-            vec![CcMapEntry {
-                in_channel: 0,
-                in_cc: 1,
-                out_channel: 2,
-                out_cc: 11,
-            }],
+            vec![entry],
             VelocityConfig::PassThrough,
         );
         let out = process_event(
@@ -498,6 +486,45 @@ mod tests {
                 channel: 2,
                 controller: 11,
                 value: 90,
+            }
+        );
+    }
+
+    #[test]
+    fn cc_rescale_and_invert() {
+        let mut entry = CcMapEntry::identity_number(0, 1);
+        entry.out_min = 20;
+        entry.out_max = 100;
+        assert_eq!(entry.map_value(0), 20);
+        assert_eq!(entry.map_value(127), 100);
+        entry.invert = true;
+        assert_eq!(entry.map_value(0), 100);
+        assert_eq!(entry.map_value(127), 20);
+        entry.invert = false;
+        entry.in_min = 10;
+        entry.in_max = 100;
+        assert_eq!(entry.map_value(0), 20); // clamp to in_min then map
+        assert_eq!(entry.map_value(200), 100);
+
+        let c = chain(
+            ChannelMapMode::Identity,
+            vec![entry],
+            VelocityConfig::PassThrough,
+        );
+        let out = process_event(
+            &c,
+            MidiEvent::ControlChange {
+                channel: 0,
+                controller: 1,
+                value: 10,
+            },
+        );
+        assert_eq!(
+            out.as_slice()[0],
+            MidiEvent::ControlChange {
+                channel: 0,
+                controller: 1,
+                value: 20,
             }
         );
     }
@@ -705,12 +732,12 @@ mod tests {
     fn process_event_is_allocation_free_smoke() {
         let c = chain(
             ChannelMapMode::AllTo { channel: 2 },
-            vec![CcMapEntry {
-                in_channel: 0,
-                in_cc: 1,
-                out_channel: 2,
-                out_cc: 11,
-            }],
+            {
+                let mut e = CcMapEntry::identity_number(0, 1);
+                e.out_channel = 2;
+                e.out_cc = 11;
+                vec![e]
+            },
             VelocityConfig::AlwaysFull,
         );
         for i in 0..10_000u32 {

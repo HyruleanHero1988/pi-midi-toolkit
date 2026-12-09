@@ -4631,12 +4631,8 @@ impl NativeModel {
             self.mark_dirty();
             return;
         }
-        self.cc_map.push(midi_core::CcMapEntry {
-            in_channel: channel,
-            in_cc: cc,
-            out_channel: channel,
-            out_cc: cc,
-        });
+        self.cc_map
+            .push(midi_core::CcMapEntry::identity_number(channel, cc));
         self.cc_map_selected = self.cc_map.len() - 1;
         self.push_cc_map(outbox);
         self.persist_midi_filters();
@@ -7456,6 +7452,22 @@ impl NativeModel {
                     self.status_line = "CC rule deleted".into();
                 }
             }
+            Hit::MapCcInvert => {
+                self.tap_ui(slot, id, gesture, px, py);
+                if self.cc_map_selected < self.cc_map.len() {
+                    let e = &mut self.cc_map[self.cc_map_selected];
+                    e.invert = !e.invert;
+                    let inv = e.invert;
+                    self.push_cc_map(outbox);
+                    self.persist_midi_filters();
+                    self.write_thru_preset_now();
+                    self.status_line = if inv {
+                        "CC invert on".into()
+                    } else {
+                        "CC invert off".into()
+                    };
+                }
+            }
             Hit::MapCcRow(index) => {
                 self.tap_ui(slot, id, gesture, px, py);
                 if index < self.cc_map.len() {
@@ -7483,7 +7495,34 @@ impl NativeModel {
                     }
                 }
             }
-            Hit::MapCcNudge { .. } => {}
+            Hit::MapCcNudge { field, up } => {
+                self.tap_ui(slot, id, gesture, px, py);
+                if self.cc_map_selected < self.cc_map.len() {
+                    let e = &mut self.cc_map[self.cc_map_selected];
+                    let step: i16 = if up { 1 } else { -1 };
+                    let apply = |v: &mut u8| {
+                        *v = (*v as i16 + step).clamp(0, 127) as u8;
+                    };
+                    match field {
+                        0 => apply(&mut e.in_min),
+                        1 => apply(&mut e.in_max),
+                        2 => apply(&mut e.out_min),
+                        3 => apply(&mut e.out_max),
+                        _ => {}
+                    }
+                    self.push_cc_map(outbox);
+                    self.persist_midi_filters();
+                    self.write_thru_preset_now();
+                    self.status_line = format!(
+                        "scale {}-{} → {}-{}{}",
+                        e.in_min,
+                        e.in_max,
+                        e.out_min,
+                        e.out_max,
+                        if e.invert { " INV" } else { "" }
+                    );
+                }
+            }
             Hit::MapFilterOpen => {
                 self.tap_ui(slot, id, gesture, px, py);
                 self.map_out_edit = None;
