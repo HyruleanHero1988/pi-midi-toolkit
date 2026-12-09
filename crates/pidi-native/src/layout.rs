@@ -5531,6 +5531,8 @@ pub enum Surface {
     FxSlider {
         index: usize,
     },
+    /// EFFECTS→MIC: drag the LEVEL chip (reuses the VOX chip rect).
+    FxMicLevel,
     EffectDetailSlider {
         index: usize,
     },

@@ -22,6 +22,8 @@ pub enum FxTarget {
     Drum(u8),
     /// The shared "all drums" kit bus.
     DrumGroup,
+    /// USB mic / line capture insert (before sum with keys/drums).
+    Mic,
     /// Master mix bus.
     Bus,
     /// Clip slot insert (phrase pad or SEQ).

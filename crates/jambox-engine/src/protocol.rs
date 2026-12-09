@@ -372,6 +372,7 @@ pub enum FxTargetSpec {
     Voice { index: u16 },
     Drum { index: u8 },
     DrumGroup,
+    Mic,
     Bus,
     Clip { slot: u8 },
 }
@@ -382,6 +383,7 @@ impl From<FxTargetSpec> for FxTarget {
             FxTargetSpec::Voice { index } => FxTarget::Voice(index),
             FxTargetSpec::Drum { index } => FxTarget::Drum(index),
             FxTargetSpec::DrumGroup => FxTarget::DrumGroup,
+            FxTargetSpec::Mic => FxTarget::Mic,
             FxTargetSpec::Bus => FxTarget::Bus,
             FxTargetSpec::Clip { slot } => FxTarget::Clip(slot),
         }
@@ -1315,6 +1317,16 @@ mod tests {
                 assert_eq!(param, FxParam::DelayMix);
             }
             _ => panic!("wrong decode"),
+        }
+        let mic = decode_line(
+            r#"{"cmd":"fx","target":{"kind":"mic"},"param":"drive","value":0.6}"#,
+        );
+        match mic {
+            Decoded::Command(Command::SetFx { target, param, .. }) => {
+                assert_eq!(target, FxTarget::Mic);
+                assert_eq!(param, FxParam::Drive);
+            }
+            _ => panic!("mic fx decode failed"),
         }
     }
 

@@ -256,6 +256,12 @@ pub struct SessionState {
     #[serde(default)]
     pub kaoss_fx_hold: bool,
     pub fx_bus: [f32; 3],
+    /// Mic insert mixes: [drive, delay_mix, reverb_mix]. Missing → dry (0).
+    #[serde(default)]
+    pub fx_mic: [f32; 3],
+    /// Mic reverb SIZE (EFFECTS→MIC→REVERB→EDIT). Missing → engine default.
+    #[serde(default = "default_fx_reverb_size")]
+    pub fx_mic_reverb_size: f32,
     /// Per-voice flanger wet (SYNTH FLANGE / FX→VOICE).
     #[serde(default)]
     pub fx_flanger: f32,
@@ -618,6 +624,10 @@ fn default_fx_flanger_rate() -> f32 {
     0.35
 }
 
+fn default_fx_reverb_size() -> f32 {
+    0.45
+}
+
 fn default_kaoss_y_bend() -> u8 {
     jambox_core::DEFAULT_Y_BEND_SEMIS
 }
@@ -694,6 +704,8 @@ impl Default for SessionState {
             kaoss_hold: false,
             kaoss_fx_hold: false,
             fx_bus: [0.0, 0.0, 0.0],
+            fx_mic: [0.0, 0.0, 0.0],
+            fx_mic_reverb_size: default_fx_reverb_size(),
             fx_flanger: 0.0,
             fx_flanger_rate: default_fx_flanger_rate(),
             fx_bus_flanger: 0.0,
@@ -840,6 +852,25 @@ mod tests {
         assert_eq!(ClipQuantize::Beat.cycle(), ClipQuantize::Off);
         assert_eq!(ClipQuantize::Off.cycle(), ClipQuantize::Bar);
         assert_eq!(ClipQuantize::Bar.wire(), "bar");
+    }
+
+    #[test]
+    fn session_roundtrip_includes_fx_mic() {
+        let mut s = SessionState::default();
+        s.fx_mic = [0.4, 0.1, 0.7];
+        s.fx_mic_reverb_size = 0.62;
+        let json = serde_json::to_string(&s).unwrap();
+        let back: SessionState = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.fx_mic, [0.4, 0.1, 0.7]);
+        assert!((back.fx_mic_reverb_size - 0.62).abs() < 1e-6);
+    }
+
+    #[test]
+    fn old_session_json_defaults_fx_mic_dry() {
+        let json = r#"{"version":1,"bpm":120.0,"morph":0.5,"tone":0.5,"level":0.8,"attack":0.05,"release":0.3,"morph_a":0,"morph_b":1,"kaoss_scale_index":1,"kaoss_key":0,"kaoss_octaves":2,"kaoss_program":0,"kaoss_gate":0,"kaoss_hold":false,"fx_bus":[0.0,0.0,0.0]}"#;
+        let s: SessionState = serde_json::from_str(json).unwrap();
+        assert_eq!(s.fx_mic, [0.0, 0.0, 0.0]);
+        assert!((s.fx_mic_reverb_size - 0.45).abs() < 1e-6);
     }
 
     #[test]

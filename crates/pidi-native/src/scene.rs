@@ -5940,6 +5940,7 @@ fn draw_effects(scene: &mut Scene, model: &NativeModel) {
             crate::model::FxEditTarget::Bus => 0x458588,
             crate::model::FxEditTarget::Voice => 0xb16286,
             crate::model::FxEditTarget::DrumGroup => 0xd79921,
+            crate::model::FxEditTarget::Mic => 0x458588,
         },
     );
     scene.text_centered(
@@ -5948,38 +5949,54 @@ fn draw_effects(scene: &mut Scene, model: &NativeModel) {
             crate::model::FxEditTarget::Bus => "BUS",
             crate::model::FxEditTarget::Voice => "VOICE",
             crate::model::FxEditTarget::DrumGroup => "DRUMS",
+            crate::model::FxEditTarget::Mic => "MIC",
         },
         0xffffff,
         2,
     );
     let scope_on = model.fx_target == crate::model::FxEditTarget::Voice;
-    scene.fill_rect(
-        layout.settings_fx_voice_scope,
-        if scope_on {
-            model.fx_voice_scope.color()
-        } else {
-            0x3c3836
-        },
-    );
-    scene.text_centered(
-        layout.settings_fx_voice_scope,
-        if scope_on {
-            model.fx_voice_scope.label()
-        } else {
-            "VOX"
-        },
-        0xffffff,
-        2,
-    );
+    let mic_on = model.fx_target == crate::model::FxEditTarget::Mic;
+    if mic_on {
+        // LEVEL chip: fill shows input_level (mic stays muted until armed).
+        draw_row_slider(
+            scene,
+            layout.settings_fx_voice_scope,
+            "LEVEL",
+            model.input_level,
+            0x458588,
+            None,
+        );
+    } else {
+        scene.fill_rect(
+            layout.settings_fx_voice_scope,
+            if scope_on {
+                model.fx_voice_scope.color()
+            } else {
+                0x3c3836
+            },
+        );
+        scene.text_centered(
+            layout.settings_fx_voice_scope,
+            if scope_on {
+                model.fx_voice_scope.label()
+            } else {
+                "VOX"
+            },
+            0xffffff,
+            2,
+        );
+    }
     let inserts = match model.fx_target {
         crate::model::FxEditTarget::Bus => &model.fx_bus,
         crate::model::FxEditTarget::Voice => model.voice_fx_sliders(),
         crate::model::FxEditTarget::DrumGroup => &model.fx_drum,
+        crate::model::FxEditTarget::Mic => &model.fx_mic,
     };
     let insert_color = match model.fx_target {
         crate::model::FxEditTarget::Bus => 0x458588,
         crate::model::FxEditTarget::Voice => 0xb16286,
         crate::model::FxEditTarget::DrumGroup => 0xd79921,
+        crate::model::FxEditTarget::Mic => 0x458588,
     };
     for index in 0..Layout::FX_INSERT_COUNT {
         let track = layout.settings_fx_slider(index);
@@ -6018,6 +6035,7 @@ fn draw_effects_edit(scene: &mut Scene, model: &NativeModel) {
         crate::model::FxEditTarget::Bus => 0x458588,
         crate::model::FxEditTarget::Voice => 0xb16286,
         crate::model::FxEditTarget::DrumGroup => 0xd79921,
+        crate::model::FxEditTarget::Mic => 0x458588,
     };
     for (i, (name, label)) in params.iter().enumerate() {
         let track = layout.effects_detail_slider(i);

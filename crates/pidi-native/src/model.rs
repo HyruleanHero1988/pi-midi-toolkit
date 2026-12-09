@@ -200,16 +200,18 @@ pub enum FxEditTarget {
     Bus,
     Voice,
     DrumGroup,
+    Mic,
 }
 
 impl FxEditTarget {
-    pub const ALL: [Self; 3] = [Self::Bus, Self::Voice, Self::DrumGroup];
+    pub const ALL: [Self; 4] = [Self::Bus, Self::Voice, Self::DrumGroup, Self::Mic];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Bus => "BUS",
             Self::Voice => "VOICE",
             Self::DrumGroup => "DRUMS",
+            Self::Mic => "MIC",
         }
     }
 
@@ -218,12 +220,13 @@ impl FxEditTarget {
             Self::Bus => 0,
             Self::Voice => 1,
             Self::DrumGroup => 2,
+            Self::Mic => 3,
         }
     }
 }
 
 /// Secondary insert-FX knobs (0..1), parallel to the six wet mixes.
-/// Mix amounts live in `fx_bus` / `fx_voice` / `fx_drum`; these are TIME/FB/RATE/…
+/// Mix amounts live in `fx_bus` / `fx_voice` / `fx_drum` / `fx_mic`; these are TIME/FB/RATE/…
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FxDetailParams {
     pub delay_time: f32,
@@ -560,8 +563,10 @@ pub struct NativeModel {
     /// Kept in sync with `fx_detail[Voice].flanger_rate`.
     pub fx_flanger_rate: f32,
     pub fx_drum: [f32; 6],
-    /// Secondary knobs per insert target: [bus, voice, drum_group].
-    pub fx_detail: [FxDetailParams; 3],
+    /// Mic insert wet mixes (drive / delay / reverb / …). Default all zero.
+    pub fx_mic: [f32; 6],
+    /// Secondary knobs per insert target: [bus, voice, drum_group, mic].
+    pub fx_detail: [FxDetailParams; 4],
     pub fx_target: FxEditTarget,
     pub fx_voice_scope: session::VoiceFxScope,
     /// EFFECTS page: which insert (0..5) is open for fine-tune, if any.
@@ -1039,7 +1044,8 @@ impl NativeModel {
             fx_seq: [0.0; 6],
             fx_flanger_rate: 0.35,
             fx_drum: [0.0; 6],
-            fx_detail: [FxDetailParams::default(); 3],
+            fx_mic: [0.0; 6],
+            fx_detail: [FxDetailParams::default(); 4],
             fx_target: FxEditTarget::Bus,
             fx_voice_scope: session::VoiceFxScope::Live,
             effects_edit: None,
@@ -3775,6 +3781,16 @@ impl NativeModel {
             s.fx_bus_chorus.clamp(0.0, 1.0),
             s.fx_bus_phaser.clamp(0.0, 1.0),
         ];
+        self.fx_mic = [
+            s.fx_mic[0].clamp(0.0, 1.0),
+            s.fx_mic[1].clamp(0.0, 1.0),
+            s.fx_mic[2].clamp(0.0, 1.0),
+            0.0,
+            0.0,
+            0.0,
+        ];
+        self.fx_detail[FxEditTarget::Mic.index()].reverb_size =
+            s.fx_mic_reverb_size.clamp(0.0, 1.0);
         // Voice flange (SYNTH / FX→VOICE); bus flange is independent global wet.
         self.fx_voice[3] = s.fx_flanger.clamp(0.0, 1.0);
         self.fx_voice[4] = s.fx_chorus.clamp(0.0, 1.0);
@@ -3950,6 +3966,9 @@ impl NativeModel {
         for (i, name) in Self::FX_PARAM_NAMES.iter().enumerate() {
             outbox.fx_bus(name, self.fx_bus[i]);
         }
+        for (i, name) in Self::FX_PARAM_NAMES.iter().enumerate() {
+            outbox.fx_mic(name, self.fx_mic[i]);
+        }
         self.push_voice_fx("flanger_mix", self.fx_voice[3], outbox);
         self.push_voice_fx("chorus_mix", self.fx_voice[4], outbox);
         self.push_voice_fx("phaser_mix", self.fx_voice[5], outbox);
@@ -3957,6 +3976,7 @@ impl NativeModel {
         self.push_fx_detail_target(FxEditTarget::Bus, outbox);
         self.push_fx_detail_target(FxEditTarget::Voice, outbox);
         self.push_fx_detail_target(FxEditTarget::DrumGroup, outbox);
+        self.push_fx_detail_target(FxEditTarget::Mic, outbox);
         self.sync_wave_bank();
         self.push_kaoss_scale(outbox);
         // Last screen is still written to settings.json, but power-on is
@@ -4009,6 +4029,8 @@ impl NativeModel {
             kaoss_punch_link: self.kaoss_punch_link.map(|i| i as u8),
             input_bypass: self.input_bypass,
             fx_bus: [self.fx_bus[0], self.fx_bus[1], self.fx_bus[2]],
+            fx_mic: [self.fx_mic[0], self.fx_mic[1], self.fx_mic[2]],
+            fx_mic_reverb_size: self.fx_detail[FxEditTarget::Mic.index()].reverb_size,
             fx_flanger: self.fx_voice[3],
             fx_flanger_rate: self.fx_flanger_rate,
             fx_bus_flanger: self.fx_bus[3],
@@ -6720,8 +6742,24 @@ impl NativeModel {
                 self.cycle_fx_target();
             }
             Hit::FxVoiceScope => {
-                self.tap_ui(slot, id, gesture, px, py);
-                self.cycle_fx_voice_scope();
+                if self.fx_target == FxEditTarget::Mic {
+                    // MIC page: this chip is LEVEL (input_level), not VOX scope.
+                    self.fingers[slot] = Finger {
+                        active: true,
+                        id,
+                        gesture,
+                        x: 0.0,
+                        y: 0.0,
+                        px,
+                        py,
+                        surface: Surface::FxMicLevel,
+                        gate_on: false,
+                    };
+                    self.apply_fx_mic_level(px, py, false, outbox);
+                } else {
+                    self.tap_ui(slot, id, gesture, px, py);
+                    self.cycle_fx_voice_scope();
+                }
             }
             Hit::FxSlider(index) => {
                 let now = Instant::now();
@@ -7450,6 +7488,10 @@ impl NativeModel {
                 let px = self.fingers[slot].px;
                 self.apply_fx_slider(index, px, py, true, outbox);
             }
+            Surface::FxMicLevel => {
+                let px = self.fingers[slot].px;
+                self.apply_fx_mic_level(px, py, true, outbox);
+            }
             Surface::EffectDetailSlider { index } => {
                 let px = self.fingers[slot].px;
                 self.apply_effect_detail_slider(index, px, py, outbox);
@@ -7677,6 +7719,7 @@ impl NativeModel {
             | Surface::SpacePad
             | Surface::KitSlider { .. }
             | Surface::FxSlider { .. }
+            | Surface::FxMicLevel
             | Surface::EffectDetailSlider { .. }
             | Surface::MixBus { .. }
             | Surface::EnvSlider { .. }
@@ -8980,6 +9023,7 @@ impl NativeModel {
             FxEditTarget::Bus => outbox.fx_bus(name, value),
             FxEditTarget::Voice => self.push_voice_fx(name, value, outbox),
             FxEditTarget::DrumGroup => outbox.fx_drum_group(name, value),
+            FxEditTarget::Mic => outbox.fx_mic(name, value),
         }
     }
 
@@ -9029,6 +9073,7 @@ impl NativeModel {
                 FxEditTarget::Bus => self.fx_bus[0] = value,
                 FxEditTarget::Voice => self.fx_voice[0] = value,
                 FxEditTarget::DrumGroup => self.fx_drum[0] = value,
+                FxEditTarget::Mic => self.fx_mic[0] = value,
             }
             self.push_fx_param("drive", value, outbox);
             self.status_line = format!("{} drive {:.2}", self.fx_target.label(), value);
@@ -9058,6 +9103,7 @@ impl NativeModel {
                 FxEditTarget::Bus => self.fx_bus[0],
                 FxEditTarget::Voice => self.fx_voice[0],
                 FxEditTarget::DrumGroup => self.fx_drum[0],
+                FxEditTarget::Mic => self.fx_mic[0],
             };
         }
         self.fx_detail[self.fx_target.index()]
@@ -9620,6 +9666,21 @@ impl NativeModel {
         self.mark_dirty();
     }
 
+    fn apply_fx_mic_level(&mut self, px: i32, py: i32, moving: bool, outbox: &mut Outbox) {
+        let track = self.layout.settings_fx_voice_scope;
+        let Some(value) = Self::horizontal_slider_t(track, px, py) else {
+            return;
+        };
+        if !Self::accept_slider_value(self.input_level, value, moving) {
+            return;
+        }
+        self.input_level = value.clamp(0.0, 1.0);
+        outbox.synth("input_level", self.input_level);
+        self.status_line = format!("MIC level {:.2}", self.input_level);
+        self.session_dirty = true;
+        self.mark_dirty();
+    }
+
     fn apply_fx_slider(
         &mut self,
         index: usize,
@@ -9639,6 +9700,7 @@ impl NativeModel {
             FxEditTarget::Bus => self.fx_bus[index],
             FxEditTarget::Voice => self.fx_voice[index],
             FxEditTarget::DrumGroup => self.fx_drum[index],
+            FxEditTarget::Mic => self.fx_mic[index],
         };
         if !Self::accept_slider_value(prev, value, moving) {
             return;
@@ -9671,6 +9733,11 @@ impl NativeModel {
                 self.fx_drum[index] = value;
                 outbox.fx_drum_group(name, value);
                 self.status_line = format!("drums {name} {:.2}", value);
+            }
+            FxEditTarget::Mic => {
+                self.fx_mic[index] = value;
+                outbox.fx_mic(name, value);
+                self.status_line = format!("mic {name} {:.2}", value);
             }
         }
         self.mark_dirty();
@@ -10180,7 +10247,8 @@ impl NativeModel {
         self.fx_target = match self.fx_target {
             FxEditTarget::Bus => FxEditTarget::Voice,
             FxEditTarget::Voice => FxEditTarget::DrumGroup,
-            FxEditTarget::DrumGroup => FxEditTarget::Bus,
+            FxEditTarget::DrumGroup => FxEditTarget::Mic,
+            FxEditTarget::Mic => FxEditTarget::Bus,
         };
         self.status_line = match self.fx_target {
             FxEditTarget::Bus => "FX target: BUS".into(),
@@ -10189,6 +10257,7 @@ impl NativeModel {
                 self.fx_voice_scope.label()
             ),
             FxEditTarget::DrumGroup => "FX target: DRUM GROUP".into(),
+            FxEditTarget::Mic => "FX target: MIC".into(),
         };
         self.mark_dirty();
     }
@@ -17406,6 +17475,79 @@ mod tests {
     }
 
     #[test]
+    fn effects_mic_drive_does_not_write_voice_or_bus() {
+        let mut model = NativeModel::new();
+        model.set_mode(UiMode::Effects);
+        model.fx_target = FxEditTarget::Mic;
+        model.fx_voice = [0.2, 0.3, 0.4, 0.0, 0.0, 0.0];
+        model.fx_bus = [0.15, 0.25, 0.35, 0.0, 0.0, 0.0];
+        let voice_before = model.fx_voice;
+        let bus_before = model.fx_bus;
+        let mut out = Outbox::new();
+        // DRIVE row
+        let track = model.layout.settings_fx_slider(0);
+        model.finger_down(1, track.x + track.w - 8, track.y + track.h / 2, &mut out);
+        // REVERB row
+        let reverb = model.layout.settings_fx_slider(2);
+        model.finger_down(2, reverb.x + reverb.w - 8, reverb.y + reverb.h / 2, &mut out);
+        // LEVEL chip
+        let level = model.layout.settings_fx_voice_scope;
+        model.finger_down(3, level.x + level.w - 8, level.y + level.h / 2, &mut out);
+        let batch = out.take();
+        assert!(model.fx_mic[0] > 0.5, "mic drive should rise");
+        assert!(model.fx_mic[2] > 0.5, "mic reverb should rise");
+        assert!(model.input_level > 0.5, "mic LEVEL chip should arm input_level");
+        assert_eq!(model.fx_voice, voice_before);
+        assert_eq!(model.fx_bus, bus_before);
+        assert!(
+            batch.iter().any(|r| matches!(
+                r,
+                Request::Fx {
+                    target: jambox_protocol::FxTargetSpec::Mic,
+                    param,
+                    ..
+                } if param == "drive"
+            )),
+            "expected mic drive Fx, got {batch:?}"
+        );
+        assert!(
+            batch.iter().any(|r| matches!(
+                r,
+                Request::Fx {
+                    target: jambox_protocol::FxTargetSpec::Mic,
+                    param,
+                    ..
+                } if param == "reverb_mix"
+            )),
+            "expected mic reverb_mix Fx, got {batch:?}"
+        );
+        assert!(
+            !batch.iter().any(|r| matches!(
+                r,
+                Request::Fx {
+                    target: jambox_protocol::FxTargetSpec::Voice { .. },
+                    ..
+                } | Request::Fx {
+                    target: jambox_protocol::FxTargetSpec::Bus,
+                    ..
+                }
+            )),
+            "MIC edits must not touch voice/bus inserts: {batch:?}"
+        );
+        assert!(
+            batch.iter().any(|r| matches!(
+                r,
+                Request::Synth { param, .. } if param == "input_level"
+            )),
+            "expected input_level synth, got {batch:?}"
+        );
+        let snap = model.capture_session();
+        assert!((snap.fx_mic[0] - model.fx_mic[0]).abs() < 1e-6);
+        assert!((snap.fx_mic[2] - model.fx_mic[2]).abs() < 1e-6);
+        assert!((snap.input_level - model.input_level).abs() < 1e-6);
+    }
+
+    #[test]
     fn mix_live_bus_sets_keys_gain() {
         let mut model = NativeModel::new();
         model.set_mode(UiMode::Mix);
@@ -18816,6 +18958,12 @@ mod tests {
         model.finger_down(5, target.x + 8, target.y + 8, &mut out);
         model.finger_up(5, &mut out);
         assert_eq!(model.fx_target, FxEditTarget::DrumGroup);
+        model.finger_down(6, target.x + 8, target.y + 8, &mut out);
+        model.finger_up(6, &mut out);
+        assert_eq!(model.fx_target, FxEditTarget::Mic);
+        model.finger_down(7, target.x + 8, target.y + 8, &mut out);
+        model.finger_up(7, &mut out);
+        assert_eq!(model.fx_target, FxEditTarget::Bus);
     }
 
     #[test]
