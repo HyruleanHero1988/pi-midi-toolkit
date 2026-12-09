@@ -196,6 +196,10 @@ pub enum Hit {
     FmSave,
     /// Toggle mono (legato glide) on the FM voice.
     FmMono,
+    /// Cycle FM aftertouch destination (morph / fold / link).
+    FmAftertouchTarget,
+    /// Drag FM aftertouch depth 0..1.
+    FmAftertouchDepth,
     FmUser,
     /// Open the patch list.
     FmPatches,
@@ -2460,6 +2464,29 @@ impl Layout {
         self.fm_tool(5, 64)
     }
 
+    /// Compact AT target chip under the graph (cycles MORPH / FOLD / LINK).
+    pub fn fm_aftertouch_target(&self) -> Rect {
+        let g = self.fm_graph();
+        Rect {
+            x: g.x,
+            y: g.y + g.h + 4,
+            w: 120,
+            h: 36,
+        }
+    }
+
+    /// Depth strip beside the AT target chip (0..1).
+    pub fn fm_aftertouch_depth(&self) -> Rect {
+        let target = self.fm_aftertouch_target();
+        let g = self.fm_graph();
+        Rect {
+            x: target.x + target.w + 8,
+            y: target.y,
+            w: (g.x + g.w) - (target.x + target.w + 8),
+            h: target.h,
+        }
+    }
+
     pub fn fm_patch_done(&self) -> Rect {
         let gap = 12;
         let total = self.content.w - 32;
@@ -3877,6 +3904,12 @@ impl Layout {
         }
         if self.fm_mono().contains(px, py) {
             return Hit::FmMono;
+        }
+        if self.fm_aftertouch_target().contains(px, py) {
+            return Hit::FmAftertouchTarget;
+        }
+        if self.fm_aftertouch_depth().contains(px, py) {
+            return Hit::FmAftertouchDepth;
         }
         if let Some(index) = self.fm_op_hit(px, py) {
             return Hit::FmOp(index);
@@ -5494,6 +5527,8 @@ pub enum Surface {
     FmSlider {
         index: usize,
     },
+    /// Horizontal FM aftertouch depth strip.
+    FmAftertouchDepth,
     BrSlider {
         index: usize,
     },
@@ -6259,6 +6294,16 @@ mod tests {
         assert_eq!(
             layout.hit(UiMode::Fm, clear.x + 4, clear.y + 4),
             Hit::FmClear
+        );
+        let at = layout.fm_aftertouch_target();
+        assert_eq!(
+            layout.hit(UiMode::Fm, at.x + 4, at.y + 4),
+            Hit::FmAftertouchTarget
+        );
+        let depth = layout.fm_aftertouch_depth();
+        assert_eq!(
+            layout.hit(UiMode::Fm, depth.x + 4, depth.y + 4),
+            Hit::FmAftertouchDepth
         );
         let key = layout.synth_keyboard_white_rect(0);
         match layout.hit(UiMode::Fm, key.x + 4, key.y + 4) {
