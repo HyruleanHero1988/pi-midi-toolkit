@@ -58,6 +58,7 @@ Constraints: no `dyn` or heap allocs in `render`; use pre-sized scratch inside `
 | **VPS** | 17 | `engines/clipper/vps.rs` | Vector phaseshaping: D/V bent-phase sine, VENV formant sweep, OSC2+SUB into SVF. Q15/Q32 + `vps_spread`. Default: **VPS LEAD**. |
 | **TERRAIN** | 18 | `engines/clipper/terrain.rs` | Wave-terrain orbit over Clipper `terrain_tables.h` (8×32×32); ORB/DRIFT; SVF. Default: **TERRAIN**. |
 | **MACRO** | 16 | `engines/clipper/macro_osc.rs` | Plaits-style CHORD/SWARM/ADDTV/SPEECH + LPG; Q15; `macro_spread` + per-part `mac_t`. Default: **CHORD STAB**. |
+| **VECTOR** | 22 | `engines/clipper/vector.rs` | 4-corner morph over Clipper `VEC_WAVE` mips; MOVE paths; SVF. Default: **VS PAD**. |
 
 ## All 23 Clipper engines (effort hints)
 
@@ -87,7 +88,7 @@ Indices match Clipper `ENGINES[]` / editor protocol (`core.h`).
 | 19 | FMX | | XL |
 | 20 | WSEQ | | Large |
 | 21 | JUNO | **yes** | Done |
-| 22 | VECTOR | | Large |
+| 22 | VECTOR | **yes** | Done |
 
 Full strings live in `CLIPPER_ENGINE_CATALOG` (`jambox-core/src/engines/catalog.rs`).
 
