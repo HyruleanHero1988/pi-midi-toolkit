@@ -165,11 +165,22 @@ fn dj_status_reply(s: &jambox_core::DjStatus, info_gen: u32) -> jambox_protocol:
         loop_start_sec: d.loop_start_sec,
         loop_end_sec: d.loop_end_sec,
     };
+    let mut sampler = jambox_protocol::DjSamplerStatusReply {
+        level: s.sampler.level,
+        ..Default::default()
+    };
+    for (i, slot) in s.sampler.slots.iter().enumerate() {
+        sampler.slots[i] = jambox_protocol::DjSampleSlotStatusReply {
+            loaded: slot.loaded,
+            playing: slot.playing,
+        };
+    }
     jambox_protocol::DjStatusReply {
         info_gen,
         crossfader: s.crossfader,
         master: s.master,
         decks: [deck(&s.decks[0]), deck(&s.decks[1])],
+        sampler,
     }
 }
 
@@ -484,6 +495,12 @@ pub fn handle_line(
         }
         Ok(Decoded::DjLoad { deck, path, title }) => {
             match cache.dj.request(control, deck as usize, path, title) {
+                Ok(()) => Response::Ok,
+                Err(message) => Response::Error { message },
+            }
+        }
+        Ok(Decoded::DjSampleLoad { slot, path, title }) => {
+            match cache.dj.request_sample(control, slot as usize, path, title) {
                 Ok(()) => Response::Ok,
                 Err(message) => Response::Error { message },
             }

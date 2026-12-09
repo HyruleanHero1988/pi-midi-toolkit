@@ -744,6 +744,15 @@ impl JamboxEngine {
         self.dj.set_track(deck, track, track_id)
     }
 
+    /// Swap a DJ sampler slot's PCM (pointer move only).
+    pub fn set_dj_sample(
+        &mut self,
+        slot: usize,
+        pcm: Option<std::sync::Arc<Vec<f32>>>,
+    ) -> Option<std::sync::Arc<Vec<f32>>> {
+        self.dj.set_sample(slot, pcm)
+    }
+
     pub fn dj(&self) -> &crate::dj::DjMixer {
         &self.dj
     }

@@ -32,7 +32,7 @@ use jambox_protocol::{
     AudioDevicesReply, MidiNotice, MidiPortsReply, RepeatDivision, RepeatPhase, StatusReply,
     TouchPhase, WireClipEvent, WireClipVoice,
 };
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
@@ -3959,6 +3959,33 @@ impl NativeModel {
         self.push_fx_detail_target(FxEditTarget::DrumGroup, outbox);
         self.sync_wave_bank();
         self.push_kaoss_scale(outbox);
+        // DJ Bank B sampler: restore paths/modes and push loads to the engine.
+        let level = s.dj_sampler_level.clamp(0.0, 1.0);
+        self.status.dj.sampler.level = level;
+        outbox.dj_param(jambox_core::DjParam::Sampler, level);
+        for i in 0..jambox_core::DJ_SAMPLER_SLOTS {
+            let path = s.dj_sample_paths.get(i).cloned().unwrap_or_default();
+            let mode = s
+                .dj_sample_modes
+                .get(i)
+                .and_then(|m| jambox_core::DjSampleMode::parse(m))
+                .unwrap_or(jambox_core::DjSampleMode::OneShot);
+            self.dj.sample_mode[i] = mode;
+            self.dj.sample_path[i] = path.clone();
+            if path.is_empty() {
+                self.dj.sample_title[i].clear();
+                outbox.dj_sample_load(i as u8, Path::new(""), "");
+            } else {
+                let title = Path::new(&path)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("sample")
+                    .to_string();
+                self.dj.sample_title[i] = title.clone();
+                outbox.dj_sample_load(i as u8, Path::new(&path), &title);
+            }
+            outbox.dj_sample_mode(i as u8, mode);
+        }
         // Last screen is still written to settings.json, but power-on is
         // always the launcher — not whatever mode was up at shutdown.
         self.mode = UiMode::Home;
@@ -4090,6 +4117,14 @@ impl NativeModel {
                 .iter()
                 .filter_map(|mode| crate::layout::home_tile_wire(*mode))
                 .collect(),
+            dj_sample_paths: self.dj.sample_path.to_vec(),
+            dj_sample_modes: self
+                .dj
+                .sample_mode
+                .iter()
+                .map(|m| m.wire().to_string())
+                .collect(),
+            dj_sampler_level: self.status.dj.sampler.level,
         }
     }
 
@@ -4214,6 +4249,12 @@ impl NativeModel {
                         }
                     }
                     self.mark_dirty();
+                } else if let Some(slot) = notice.note.and_then(|n| {
+                    jambox_core::dj_sample_slot_for_phrase_note(&profile.phrase_notes, n)
+                }) {
+                    // Bank B: flash only — engine owns the trigger while DJ mode.
+                    self.dj.flash_sample(slot);
+                    self.mark_dirty();
                 }
             }
             return true;
@@ -4271,8 +4312,24 @@ impl NativeModel {
         self.mark_dirty();
     }
 
+    fn open_dj_sample_picker(&mut self, slot: u8) {
+        self.library.rescan();
+        self.dj.open_sample_picker(slot);
+        self.browser_knob.reset();
+        self.status_line = if self.library.entries.is_empty() {
+            format!("no tracks in {}", self.library.browse_dir.display())
+        } else {
+            format!(
+                "load sample {}: {} tracks",
+                slot + 1,
+                self.library.entries.len()
+            )
+        };
+        self.mark_dirty();
+    }
+
     fn load_dj_selection(&mut self, outbox: &mut Outbox) {
-        let Some(deck) = self.dj.picker else {
+        let Some(target) = self.dj.picker else {
             return;
         };
         let index = self.library.selected;
@@ -4281,8 +4338,21 @@ impl NativeModel {
             return;
         };
         let title = self.library.row_label(index);
-        outbox.dj_load(deck, &entry.path, &title);
-        self.status_line = format!("deck {} ← {}", crate::dj::deck_letter(deck as usize), title);
+        match target {
+            crate::dj::DjPickerTarget::Deck(deck) => {
+                outbox.dj_load(deck, &entry.path, &title);
+                self.status_line =
+                    format!("deck {} ← {}", crate::dj::deck_letter(deck as usize), title);
+            }
+            crate::dj::DjPickerTarget::Sample(slot) => {
+                let slot = slot as usize;
+                self.dj.sample_path[slot] = entry.path.to_string_lossy().into_owned();
+                self.dj.sample_title[slot] = title.clone();
+                outbox.dj_sample_load(slot as u8, &entry.path, &title);
+                outbox.dj_sample_mode(slot as u8, self.dj.sample_mode[slot]);
+                self.status_line = format!("sample {} ← {title}", slot + 1);
+            }
+        }
         self.close_dj_picker(outbox);
     }
 
@@ -4394,9 +4464,9 @@ impl NativeModel {
             }
             BrowserHit::BarButton => {
                 self.tap_ui(slot, id, gesture, px, py);
-                if let Some(deck) = self.dj.picker {
+                if let Some(deck) = self.dj.picker_deck() {
                     let deck = 1 - deck.min(1);
-                    self.dj.picker = Some(deck);
+                    self.dj.open_picker(deck);
                     self.status_line =
                         format!("load to deck {}", crate::dj::deck_letter(deck as usize));
                 }
@@ -6467,6 +6537,71 @@ impl NativeModel {
                 self.dj.pad(index, true, outbox);
                 self.mark_dirty();
             }
+            Hit::DjSample(index) => {
+                let loaded = self.status.dj.sampler.slots[index.min(7)].loaded
+                    || !self.dj.sample_path[index.min(7)].is_empty();
+                if !loaded {
+                    self.tap_ui(slot, id, gesture, px, py);
+                    self.open_dj_sample_picker(index as u8);
+                } else {
+                    // Double-tap cycles oneshot → gate → loop; single tap fires.
+                    let now = Instant::now();
+                    let double = matches!(
+                        self.dj.slider_tap,
+                        Some((prev, at))
+                            if prev == 100 + index && now.duration_since(at) <= Self::SLIDER_DOUBLE_TAP
+                    );
+                    if double {
+                        self.dj.slider_tap = None;
+                        self.tap_ui(slot, id, gesture, px, py);
+                        let mode = self.dj.cycle_sample_mode(index, outbox);
+                        self.status_line = format!("sample {} → {}", index + 1, mode.wire());
+                        self.mark_dirty();
+                    } else {
+                        self.dj.slider_tap = Some((100 + index, now));
+                        self.fingers[slot] = Finger {
+                            active: true,
+                            id,
+                            gesture,
+                            x: 0.0,
+                            y: 0.0,
+                            px,
+                            py,
+                            surface: Surface::DjSample { index },
+                            gate_on: false,
+                        };
+                        self.dj.sample_pad(index, true, outbox);
+                        self.mark_dirty();
+                    }
+                }
+            }
+            Hit::DjSampleMode(index) => {
+                self.tap_ui(slot, id, gesture, px, py);
+                let mode = self.dj.cycle_sample_mode(index, outbox);
+                self.status_line = format!("sample {} → {}", index + 1, mode.wire());
+                self.mark_dirty();
+            }
+            Hit::DjSampleLevel => {
+                self.fingers[slot] = Finger {
+                    active: true,
+                    id,
+                    gesture,
+                    x: 0.0,
+                    y: 0.0,
+                    px,
+                    py,
+                    surface: Surface::DjSampleLevel,
+                    gate_on: false,
+                };
+                let track = self.layout.dj_sampler_level();
+                let value = ((px - track.x) as f32 / track.w.max(1) as f32).clamp(0.0, 1.0);
+                self.dj.set_sampler_level(value, outbox);
+                self.mark_dirty();
+            }
+            Hit::DjSampleLoad(index) => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.open_dj_sample_picker(index as u8);
+            }
             Hit::DjSlider(index) => {
                 let now = Instant::now();
                 let double = matches!(
@@ -7437,12 +7572,18 @@ impl NativeModel {
             Surface::DjSlider { index } => {
                 self.apply_dj_slider(index, px, outbox);
             }
+            Surface::DjSampleLevel => {
+                let track = self.layout.dj_sampler_level();
+                let value = ((px - track.x) as f32 / track.w.max(1) as f32).clamp(0.0, 1.0);
+                self.dj.set_sampler_level(value, outbox);
+                self.mark_dirty();
+            }
             Surface::DjScrub { deck } => {
                 let pos = self.layout.dj_scrub_pos(deck as usize, px);
                 self.dj.scrub_to(deck, pos);
                 self.mark_dirty();
             }
-            Surface::DjPad { .. } | Surface::BrowserHold => {}
+            Surface::DjPad { .. } | Surface::DjSample { .. } | Surface::BrowserHold => {}
             Surface::KitSlider { index, drum } => {
                 self.apply_kit_slider(index, py, true, drum, outbox);
             }
@@ -7609,6 +7750,11 @@ impl NativeModel {
                 self.dj.pad(index, false, outbox);
                 self.mark_dirty();
             }
+            Surface::DjSample { index } => {
+                self.dj.sample_pad(index, false, outbox);
+                self.mark_dirty();
+            }
+            Surface::DjSampleLevel => {}
             Surface::BrowserHold => {
                 self.browser_hold = None;
             }
@@ -18191,7 +18337,7 @@ mod tests {
         model.poll_dj_load(Instant::now());
         assert!(model.dj.picker.is_none());
         model.poll_dj_load(Instant::now() + Duration::from_secs(1));
-        assert_eq!(model.dj.picker, Some(0));
+        assert_eq!(model.dj.picker, Some(crate::dj::DjPickerTarget::Deck(0)));
         assert!(dj_seeks(&mut out).is_empty());
     }
 
@@ -18203,7 +18349,7 @@ mod tests {
         let load = model.layout.dj_load_btn(1);
         model.finger_down(1, load.x + 10, load.y + 10, &mut out);
         model.finger_up(1, &mut out);
-        assert_eq!(model.dj.picker, Some(1));
+        assert_eq!(model.dj.picker, Some(crate::dj::DjPickerTarget::Deck(1)));
     }
 
     fn picker_model(tracks: usize) -> NativeModel {
@@ -18329,7 +18475,11 @@ mod tests {
         let toggle = model.layout.dj_browser().bar_button();
         model.finger_down(1, toggle.x + 10, toggle.y + 10, &mut out);
         model.finger_up(1, &mut out);
-        assert_eq!(model.dj.picker, Some(0), "top-bar button swaps the target deck");
+        assert_eq!(
+            model.dj.picker,
+            Some(crate::dj::DjPickerTarget::Deck(0)),
+            "top-bar button swaps the target deck"
+        );
         model.on_midi_notice(&pad(38), &mut out); // pad 3: SORT
         assert!(model.status_line.starts_with("sort"));
         model.on_midi_notice(&pad(39), &mut out); // pad 4: CANCEL

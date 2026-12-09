@@ -137,10 +137,24 @@ pub enum Request {
         #[serde(default)]
         title: String,
     },
+    DjSampleLoad {
+        slot: u8,
+        path: String,
+        #[serde(default)]
+        title: String,
+    },
     DjPad {
         deck: u8,
         button: String,
         down: bool,
+    },
+    DjSamplePad {
+        slot: u8,
+        down: bool,
+    },
+    DjSampleMode {
+        slot: u8,
+        mode: String,
     },
     DjParam {
         param: String,
@@ -710,6 +724,11 @@ pub enum Decoded {
         path: String,
         title: String,
     },
+    DjSampleLoad {
+        slot: u8,
+        path: String,
+        title: String,
+    },
     DjInfo,
     DrumRepeat {
         slots: [u8; 16],
@@ -1032,6 +1051,12 @@ pub fn decode(request: Request) -> Result<Decoded, String> {
             }
             Decoded::DjLoad { deck, path, title }
         }
+        Request::DjSampleLoad { slot, path, title } => {
+            if slot as usize >= jambox_core::DJ_SAMPLER_SLOTS {
+                return Err(format!("dj sample slot {slot} out of range"));
+            }
+            Decoded::DjSampleLoad { slot, path, title }
+        }
         Request::DjPad { deck, button, down } => {
             let button = jambox_core::DjButton::parse(&button)
                 .ok_or_else(|| format!("unknown dj button {button:?}"))?;
@@ -1039,6 +1064,26 @@ pub fn decode(request: Request) -> Result<Decoded, String> {
                 deck: deck.min(jambox_core::DJ_DECKS as u8 - 1),
                 button,
                 down,
+            }))
+        }
+        Request::DjSamplePad { slot, down } => {
+            if slot as usize >= jambox_core::DJ_SAMPLER_SLOTS {
+                return Err(format!("dj sample slot {slot} out of range"));
+            }
+            Decoded::Command(Command::Dj(jambox_core::DjCommand::SamplePad {
+                slot,
+                down,
+            }))
+        }
+        Request::DjSampleMode { slot, mode } => {
+            if slot as usize >= jambox_core::DJ_SAMPLER_SLOTS {
+                return Err(format!("dj sample slot {slot} out of range"));
+            }
+            let mode = jambox_core::DjSampleMode::parse(&mode)
+                .ok_or_else(|| format!("unknown dj sample mode {mode:?}"))?;
+            Decoded::Command(Command::Dj(jambox_core::DjCommand::SampleMode {
+                slot,
+                mode,
             }))
         }
         Request::DjParam { param, deck, value } => {

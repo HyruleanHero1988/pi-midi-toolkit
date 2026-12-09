@@ -513,7 +513,21 @@ impl MidiMap {
                 return None;
             }
             if browsing {
+                // Bank B never drives the deck browser; ignore those notes.
+                if jambox_core::dj_sample_slot_for_phrase_note(&profile.phrase_notes, note)
+                    .is_some()
+                {
+                    return Some(None);
+                }
                 return Some(None);
+            }
+            if let Some(slot) =
+                jambox_core::dj_sample_slot_for_phrase_note(&profile.phrase_notes, note)
+            {
+                return Some(Some(Command::Dj(jambox_core::DjCommand::SamplePad {
+                    slot: slot as u8,
+                    down,
+                })));
             }
             let command = profile
                 .punch_index_for_pad(note)
@@ -1540,9 +1554,25 @@ mod tests {
                 })]
             );
         }
+        let sample = dj_ingest(&map, pad(44, 100), 0);
         assert!(
-            dj_ingest(&map, pad(44, 100), 0).is_empty(),
-            "other pad-channel notes never fire the kit on the DJ page"
+            matches!(
+                sample.as_slice(),
+                [Command::Dj(DjCommand::SamplePad { slot: 4, down: true })]
+            ),
+            "Bank B bottom-left (note 44) fires sampler slot 4, got {sample:?}"
+        );
+        let top = dj_ingest(&map, pad(48, 100), 0);
+        assert!(
+            matches!(
+                top.as_slice(),
+                [Command::Dj(DjCommand::SamplePad { slot: 0, down: true })]
+            ),
+            "Bank B top-left (note 48) fires sampler slot 0, got {top:?}"
+        );
+        assert!(
+            dj_ingest(&map, pad(52, 100), 0).is_empty(),
+            "notes outside Bank A/B never fire the kit on the DJ page"
         );
     }
 

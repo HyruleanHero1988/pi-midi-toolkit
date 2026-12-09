@@ -464,6 +464,7 @@ fn main() {
                     error: String::new(),
                 })
                 .collect(),
+            samples: Vec::new(),
         });
         model.status.dj.info_gen = 1;
         model.status.dj.crossfader = 0.35;

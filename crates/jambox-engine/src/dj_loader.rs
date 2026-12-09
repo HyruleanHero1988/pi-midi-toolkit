@@ -9,12 +9,12 @@ use std::path::Path;
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 
-use jambox_core::{DjTrack, DJ_DECKS};
-use jambox_protocol::{DjDeckInfo, DjInfoReply};
+use jambox_core::{DjTrack, DJ_DECKS, DJ_SAMPLER_SLOTS, DJ_SAMPLE_MAX_SECS};
+use jambox_protocol::{DjDeckInfo, DjInfoReply, DjSampleSlotInfo};
 use tracing::{info, warn};
 
 use crate::audio::AudioHealth;
-use crate::bus::{ControlSide, DjTrackSwap};
+use crate::bus::{ControlSide, DjSampleSwap, DjTrackSwap};
 
 /// Longest track a deck will hold (≈ 330 MB of stereo f32 at 48 kHz).
 pub const DJ_MAX_SECS: f32 = 15.0 * 60.0;
@@ -25,15 +25,25 @@ struct Job {
     seq: u64,
 }
 
-/// Control-thread view of both decks. Lives in the IPC status cache.
+struct SampleJob {
+    slot: usize,
+    path: String,
+    seq: u64,
+}
+
+/// Control-thread view of both decks + Bank B sampler. Lives in the IPC status cache.
 #[derive(Default)]
 pub struct DjState {
     jobs: Option<Sender<Job>>,
+    sample_jobs: Option<Sender<SampleJob>>,
     gen: u32,
     decks: [DjDeckInfo; DJ_DECKS],
     seq: [u64; DJ_DECKS],
     tracks: [Option<Arc<DjTrack>>; DJ_DECKS],
     next_id: u32,
+    samples: [DjSampleSlotInfo; DJ_SAMPLER_SLOTS],
+    sample_seq: [u64; DJ_SAMPLER_SLOTS],
+    sample_pcm: [Option<Arc<Vec<f32>>>; DJ_SAMPLER_SLOTS],
 }
 
 impl DjState {
@@ -45,6 +55,7 @@ impl DjState {
         DjInfoReply {
             gen: self.gen,
             decks: self.decks.to_vec(),
+            samples: self.samples.to_vec(),
         }
     }
 
@@ -105,6 +116,94 @@ impl DjState {
             .find_map(|d| self.tracks[d].clone())
     }
 
+    /// Queue a Bank B sample load (or eject on an empty path).
+    pub fn request_sample(
+        &mut self,
+        control: &mut ControlSide,
+        slot: usize,
+        path: String,
+        title: String,
+    ) -> Result<(), String> {
+        let slot = slot.min(DJ_SAMPLER_SLOTS - 1);
+        self.sample_seq[slot] += 1;
+        self.gen = self.gen.wrapping_add(1);
+        if path.is_empty() {
+            self.samples[slot] = DjSampleSlotInfo::default();
+            let _old = self.sample_pcm[slot].take();
+            return self.swap_sample(control, slot, None);
+        }
+        let Some(jobs) = &self.sample_jobs else {
+            return Err("dj sample loader is not running".into());
+        };
+        self.samples[slot] = DjSampleSlotInfo {
+            path: path.clone(),
+            title,
+            loading: true,
+            ..DjSampleSlotInfo::default()
+        };
+        jobs.send(SampleJob {
+            slot,
+            path,
+            seq: self.sample_seq[slot],
+        })
+        .map_err(|_| "dj sample loader stopped".to_string())
+    }
+
+    fn swap_sample(
+        &mut self,
+        control: &mut ControlSide,
+        slot: usize,
+        pcm: Option<Arc<Vec<f32>>>,
+    ) -> Result<(), String> {
+        if control.send_dj_sample(DjSampleSwap {
+            slot: slot as u8,
+            pcm,
+        }) {
+            Ok(())
+        } else {
+            Err("dj sample ring full".into())
+        }
+    }
+
+    fn shared_sample(&self, slot: usize, path: &str) -> Option<Arc<Vec<f32>>> {
+        (0..DJ_SAMPLER_SLOTS)
+            .filter(|s| *s != slot && self.samples[*s].path == path && !self.samples[*s].loading)
+            .find_map(|s| self.sample_pcm[s].clone())
+    }
+
+    fn finish_sample(
+        &mut self,
+        control: &mut ControlSide,
+        job: &SampleJob,
+        result: Result<Arc<Vec<f32>>, String>,
+    ) -> Option<Arc<Vec<f32>>> {
+        if self.sample_seq[job.slot] != job.seq {
+            return None;
+        }
+        self.gen = self.gen.wrapping_add(1);
+        let info = &mut self.samples[job.slot];
+        info.loading = false;
+        let pcm = match result {
+            Ok(pcm) => pcm,
+            Err(message) => {
+                warn!(slot = job.slot, path = %job.path, %message, "dj: sample load failed");
+                info.error = message;
+                return None;
+            }
+        };
+        info!(
+            slot = job.slot,
+            path = %job.path,
+            frames = pcm.len() / 2,
+            "dj: sample loaded"
+        );
+        if let Err(message) = self.swap_sample(control, job.slot, Some(Arc::clone(&pcm))) {
+            self.samples[job.slot].error = message;
+            return Some(pcm);
+        }
+        self.sample_pcm[job.slot].replace(pcm)
+    }
+
     /// Finish a job. Returns the track this deck dropped so the caller can free
     /// it after releasing the lock.
     fn finish(
@@ -145,17 +244,25 @@ impl DjState {
     }
 }
 
-/// Start the worker. It shares the control mutex only to publish results.
+/// Start the deck and sampler workers. They share the control mutex only to
+/// publish results.
 pub fn spawn<C: Send + 'static>(
     shared: Arc<Mutex<(ControlSide, C)>>,
-    state: impl Fn(&mut C) -> &mut DjState + Send + 'static,
+    state: impl Fn(&mut C) -> &mut DjState + Send + Sync + 'static,
     health: Arc<AudioHealth>,
 ) {
+    let state = Arc::new(state);
     let (tx, rx) = mpsc::channel::<Job>();
+    let (sample_tx, sample_rx) = mpsc::channel::<SampleJob>();
     {
         let mut guard = shared.lock().unwrap_or_else(|p| p.into_inner());
-        state(&mut guard.1).jobs = Some(tx);
+        let dj = state(&mut guard.1);
+        dj.jobs = Some(tx);
+        dj.sample_jobs = Some(sample_tx);
     }
+    let deck_shared = Arc::clone(&shared);
+    let deck_state = Arc::clone(&state);
+    let deck_health = Arc::clone(&health);
     let spawned = std::thread::Builder::new()
         .name("dj-loader".into())
         .spawn(move || {
@@ -165,15 +272,37 @@ pub fn spawn<C: Send + 'static>(
                     if next.deck == job.deck {
                         job = next;
                     } else {
-                        run_job(&shared, &state, &health, job);
+                        run_job(&deck_shared, deck_state.as_ref(), &deck_health, job);
                         job = next;
                     }
                 }
-                run_job(&shared, &state, &health, job);
+                run_job(&deck_shared, deck_state.as_ref(), &deck_health, job);
             }
         });
     if let Err(err) = spawned {
         warn!(%err, "dj: loader thread failed to start");
+    }
+
+    let sample_shared = Arc::clone(&shared);
+    let sample_state = Arc::clone(&state);
+    let sample_health = Arc::clone(&health);
+    let spawned = std::thread::Builder::new()
+        .name("dj-sample-loader".into())
+        .spawn(move || {
+            while let Ok(mut job) = sample_rx.recv() {
+                while let Ok(next) = sample_rx.try_recv() {
+                    if next.slot == job.slot {
+                        job = next;
+                    } else {
+                        run_sample_job(&sample_shared, sample_state.as_ref(), &sample_health, job);
+                        job = next;
+                    }
+                }
+                run_sample_job(&sample_shared, sample_state.as_ref(), &sample_health, job);
+            }
+        });
+    if let Err(err) = spawned {
+        warn!(%err, "dj: sample loader thread failed to start");
     }
 }
 
@@ -222,6 +351,62 @@ fn load(path: &str, health: &AudioHealth) -> Result<Arc<DjTrack>, String> {
         "dj: decoded"
     );
     Ok(Arc::new(track))
+}
+
+fn run_sample_job<C>(
+    shared: &Mutex<(ControlSide, C)>,
+    state: &impl Fn(&mut C) -> &mut DjState,
+    health: &AudioHealth,
+    job: SampleJob,
+) {
+    let reused = {
+        let mut guard = shared.lock().unwrap_or_else(|p| p.into_inner());
+        let dj = state(&mut guard.1);
+        if dj.sample_seq[job.slot] != job.seq {
+            return;
+        }
+        dj.shared_sample(job.slot, &job.path)
+    };
+    let result = match reused {
+        Some(pcm) => Ok(pcm),
+        None => load_sample(&job.path, health),
+    };
+    let rate = match health.output_sample_rate() {
+        0 => pidi_tracks::ENGINE_SAMPLE_RATE,
+        r => r,
+    };
+    let dropped = {
+        let mut guard = shared.lock().unwrap_or_else(|p| p.into_inner());
+        let (control, cache) = &mut *guard;
+        let dj = state(cache);
+        if let Ok(ref pcm) = result {
+            if dj.sample_seq[job.slot] == job.seq {
+                dj.samples[job.slot].duration_sec =
+                    (pcm.len() as f32 / 2.0) / rate.max(1) as f32;
+            }
+        }
+        dj.finish_sample(control, &job, result)
+    };
+    drop(dropped);
+}
+
+fn load_sample(path: &str, health: &AudioHealth) -> Result<Arc<Vec<f32>>, String> {
+    let rate = match health.output_sample_rate() {
+        0 => pidi_tracks::ENGINE_SAMPLE_RATE,
+        r => r,
+    };
+    let started = std::time::Instant::now();
+    let decoded =
+        pidi_tracks::decode_to_pcm_limited(Path::new(path), rate, Some(DJ_SAMPLE_MAX_SECS))?;
+    if decoded.samples.len() < 2 {
+        return Err("sample is empty".into());
+    }
+    info!(
+        decode_ms = started.elapsed().as_millis(),
+        frames = decoded.samples.len() / 2,
+        "dj: sample decoded"
+    );
+    Ok(Arc::new(decoded.samples))
 }
 
 #[cfg(test)]

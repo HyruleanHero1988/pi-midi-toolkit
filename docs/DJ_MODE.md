@@ -84,8 +84,18 @@ Deck A is on the top row of pads and deck B on the bottom row. The on-screen
 | **top row** (notes 40–43) | A PLAY | A CUE | A SYNC | A LOOP |
 | **bottom row** (notes 36–39) | B PLAY | B CUE | B SYNC | B LOOP |
 
-Other channel-10 notes are ignored on this page so they never fire the drum
-kit. The keys still play the synth.
+## Sampler (MPK Bank B, channel 10)
+
+Eight one-shot slots sit above the transport pads. The on-screen 2×4 mirrors
+Bank B with the same row-swap as Bank A (notes 48–51 top, 44–47 bottom).
+Empty slots are silent. Tap an empty cell to load a library/USB clip (capped
+at ~8 s). Modes per slot: **oneshot** (default, plays once), **gate** (while
+held), **loop** (toggle); double-tap a loaded cell to cycle. Shared **SMPL**
+level defaults to 80 % and rides the master. Triggers are immediate (no beat
+quantize). Slot paths and modes persist in the session.
+
+Other channel-10 notes outside Banks A/B are ignored on this page so they
+never fire the drum kit. The keys still play the synth.
 
 - **PLAY:** play / pause, with a 5 ms fade.
 - **CUE while paused:** sets the cue at the current position and previews it

@@ -4472,8 +4472,12 @@ fn text_right(scene: &mut Scene, rect: Rect, s: &str, color: u32, scale: i32) {
 fn draw_dj(scene: &mut Scene, model: &NativeModel) {
     let layout = model.layout;
     let status = &model.status.dj;
-    if let Some(deck) = model.dj.picker {
-        draw_dj_picker(scene, model, deck as usize);
+    if let Some(target) = model.dj.picker {
+        let title_deck = match target {
+            crate::dj::DjPickerTarget::Deck(d) => d as usize,
+            crate::dj::DjPickerTarget::Sample(_) => 0,
+        };
+        draw_dj_picker(scene, model, title_deck);
     } else {
         for deck in 0..2 {
             draw_dj_deck(scene, model, deck);
@@ -4483,7 +4487,7 @@ fn draw_dj(scene: &mut Scene, model: &NativeModel) {
             let label = crate::dj::slider_label(index, value);
             let (color, bipolar) = match jambox_core::DJ_KNOB_PARAMS[index] {
                 jambox_core::DjParam::Crossfader => (0x98971a, Some(0.5)),
-                jambox_core::DjParam::Master => (0x98971a, None),
+                jambox_core::DjParam::Master | jambox_core::DjParam::Sampler => (0x98971a, None),
                 jambox_core::DjParam::Level(d) => (crate::dj::deck_color(d as usize), None),
                 jambox_core::DjParam::Filter(d) | jambox_core::DjParam::Tempo(d) => {
                     (crate::dj::deck_color(d as usize), Some(0.5))
@@ -4499,6 +4503,35 @@ fn draw_dj(scene: &mut Scene, model: &NativeModel) {
             );
         }
     }
+
+    // Bank B sampler strip (always visible; picker covers decks/sliders only).
+    if model.dj.picker.is_none() {
+        let level = model.dj.shown_sampler_level(status);
+        draw_row_slider(
+            scene,
+            layout.dj_sampler_level(),
+            &format!("SMPL {:.0}", level * 100.0),
+            level.clamp(0.0, 1.0),
+            0xb16286,
+            None,
+        );
+        for index in 0..8 {
+            let cell = layout.dj_sample_cell(index);
+            let st = &status.sampler.slots[index];
+            let base = if st.playing {
+                0x8f3f71
+            } else if st.loaded || !model.dj.sample_path[index].is_empty() {
+                0x5a3a4e
+            } else {
+                0x3c3836
+            };
+            let lit = model.dj.sample_flash[index] > 0 || model.dj.sample_held[index];
+            scene.fill_rect(cell, if lit { lighten(base, 0x30) } else { base });
+            scene.fill_rect(Rect { h: 4, ..cell }, 0xb16286);
+            scene.text_centered(cell, &model.dj.sample_label(index), 0xffffff, 2);
+        }
+    }
+
     for index in 0..8 {
         let Some((deck, button)) = jambox_core::dj_grid_cell(index) else {
             continue;
@@ -4522,7 +4555,7 @@ fn draw_dj(scene: &mut Scene, model: &NativeModel) {
             .picker
             .and_then(|_| crate::dj::BrowseAction::for_cell(index));
         let (base, strip, label) = match (browse, model.dj.picker) {
-            (Some(action), Some(target)) => {
+            (Some(action), Some(crate::dj::DjPickerTarget::Deck(target))) => {
                 let target = target as usize;
                 let base = match action {
                     crate::dj::BrowseAction::Load => crate::dj::deck_color(target),
@@ -4533,6 +4566,20 @@ fn draw_dj(scene: &mut Scene, model: &NativeModel) {
                 };
                 let label = action.label(target, model.library.previewing());
                 (base, crate::dj::deck_color(target), label)
+            }
+            (Some(action), Some(crate::dj::DjPickerTarget::Sample(slot))) => {
+                let base = match action {
+                    crate::dj::BrowseAction::Load => 0xb16286,
+                    crate::dj::BrowseAction::Preview if model.library.previewing() => 0xd79921,
+                    crate::dj::BrowseAction::Cancel => 0x7c3a32,
+                    crate::dj::BrowseAction::Preview | crate::dj::BrowseAction::Sort => 0x504945,
+                    _ => 0x3d4f6a,
+                };
+                let label = match action {
+                    crate::dj::BrowseAction::Load => format!("LOAD S{}", slot + 1),
+                    _ => action.label(0, model.library.previewing()),
+                };
+                (base, 0xb16286, label)
             }
             _ => (
                 base,
@@ -4768,18 +4815,29 @@ const DJ_DECK_COL: crate::browser::Column = crate::browser::Column::new(
 fn draw_dj_picker(scene: &mut Scene, model: &NativeModel, deck: usize) {
     use crate::browser::{ARTIST, LENGTH, TITLE};
     let lib = &model.library;
-    let other = crate::dj::deck_letter(1 - deck.min(1));
+    let (title, title_color, bar_button) = match model.dj.picker {
+        Some(crate::dj::DjPickerTarget::Sample(slot)) => (
+            format!("LOAD SAMPLE {}  {} TRACKS", slot + 1, lib.entries.len()),
+            0xb16286 | 0x404040,
+            None,
+        ),
+        _ => {
+            let other = crate::dj::deck_letter(1 - deck.min(1));
+            (
+                format!(
+                    "LOAD DECK {}  {} TRACKS",
+                    crate::dj::deck_letter(deck),
+                    lib.entries.len()
+                ),
+                crate::dj::deck_color(deck) | 0x404040,
+                Some(format!("TO DECK {other}")),
+            )
+        }
+    };
     let view = BrowserView {
         layout: model.layout.dj_browser(),
-        title: Some((
-            format!(
-                "LOAD DECK {}  {} TRACKS",
-                crate::dj::deck_letter(deck),
-                lib.entries.len()
-            ),
-            crate::dj::deck_color(deck) | 0x404040,
-        )),
-        bar_button: Some(format!("TO DECK {other}")),
+        title: Some((title, title_color)),
+        bar_button,
         columns: &[ARTIST, TITLE, LENGTH, DJ_DECK_COL],
         len: lib.entries.len(),
         selected: lib.selected,
@@ -6451,6 +6509,7 @@ mod tests {
                         error: String::new(),
                     })
                     .collect(),
+                samples: Vec::new(),
             });
             for d in 0..2 {
                 m.status.dj.decks[d] = DjDeckStatusReply {
@@ -6573,6 +6632,10 @@ mod tests {
                         let rect = layout.dj_slider(index);
                         assert!(body.iter().any(|g| center_in(g, rect)), "{tag}: slider {index} unlabeled");
                         boxes.push(rect);
+                    }
+                    boxes.push(layout.dj_sampler_level());
+                    for index in 0..8 {
+                        boxes.push(layout.dj_sample_cell(index));
                     }
                     for deck in 0..2 {
                         boxes.push(layout.dj_load_btn(deck));
@@ -8221,6 +8284,7 @@ mod tests {
                                     error: String::new(),
                                 })
                                 .collect(),
+                            samples: Vec::new(),
                         });
                         for d in 0..2 {
                             m.status.dj.decks[d] = DjDeckStatusReply {

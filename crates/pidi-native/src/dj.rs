@@ -5,7 +5,10 @@
 
 use std::time::{Duration, Instant};
 
-use jambox_core::{dj_grid_cell, loop_label, DjButton, DjParam, DJ_KNOB_PARAMS, DJ_LOOP_EXP_MAX};
+use jambox_core::{
+    dj_grid_cell, loop_label, DjButton, DjParam, DjSampleMode, DJ_DEFAULT_SAMPLER, DJ_KNOB_PARAMS,
+    DJ_LOOP_EXP_MAX, DJ_SAMPLER_SLOTS,
+};
 use jambox_protocol::{DjDeckStatusReply, DjInfoReply, DjStatusReply};
 
 use crate::client::Outbox;
@@ -16,16 +19,30 @@ pub const DJ_CHIP_EXP_MIN: i8 = -2;
 const SLIDER_HOLD: Duration = Duration::from_millis(300);
 const PAD_FLASH_FRAMES: u8 = 10;
 
+/// What the shared library picker is loading into.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DjPickerTarget {
+    Deck(u8),
+    Sample(u8),
+}
+
 #[derive(Debug, Default)]
 pub struct DjUi {
-    /// Deck the picker is loading, if open. The picker browses
+    /// Target the picker is loading, if open. The picker browses
     /// `LibraryState::entries` with `LibraryState::selected` as its cursor.
-    pub picker: Option<u8>,
+    pub picker: Option<DjPickerTarget>,
     pub info: DjInfoReply,
     info_requested: Option<u32>,
     pub pad_flash: [u8; 8],
-    /// Screen pads held down right now.
+    /// Screen Bank A pads held down right now.
     pub pad_held: [bool; 8],
+    pub sample_flash: [u8; DJ_SAMPLER_SLOTS],
+    pub sample_held: [bool; DJ_SAMPLER_SLOTS],
+    /// Paths / titles / modes for Bank B slots (session + load requests).
+    pub sample_path: [String; DJ_SAMPLER_SLOTS],
+    pub sample_title: [String; DJ_SAMPLER_SLOTS],
+    pub sample_mode: [DjSampleMode; DJ_SAMPLER_SLOTS],
+    sampler_level_local: Option<(f32, Instant)>,
     pub slider_tap: Option<(usize, Instant)>,
     slider_local: [Option<(f32, Instant)>; 8],
     /// Chip taps not yet reflected in status (rapid taps keep stepping).
@@ -126,6 +143,7 @@ pub fn slider_value(status: &DjStatusReply, index: usize) -> f32 {
     match DJ_KNOB_PARAMS[index.min(7)] {
         DjParam::Crossfader => status.crossfader,
         DjParam::Master => status.master,
+        DjParam::Sampler => status.sampler.level,
         DjParam::Level(d) => status.decks[d as usize].level,
         DjParam::Filter(d) => status.decks[d as usize].filter,
         // From the % so a SYNC value past the range is not pinned to 0..1.
@@ -146,6 +164,7 @@ pub fn slider_label(index: usize, value: f32) -> String {
     match DJ_KNOB_PARAMS[index.min(7)] {
         DjParam::Crossfader => "XFADE".to_string(),
         DjParam::Master => format!("MASTER {:.0}%", value * 100.0),
+        DjParam::Sampler => format!("SAMPLER {:.0}%", value * 100.0),
         DjParam::Level(d) => format!("{} LEVEL {:.0}", deck_letter(d as usize), value * 100.0),
         DjParam::Filter(d) => {
             let letter = deck_letter(d as usize);
@@ -215,10 +234,31 @@ impl DjUi {
         for flash in &mut self.pad_flash {
             *flash = flash.saturating_sub(1);
         }
+        for flash in &mut self.sample_flash {
+            *flash = flash.saturating_sub(1);
+        }
+        // Pull titles the loader finished into local slot labels.
+        for (i, info) in self.info.samples.iter().enumerate().take(DJ_SAMPLER_SLOTS) {
+            if !info.title.is_empty() {
+                self.sample_title[i] = info.title.clone();
+            }
+            if !info.path.is_empty() {
+                self.sample_path[i] = info.path.clone();
+            }
+            if let Some(mode) = DjSampleMode::parse(&info.mode) {
+                self.sample_mode[i] = mode;
+            }
+        }
     }
 
     pub fn flash_pad(&mut self, index: usize) {
         if let Some(f) = self.pad_flash.get_mut(index) {
+            *f = PAD_FLASH_FRAMES;
+        }
+    }
+
+    pub fn flash_sample(&mut self, index: usize) {
+        if let Some(f) = self.sample_flash.get_mut(index) {
             *f = PAD_FLASH_FRAMES;
         }
     }
@@ -232,6 +272,65 @@ impl DjUi {
             self.flash_pad(index);
         }
         outbox.dj_pad(deck, button, down);
+    }
+
+    pub fn sample_pad(&mut self, index: usize, down: bool, outbox: &mut Outbox) {
+        let index = index.min(DJ_SAMPLER_SLOTS - 1);
+        self.sample_held[index] = down;
+        if down {
+            self.flash_sample(index);
+        }
+        outbox.dj_sample_pad(index as u8, down);
+    }
+
+    pub fn set_sample_mode(&mut self, index: usize, mode: DjSampleMode, outbox: &mut Outbox) {
+        let index = index.min(DJ_SAMPLER_SLOTS - 1);
+        self.sample_mode[index] = mode;
+        outbox.dj_sample_mode(index as u8, mode);
+    }
+
+    pub fn cycle_sample_mode(&mut self, index: usize, outbox: &mut Outbox) -> DjSampleMode {
+        let index = index.min(DJ_SAMPLER_SLOTS - 1);
+        let next = match self.sample_mode[index] {
+            DjSampleMode::OneShot => DjSampleMode::Gate,
+            DjSampleMode::Gate => DjSampleMode::Loop,
+            DjSampleMode::Loop => DjSampleMode::OneShot,
+        };
+        self.set_sample_mode(index, next, outbox);
+        next
+    }
+
+    pub fn set_sampler_level(&mut self, value: f32, outbox: &mut Outbox) {
+        let value = value.clamp(0.0, 1.0);
+        self.sampler_level_local = Some((value, Instant::now()));
+        outbox.dj_param(DjParam::Sampler, value);
+    }
+
+    pub fn shown_sampler_level(&self, status: &DjStatusReply) -> f32 {
+        match self.sampler_level_local {
+            Some((value, at)) if at.elapsed() < SLIDER_HOLD => value,
+            _ => status.sampler.level,
+        }
+    }
+
+    pub fn sample_label(&self, index: usize) -> String {
+        let index = index.min(DJ_SAMPLER_SLOTS - 1);
+        let mode = match self.sample_mode[index] {
+            DjSampleMode::OneShot => "1",
+            DjSampleMode::Gate => "G",
+            DjSampleMode::Loop => "L",
+        };
+        if self.sample_title[index].is_empty() {
+            format!("S{} ·", index + 1)
+        } else {
+            let t = &self.sample_title[index];
+            let short = if t.chars().count() > 8 {
+                format!("{}…", t.chars().take(7).collect::<String>())
+            } else {
+                t.clone()
+            };
+            format!("{mode} {short}")
+        }
     }
 
     pub fn set_slider(&mut self, index: usize, value: f32, outbox: &mut Outbox) {
@@ -405,12 +504,39 @@ impl DjUi {
 
     pub fn open_picker(&mut self, deck: u8) {
         self.load_tap = None;
-        self.picker = Some(deck.min(1));
+        self.picker = Some(DjPickerTarget::Deck(deck.min(1)));
+    }
+
+    pub fn open_sample_picker(&mut self, slot: u8) {
+        self.load_tap = None;
+        self.picker = Some(DjPickerTarget::Sample(slot.min(DJ_SAMPLER_SLOTS as u8 - 1)));
     }
 
     pub fn close_picker(&mut self) {
         self.picker = None;
     }
+
+    pub fn picker_deck(&self) -> Option<u8> {
+        match self.picker {
+            Some(DjPickerTarget::Deck(d)) => Some(d),
+            _ => None,
+        }
+    }
+
+    pub fn picker_sample(&self) -> Option<u8> {
+        match self.picker {
+            Some(DjPickerTarget::Sample(s)) => Some(s),
+            _ => None,
+        }
+    }
+}
+
+pub fn sample_mode_default() -> DjSampleMode {
+    DjSampleMode::OneShot
+}
+
+pub fn default_sampler_level() -> f32 {
+    DJ_DEFAULT_SAMPLER
 }
 
 #[cfg(test)]
@@ -436,6 +562,7 @@ mod tests {
         ui.set_info(DjInfoReply {
             gen: 3,
             decks: Vec::new(),
+            samples: Vec::new(),
         });
         ui.tick(&status, &mut outbox);
         assert!(outbox.take().is_empty());

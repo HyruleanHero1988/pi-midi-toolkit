@@ -195,13 +195,30 @@ pub enum Request {
         #[serde(default)]
         title: String,
     },
+    /// Decode a short clip into a Bank B sampler slot (≤ ~8 s). Empty path clears.
+    DjSampleLoad {
+        slot: u8,
+        path: String,
+        #[serde(default)]
+        title: String,
+    },
     /// DJ pad edge: `button` is `play` / `cue` / `sync` / `loop`.
     DjPad {
         deck: u8,
         button: String,
         down: bool,
     },
-    /// DJ knob, 0..1: `xfade`, `master`, or per deck `level` / `filter` / `tempo`.
+    /// Bank B sampler pad edge (slot 0..7).
+    DjSamplePad {
+        slot: u8,
+        down: bool,
+    },
+    /// Per-slot launch mode: `oneshot` (default), `gate`, or `loop`.
+    DjSampleMode {
+        slot: u8,
+        mode: String,
+    },
+    /// DJ knob, 0..1: `xfade`, `master`, `sampler`, or per deck `level` / `filter` / `tempo`.
     DjParam {
         param: String,
         #[serde(default)]
@@ -695,11 +712,35 @@ pub struct DjDeckInfo {
     pub error: String,
 }
 
+/// Slow-changing Bank B sampler slot facts.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct DjSampleSlotInfo {
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub duration_sec: f32,
+    #[serde(default)]
+    pub loading: bool,
+    #[serde(default)]
+    pub error: String,
+    /// `oneshot` / `gate` / `loop`. Missing → oneshot.
+    #[serde(default = "default_sample_mode")]
+    pub mode: String,
+}
+
+fn default_sample_mode() -> String {
+    "oneshot".into()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct DjInfoReply {
     pub gen: u32,
     #[serde(default)]
     pub decks: Vec<DjDeckInfo>,
+    #[serde(default)]
+    pub samples: Vec<DjSampleSlotInfo>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq)]
@@ -752,6 +793,35 @@ pub struct DjDeckStatusReply {
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq)]
+pub struct DjSampleSlotStatusReply {
+    #[serde(default)]
+    pub loaded: bool,
+    #[serde(default)]
+    pub playing: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+pub struct DjSamplerStatusReply {
+    #[serde(default = "default_sampler_level")]
+    pub level: f32,
+    #[serde(default)]
+    pub slots: [DjSampleSlotStatusReply; 8],
+}
+
+fn default_sampler_level() -> f32 {
+    0.8
+}
+
+impl Default for DjSamplerStatusReply {
+    fn default() -> Self {
+        Self {
+            level: default_sampler_level(),
+            slots: [DjSampleSlotStatusReply::default(); 8],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq)]
 pub struct DjStatusReply {
     /// Bumps whenever a deck's [`DjDeckInfo`] changes.
     #[serde(default)]
@@ -762,6 +832,8 @@ pub struct DjStatusReply {
     pub master: f32,
     #[serde(default)]
     pub decks: [DjDeckStatusReply; 2],
+    #[serde(default)]
+    pub sampler: DjSamplerStatusReply,
 }
 
 #[cfg(test)]
@@ -813,6 +885,7 @@ mod tests {
                 overview: vec![1, 2, 3],
                 ..DjDeckInfo::default()
             }],
+            samples: Vec::new(),
         });
         let json = serde_json::to_string(&reply).unwrap();
         let back: Response = serde_json::from_str(&json).unwrap();
