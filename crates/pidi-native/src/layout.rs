@@ -215,6 +215,7 @@ pub enum Hit {
     KitWave,
     KitNoteRepeat,
     KitRepeatLock,
+    KitRepeatQuantize,
     KitPlay,
     KitSlider(usize),
     MapThruOn,
@@ -4062,14 +4063,26 @@ impl Layout {
 
     pub fn kit_repeat_lock_row(&self) -> Rect {
         Rect {
+            x: 400,
+            y: self.content.y + self.content.h - 56,
+            w: 376,
+            h: 48,
+        }
+    }
+
+    pub fn kit_repeat_quantize_row(&self) -> Rect {
+        Rect {
             x: 24,
             y: self.content.y + self.content.h - 56,
-            w: 752,
+            w: 360,
             h: 48,
         }
     }
 
     pub fn hit_kit_repeat(&self, px: i32, py: i32) -> Hit {
+        if self.kit_repeat_quantize_row().contains(px, py) {
+            return Hit::KitRepeatQuantize;
+        }
         if self.kit_repeat_lock_row().contains(px, py) {
             return Hit::KitRepeatLock;
         }
@@ -6190,6 +6203,16 @@ mod tests {
         assert_eq!(
             layout.hit_kit_repeat(half.x + 4, half.y + 4),
             Hit::Division(5)
+        );
+        let qnt = layout.kit_repeat_quantize_row();
+        assert_eq!(
+            layout.hit_kit_repeat(qnt.x + 4, qnt.y + 4),
+            Hit::KitRepeatQuantize
+        );
+        let lock_row = layout.kit_repeat_lock_row();
+        assert_eq!(
+            layout.hit_kit_repeat(lock_row.x + 4, lock_row.y + 4),
+            Hit::KitRepeatLock
         );
     }
 

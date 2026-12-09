@@ -107,6 +107,8 @@ pub struct MidiMap {
     /// Per kit-voice note-repeat slot (0 = off). Hardware pads read this.
     repeat_div: [AtomicU8; DRUM_MODEL_COUNT],
     repeat_latch: AtomicBool,
+    /// First hit waits for the next division line (default on).
+    repeat_quantize: AtomicBool,
     hw_latched: [AtomicBool; DRUM_MODEL_COUNT],
     hw_note: [AtomicU8; DRUM_MODEL_COUNT],
     /// Last drum-channel pad note (36..51). Drums-mode knobs, stick, and
@@ -141,6 +143,7 @@ impl Default for MidiMap {
             pads_to_fx: AtomicBool::new(true),
             repeat_div: std::array::from_fn(|_| AtomicU8::new(0)),
             repeat_latch: AtomicBool::new(false),
+            repeat_quantize: AtomicBool::new(true),
             hw_latched: std::array::from_fn(|_| AtomicBool::new(false)),
             hw_note: std::array::from_fn(|_| AtomicU8::new(0)),
             last_drum_note: AtomicU8::new(0xff),
@@ -377,8 +380,14 @@ impl MidiMap {
         }
     }
 
-    pub fn set_drum_repeat(&self, slots: [u8; 16], latch: bool) -> [u32; DRUM_MODEL_COUNT] {
+    pub fn set_drum_repeat(
+        &self,
+        slots: [u8; 16],
+        latch: bool,
+        quantize: bool,
+    ) -> [u32; DRUM_MODEL_COUNT] {
         let was_latch = self.repeat_latch.swap(latch, Ordering::Relaxed);
+        self.repeat_quantize.store(quantize, Ordering::Relaxed);
         let mut stops = [0u32; DRUM_MODEL_COUNT];
         for i in 0..DRUM_MODEL_COUNT {
             let slot = slots.get(i).copied().unwrap_or(0);
@@ -390,6 +399,10 @@ impl MidiMap {
             }
         }
         stops
+    }
+
+    pub fn repeat_quantize(&self) -> bool {
+        self.repeat_quantize.load(Ordering::Relaxed)
     }
 
     fn interpret_drum_repeat(&self, note: u8, velocity: u8, on: bool) -> Option<Command> {
@@ -418,6 +431,7 @@ impl MidiMap {
                 note,
                 velocity: velocity.max(1),
                 division,
+                quantize: self.repeat_quantize(),
             })
         } else if latch {
             None
@@ -1759,7 +1773,7 @@ mod tests {
         let map = MidiMap::default();
         let mut slots = [0u8; 16];
         slots[jambox_core::DrumModel::Kick.index()] = 1;
-        map.set_drum_repeat(slots, false);
+        map.set_drum_repeat(slots, false, true);
         assert_eq!(
             map.interpret(MidiEvent::NoteOn {
                 channel: 9,
@@ -1772,6 +1786,7 @@ mod tests {
                 note: 36,
                 velocity: 80,
                 division: RepeatDivision::Quarter,
+                quantize: true,
             })
         );
         assert_eq!(
@@ -1789,7 +1804,7 @@ mod tests {
         let map = MidiMap::default();
         let mut slots = [0u8; 16];
         slots[jambox_core::DrumModel::Kick.index()] = 2;
-        map.set_drum_repeat(slots, true);
+        map.set_drum_repeat(slots, true, true);
         assert!(matches!(
             map.interpret(MidiEvent::NoteOn {
                 channel: 9,
@@ -1825,7 +1840,7 @@ mod tests {
         let mut slots = [0u8; 16];
         slots[jambox_core::DrumModel::Kick.index()] = 2;
         slots[jambox_core::DrumModel::Snare.index()] = 2;
-        map.set_drum_repeat(slots, true);
+        map.set_drum_repeat(slots, true, true);
         assert!(matches!(
             map.interpret(MidiEvent::NoteOn {
                 channel: 9,
@@ -1873,7 +1888,7 @@ mod tests {
         let map = MidiMap::default();
         let mut slots = [0u8; 16];
         slots[jambox_core::DrumModel::Snare.index()] = 2;
-        map.set_drum_repeat(slots, true);
+        map.set_drum_repeat(slots, true, true);
         map.set_hw_repeat_latched(45, true);
         assert_eq!(
             map.interpret(MidiEvent::NoteOn {

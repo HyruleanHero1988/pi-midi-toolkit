@@ -437,6 +437,9 @@ pub struct SessionState {
     /// Note-repeat latch: tap instead of hold. Missing in old sessions → hold.
     #[serde(default)]
     pub drum_repeat_lock: bool,
+    /// First note-repeat hit waits for the next division line. Missing → true.
+    #[serde(default = "default_true")]
+    pub drum_repeat_quantize: bool,
     /// Per kit-voice note-repeat division slots (0 = off, see
     /// `RepeatDivisionChoice::as_slot`). Missing in old sessions → all off.
     #[serde(default)]
@@ -760,6 +763,7 @@ impl Default for SessionState {
             midi_stick_y_range: default_stick_y_range(),
             midi_aftertouch: default_midi_aftertouch(),
             drum_repeat_lock: false,
+            drum_repeat_quantize: true,
             drum_repeat: Vec::new(),
             fm_user: None,
             fm_patches: Vec::new(),

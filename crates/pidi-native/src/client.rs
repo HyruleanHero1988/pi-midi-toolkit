@@ -464,9 +464,13 @@ impl Outbox {
             .push_back(Request::SeqCueBeep { enabled });
     }
 
-    pub fn drum_repeat_map(&mut self, slots: [u8; 16], latch: bool) {
+    pub fn drum_repeat_map(&mut self, slots: [u8; 16], latch: bool, quantize: bool) {
         self.reliable
-            .push_back(Request::DrumRepeat { slots, latch });
+            .push_back(Request::DrumRepeat {
+                slots,
+                latch,
+                quantize,
+            });
     }
 
     pub fn track_preview(&mut self, path: &Path, max_secs: f32) {

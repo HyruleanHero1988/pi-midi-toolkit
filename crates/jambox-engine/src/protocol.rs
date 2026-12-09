@@ -292,6 +292,8 @@ pub enum Request {
     DrumRepeat {
         slots: [u8; 16],
         latch: bool,
+        #[serde(default = "default_true_flag")]
+        quantize: bool,
     },
     SeqCueBeep {
         enabled: bool,
@@ -328,6 +330,10 @@ pub enum Request {
     Ui {
         action: String,
     },
+}
+
+const fn default_true_flag() -> bool {
+    true
 }
 
 fn default_preview_secs() -> f32 {
@@ -714,6 +720,7 @@ pub enum Decoded {
     DrumRepeat {
         slots: [u8; 16],
         latch: bool,
+        quantize: bool,
     },
     /// Relay a UI automation action to every connected client.
     Ui {
@@ -1176,7 +1183,15 @@ pub fn decode(request: Request) -> Result<Decoded, String> {
             stick_x_range,
             stick_y_range,
         },
-        Request::DrumRepeat { slots, latch } => Decoded::DrumRepeat { slots, latch },
+        Request::DrumRepeat {
+            slots,
+            latch,
+            quantize,
+        } => Decoded::DrumRepeat {
+            slots,
+            latch,
+            quantize,
+        },
         Request::Ui { action } => Decoded::Ui { action },
         Request::SeqCueBeep { enabled } => Decoded::Command(Command::SetSeqCueBeep { enabled }),
         Request::SetArp {
@@ -1611,9 +1626,14 @@ mod tests {
             r#"{"cmd":"drum_repeat","slots":[1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"latch":true}"#,
         );
         match d {
-            Decoded::DrumRepeat { slots, latch } => {
+            Decoded::DrumRepeat {
+                slots,
+                latch,
+                quantize,
+            } => {
                 assert_eq!(slots[0], 1);
                 assert!(latch);
+                assert!(quantize, "missing quantize defaults on");
             }
             _ => panic!("wrong decode"),
         }
