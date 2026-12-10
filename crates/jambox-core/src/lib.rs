@@ -27,6 +27,7 @@ mod dj_analysis;
 mod drums;
 mod engine;
 mod fm;
+mod love;
 mod fx;
 mod kaoss;
 mod tempo_fx;
@@ -119,6 +120,11 @@ pub use fm::{
     clang_index, clang_label, clang_ratio, fm_recipe, fm_recipe_patch, pack_fm_link,
     unpack_fm_link, FmOpParams, FmPatch, FmRecipe, FmSynth, CLANG_LABELS, CLANG_RATIOS,
     FM_OP_COUNT, LEGACY_FM_OP_COUNT, FM_RECIPES, FM_RECIPE_COUNT, MAX_FM_VOICES, OP_COLORS, OP_NAMES,
+};
+pub use love::{
+    love_env_morph_points, love_env_timing, love_note_hz, love_recipe, love_recipe_patch,
+    pack_love_link, parse_love_scl_inline, unpack_love_link, LoveOpParams, LovePatch, LoveRecipe,
+    LoveSynth, LoveTuning, LOVE_OP_COUNT, LOVE_RECIPES, LOVE_RECIPE_COUNT, MAX_LOVE_VOICES,
 };
 pub use fx::{
     FxParams, FxUnit, DELAY_TIME_SEC_MIN, DELAY_TIME_SEC_SPAN, FLANGER_RATE_HZ_MIN,
