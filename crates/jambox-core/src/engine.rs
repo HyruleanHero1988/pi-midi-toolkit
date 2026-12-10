@@ -22,6 +22,7 @@ use crate::br::BrSynth;
 use crate::engines::{ClipperEngineId, ClipperSynth, KeysBackend, KeysEngineHost};
 use crate::space::SpaceSpatializer;
 use crate::fm::FmSynth;
+use crate::love::{LoveSynth, LoveTuning};
 use crate::fx::{FxParams, FxUnit};
 use crate::kaoss::{unpack_xy, KaossMapper, LatestTouch, TouchDelta};
 use crate::mix::MixSource;
@@ -238,6 +239,9 @@ pub struct JamboxEngine {
     voices: VoicePool,
     fm: FmSynth,
     fm_enabled: bool,
+    love: LoveSynth,
+    love_enabled: bool,
+    love_tuning: LoveTuning,
     br: BrSynth,
     br_enabled: bool,
     clipper: ClipperSynth,
@@ -446,6 +450,9 @@ impl JamboxEngine {
             voices: VoicePool::new(),
             fm: FmSynth::new(),
             fm_enabled: false,
+            love: LoveSynth::new(),
+            love_enabled: false,
+            love_tuning: LoveTuning::default(),
             br: BrSynth::new(sr),
             br_enabled: false,
             clipper: ClipperSynth::new(ClipperEngineId::Lofi),
@@ -721,6 +728,7 @@ impl JamboxEngine {
         self.dj.set_sample_rate(sr);
         self.voices.silence();
         self.fm.silence();
+        self.love.silence();
         self.clipper.silence();
         self.drums.silence();
     }
@@ -973,6 +981,7 @@ impl JamboxEngine {
             active_voices: (self.voices.active_count()
                 + self.clipper.active_count()
                 + self.fm.active_count()
+                + self.love.active_count()
                 + self.br.active_count()) as u16,
             active_drums: self.drums.active_count() as u16,
             active_repeats: self.repeats.active_count() as u16,
@@ -1014,6 +1023,8 @@ impl JamboxEngine {
             voices,
             fm,
             fm_enabled,
+            love,
+            love_enabled,
             drums,
             sequencer,
             voice_fx,
@@ -1223,6 +1234,16 @@ impl JamboxEngine {
             group_buf[..n].iter_mut().for_each(|s| *s = 0.0);
             group_buf_r[..n].iter_mut().for_each(|s| *s = 0.0);
             fm.render_split_stereo(&mut group_buf[..n], &mut group_buf_r[..n], &mut [], ctx);
+            for i in 0..n {
+                key_bus[i] += group_buf[i];
+                key_bus_r[i] += group_buf_r[i];
+            }
+        }
+
+        if *love_enabled || love.active_count() > 0 {
+            group_buf[..n].iter_mut().for_each(|s| *s = 0.0);
+            group_buf_r[..n].iter_mut().for_each(|s| *s = 0.0);
+            love.render_split_stereo(&mut group_buf[..n], &mut group_buf_r[..n], &mut [], ctx);
             for i in 0..n {
                 key_bus[i] += group_buf[i];
                 key_bus_r[i] += group_buf_r[i];
@@ -1512,6 +1533,7 @@ impl JamboxEngine {
             Command::AllNotesOff => {
                 self.voices.all_notes_off();
                 self.fm.all_notes_off();
+                self.love.all_notes_off();
                 self.repeats.stop_all();
                 if let Some((ch, n)) = self.arp.panic() {
                     self.apply_arp_voice(ch, n, 0, false, relative_frame, midi_out);
@@ -1522,6 +1544,7 @@ impl JamboxEngine {
             Command::Panic => {
                 self.voices.silence();
                 self.fm.silence();
+                self.love.silence();
                 self.drums.silence();
                 self.repeats.stop_all();
                 let _ = self.arp.panic();
@@ -1857,6 +1880,7 @@ impl JamboxEngine {
         let bend = self.bend_semis;
         self.voices.note_off_latched(channel, note, bend);
         self.fm.note_off_latched(channel, note, bend);
+        self.love.note_off_latched(channel, note, bend);
         self.br.note_off_latched(channel, note, bend);
         self.clipper.note_off_latched(channel, note, bend);
     }
@@ -1867,9 +1891,11 @@ impl JamboxEngine {
         }
         self.voices.all_notes_off_live();
         self.fm.all_notes_off();
+        self.love.all_notes_off();
         self.br.all_notes_off();
         self.clipper.all_notes_off_live();
         self.fm_enabled = false;
+        self.love_enabled = false;
         self.br_enabled = false;
         self.clipper_enabled = false;
         self.space_enabled = false;
@@ -1878,6 +1904,9 @@ impl JamboxEngine {
             KeysBackend::Wavetable => {}
             KeysBackend::Fm => {
                 self.fm_enabled = true;
+            }
+            KeysBackend::Love => {
+                self.love_enabled = true;
             }
             KeysBackend::Br => {
                 self.br_enabled = true;
@@ -1905,6 +1934,8 @@ impl JamboxEngine {
             self.br.note_on(channel, note, velocity);
         } else if self.fm_enabled {
             self.fm.note_on(channel, note, velocity);
+        } else if self.love_enabled {
+            self.love.note_on(channel, note, velocity);
         } else if self.clipper_enabled {
             self.clipper.note_on(channel, note, velocity);
         } else {
@@ -2140,6 +2171,7 @@ impl JamboxEngine {
                 let on = unit >= 0.5;
                 self.voices.set_sustain(on);
                 self.fm.set_sustain(on);
+                self.love.set_sustain(on);
                 self.br.set_sustain(on);
                 self.clipper.set_sustain(on);
             }
@@ -2275,8 +2307,53 @@ impl JamboxEngine {
             SynthParam::FmWidth => self.fm.set_width(unit),
             SynthParam::FmMono => self.fm.set_mono(unit >= 0.5),
             SynthParam::FmGlide => self.fm.set_glide(unit),
+            SynthParam::LoveEnable => {
+                let enable = value > 0.5;
+                if enable != self.love_enabled {
+                    if enable {
+                        self.voices.all_notes_off_live();
+                        self.fm.all_notes_off();
+                        self.br.all_notes_off();
+                        self.clipper.all_notes_off_live();
+                        self.fm_enabled = false;
+                        self.br_enabled = false;
+                        self.clipper_enabled = false;
+                        self.space_enabled = false;
+                        self.space.set_enabled(false);
+                    } else {
+                        self.love.all_notes_off();
+                    }
+                    self.love_enabled = enable;
+                    if enable {
+                        self.keys_host.set_backend(KeysBackend::Love);
+                    }
+                }
+            }
+            SynthParam::LovePatch => self.love.set_recipe(
+                value.round().clamp(0.0, (crate::love::LOVE_RECIPE_COUNT - 1) as f32) as usize,
+            ),
+            SynthParam::LoveOp => self.love.set_selected(value.round() as usize),
+            SynthParam::LoveConnect => {
+                let (from, to, amount) = crate::love::unpack_love_link(value);
+                self.love.set_link(from, to, amount);
+            }
+            SynthParam::LoveClear => self.love.clear_links(),
+            SynthParam::LoveFold => self.love.set_bright(unit),
+            SynthParam::LoveRatio => self.love.set_clang(unit),
+            SynthParam::LoveMorph => self.love.set_hit(unit),
+            SynthParam::LoveOut => self.love.set_tail(unit),
+            SynthParam::LoveSustain => self.love.set_op_sustain(unit),
+            SynthParam::LoveWidth => self.love.set_width(unit),
+            SynthParam::LoveMono => self.love.set_mono(unit >= 0.5),
+            SynthParam::LoveGlide => self.love.set_glide(unit),
+            SynthParam::LoveTuning => self.love.set_tuning(self.love_tuning.clone()),
             SynthParam::AcidMono => self.clipper.set_acid_mono(unit >= 0.5),
         }
+    }
+
+    pub fn set_love_tuning(&mut self, tuning: LoveTuning) {
+        self.love_tuning = tuning.clone();
+        self.love.set_tuning(tuning);
     }
 
     fn set_drum_macro(&mut self, model: u8, param: SynthParam, value: f32) {

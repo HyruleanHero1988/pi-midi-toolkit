@@ -464,6 +464,19 @@ pub struct NativeModel {
     /// Last single save, kept so an older session file still round-trips.
     pub fm_user: Option<session::FmUserPatch>,
     fm_undo: Vec<FmUndo>,
+    pub love_recipe: usize,
+    pub love_selected: usize,
+    pub love_ops: [jambox_core::LoveOpParams; jambox_core::LOVE_OP_COUNT],
+    pub love_matrix: [[f32; jambox_core::LOVE_OP_COUNT]; jambox_core::LOVE_OP_COUNT],
+    pub love_params: [f32; 4],
+    pub love_width: f32,
+    pub love_mono: bool,
+    pub love_glide: f32,
+    pub love_tuning: jambox_core::LoveTuning,
+    pub love_user_live: bool,
+    pub melody_love: bool,
+    pub love_patch_name: String,
+    pub love_patches: Vec<session::LoveNamedPatch>,
     pub kaoss_picker_scroll: i32,
     pub log_scroll: usize,
     /// Kit macros per model: tone, noise/snap, pitch, decay, level.
@@ -965,6 +978,24 @@ impl NativeModel {
             fm_name_buf: String::new(),
             fm_user: None,
             fm_undo: Vec::new(),
+            love_recipe: 0,
+            love_selected: 3,
+            love_ops: jambox_core::love_recipe_patch(0).ops,
+            love_matrix: jambox_core::love_recipe_patch(0).matrix,
+            love_params: [
+                jambox_core::love_recipe_patch(0).ops[3].ratio,
+                jambox_core::love_recipe_patch(0).ops[3].audio,
+                jambox_core::love_recipe_patch(0).ops[3].fold,
+                jambox_core::love_recipe_patch(0).ops[3].env,
+            ],
+            love_width: 0.0,
+            love_mono: false,
+            love_glide: 0.0,
+            love_tuning: jambox_core::LoveTuning::default(),
+            love_user_live: false,
+            melody_love: false,
+            love_patch_name: "BELL".into(),
+            love_patches: Vec::new(),
             kaoss_picker_scroll: 0,
             log_scroll: 0,
             drum_macros: [DEFAULT_DRUM_MACROS; DRUM_MODEL_COUNT],
@@ -1347,6 +1378,13 @@ impl NativeModel {
             outbox.synth("fm_enable", 0.0);
             outbox.synth("space_enable", 0.0);
             outbox.synth("clipper_enable", 0.0);
+        } else if self.melody_love {
+            self.push_love_params(outbox);
+            outbox.synth("love_enable", 1.0);
+            outbox.synth("fm_enable", 0.0);
+            outbox.synth("br_enable", 0.0);
+            outbox.synth("space_enable", 0.0);
+            outbox.synth("clipper_enable", 0.0);
         } else if self.melody_fm {
             self.push_fm_params(outbox);
             outbox.synth("fm_enable", 1.0);
@@ -1379,6 +1417,7 @@ impl NativeModel {
     fn knob_map_name(&self) -> &'static str {
         match self.mode {
             UiMode::Fm => "fm",
+            UiMode::Love => "love",
             UiMode::Br => "br",
             UiMode::Eng => "engines",
             UiMode::Space => "space",
@@ -1428,6 +1467,12 @@ impl NativeModel {
             self.melody_fm = false;
             self.melody_br = false;
             self.melody_clipper = false;
+        } else if mode == UiMode::Love {
+            self.melody_love = true;
+            self.melody_fm = false;
+            self.melody_br = false;
+            self.melody_space = false;
+            self.melody_clipper = false;
         } else if mode == UiMode::Synth {
             self.melody_fm = false;
             self.melody_br = false;
@@ -1435,6 +1480,9 @@ impl NativeModel {
             self.melody_clipper = false;
         }
         self.set_mode(mode);
+        if mode == UiMode::Love {
+            self.mirror_love_to_fm_ui();
+        }
         self.sync_melody_engine(outbox);
         // Re-assert Pads→FX whenever FX opens so a stale engine flag cannot
         // leave the kit firing under a green PAD FX button.
@@ -2584,6 +2632,7 @@ impl NativeModel {
             "home" => UiMode::Home,
             "syn" | "synth" => UiMode::Synth,
             "fm" => UiMode::Fm,
+            "love" => UiMode::Love,
             "br" => UiMode::Br,
             "eng" | "engines" => UiMode::Eng,
             "3d" | "space" | "3d space" => UiMode::Space,
@@ -3866,6 +3915,11 @@ impl NativeModel {
         self.fm_width = s.fm_width.clamp(0.0, 1.0);
         self.fm_mono = s.fm_mono;
         self.fm_glide = s.fm_glide.clamp(0.0, 1.0);
+        self.love_patches = s.love_patches.clone();
+        self.love_width = s.love_width.clamp(0.0, 1.0);
+        self.love_mono = s.love_mono;
+        self.love_glide = s.love_glide.clamp(0.0, 1.0);
+        self.love_tuning = s.love_tuning.clone();
         self.acid_mono = s.acid_mono;
         if self.fm_patches.is_empty() {
             if let Some(old) = s.fm_user {
@@ -4082,6 +4136,11 @@ impl NativeModel {
             fm_width: self.fm_width,
             fm_mono: self.fm_mono,
             fm_glide: self.fm_glide,
+            love_patches: self.love_patches.clone(),
+            love_width: self.love_width,
+            love_mono: self.love_mono,
+            love_glide: self.love_glide,
+            love_tuning: self.love_tuning.clone(),
             acid_mono: self.acid_mono,
             wave_signals: self.wave_signals,
             wave_sub_hz: self.wave_sub_hz,
@@ -8613,6 +8672,61 @@ impl NativeModel {
             format!("{label} {:.2}", value)
         };
         self.mark_dirty();
+    }
+
+    pub fn mirror_love_to_fm_ui(&mut self) {
+        self.fm_recipe = self.love_recipe;
+        self.fm_selected = self.love_selected.min(jambox_core::LOVE_OP_COUNT - 1);
+        for i in 0..jambox_core::LOVE_OP_COUNT {
+            let l = self.love_ops[i];
+            self.fm_ops[i] = jambox_core::FmOpParams {
+                ratio: l.ratio,
+                audio: l.audio,
+                fold: l.fold,
+                env: l.env,
+                sustain: l.sustain,
+            };
+        }
+        for i in 0..jambox_core::LOVE_OP_COUNT {
+            for j in 0..jambox_core::LOVE_OP_COUNT {
+                self.fm_matrix[i][j] = self.love_matrix[i][j];
+            }
+        }
+        self.fm_params = self.love_params;
+        self.fm_width = self.love_width;
+        self.fm_mono = self.love_mono;
+        self.fm_glide = self.love_glide;
+        self.fm_user_live = self.love_user_live;
+        self.fm_patch_name = self.love_patch_name.clone();
+    }
+
+    fn push_love_params(&self, outbox: &mut Outbox) {
+        if !self.love_user_live {
+            outbox.synth("love_patch", self.love_recipe as f32);
+        }
+        outbox.synth("love_clear", 1.0);
+        for src in 0..jambox_core::LOVE_OP_COUNT {
+            for dst in 0..jambox_core::LOVE_OP_COUNT {
+                let amount = self.love_matrix[src][dst];
+                if amount > 0.02 {
+                    outbox.synth("love_connect", jambox_core::pack_love_link(src, dst, amount));
+                }
+            }
+        }
+        for i in 0..jambox_core::LOVE_OP_COUNT {
+            outbox.synth("love_op", i as f32);
+            let op = self.love_ops[i];
+            outbox.synth("love_ratio", op.ratio);
+            outbox.synth("love_out", op.audio);
+            outbox.synth("love_fold", op.fold);
+            outbox.synth("love_morph", op.env);
+            outbox.synth("love_sustain", op.sustain);
+        }
+        outbox.synth("love_op", self.love_selected as f32);
+        outbox.synth("love_width", self.love_width);
+        outbox.synth("love_mono", if self.love_mono { 1.0 } else { 0.0 });
+        outbox.synth("love_glide", self.love_glide);
+        outbox.synth("love_tuning", 1.0);
     }
 
     fn push_fm_params(&self, outbox: &mut Outbox) {

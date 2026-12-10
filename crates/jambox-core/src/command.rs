@@ -137,8 +137,22 @@ pub enum SynthParam {
     ClipperEngine,
     /// Packed Clipper K1-K8 param: index 0..7 + unit ×0.0099. See `pack_clipper_param`.
     ClipperParam,
-    /// Unified keys backend 0=SYNTH, 1=FM, 2=BR, 3=SPACE, 4=CLIP. See `KeysBackend`.
+    /// Unified keys backend 0=SYNTH, 1=FM, 2=BR, 3=SPACE, 4=CLIP, 5=LOVE. See `KeysBackend`.
     KeysBackend,
+    LoveEnable,
+    LovePatch,
+    LoveOp,
+    LoveConnect,
+    LoveClear,
+    LoveFold,
+    LoveRatio,
+    LoveMorph,
+    LoveOut,
+    LoveSustain,
+    LoveWidth,
+    LoveMono,
+    LoveGlide,
+    LoveTuning,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

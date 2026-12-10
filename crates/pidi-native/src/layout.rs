@@ -27,9 +27,10 @@ pub const JAM_MODES: [UiMode; 6] = [
 
 /// Home grid entries (5-col). LOG / PORTS live under Settings.
 /// Shipping order is the default; users can reorder via Home EDIT.
-pub const HOME_TILES: [(UiMode, &'static str, u32); 22] = [
+pub const HOME_TILES: [(UiMode, &'static str, u32); 23] = [
     (UiMode::Synth, "SYNTH", 0x458588),
     (UiMode::Fm, "FM", 0x8ec07c),
+    (UiMode::Love, "LOVE", 0xd3869b),
     (UiMode::Br, "BR", 0x7c6f64),
     (UiMode::Eng, "ENGINES", 0x6d2a8a),
     (UiMode::Space, "3D SPACE", 0x076678),
@@ -2414,6 +2415,10 @@ impl Layout {
     }
 
     /// Opens the patch list. The label is the current patch name.
+    pub fn love_patch_button(&self) -> Rect {
+        self.fm_patch_button()
+    }
+
     pub fn fm_patch_button(&self) -> Rect {
         Rect {
             x: 12,
@@ -2438,12 +2443,24 @@ impl Layout {
         }
     }
 
+    pub fn love_undo(&self) -> Rect {
+        self.fm_undo()
+    }
+
     pub fn fm_undo(&self) -> Rect {
         self.fm_tool(0, 72)
     }
 
+    pub fn love_save(&self) -> Rect {
+        self.fm_save()
+    }
+
     pub fn fm_save(&self) -> Rect {
         self.fm_tool(1, 72)
+    }
+
+    pub fn love_clear(&self) -> Rect {
+        self.fm_clear()
     }
 
     pub fn fm_clear(&self) -> Rect {
@@ -2456,6 +2473,10 @@ impl Layout {
 
     pub fn fm_oct_up(&self) -> Rect {
         self.fm_tool(4, 64)
+    }
+
+    pub fn love_mono(&self) -> Rect {
+        self.fm_mono()
     }
 
     pub fn fm_mono(&self) -> Rect {
@@ -2570,6 +2591,10 @@ impl Layout {
     }
 
     /// 2×2 operator graph. Swipe one circle into another to patch.
+    pub fn love_graph(&self) -> Rect {
+        self.fm_graph()
+    }
+
     pub fn fm_graph(&self) -> Rect {
         let y = self.content.y + 60;
         Rect {
@@ -2581,6 +2606,10 @@ impl Layout {
     }
 
     pub const FM_OP_RADIUS: i32 = 32;
+
+    pub fn love_op_center(&self, index: usize) -> (i32, i32) {
+        self.fm_op_center(index)
+    }
 
     pub fn fm_op_center(&self, index: usize) -> (i32, i32) {
         let g = self.fm_graph();
@@ -2598,6 +2627,10 @@ impl Layout {
     pub fn fm_op_extent(&self) -> f32 {
         let g = self.fm_graph();
         ((g.h / 4).min(g.w / 6) - 1) as f32
+    }
+
+    pub fn love_op_hit(&self, px: i32, py: i32) -> Option<usize> {
+        self.fm_op_hit(px, py).filter(|&i| i < jambox_core::LOVE_OP_COUNT)
     }
 
     pub fn fm_op_hit(&self, px: i32, py: i32) -> Option<usize> {
@@ -2647,6 +2680,10 @@ impl Layout {
     const FM_SLIDER_AREA_X: i32 = 420 + Self::FM_SCOPE_W + 12;
     const FM_SLIDER_AREA_W: i32 = SCREEN_W - 12 - Self::FM_SLIDER_AREA_X;
 
+    pub fn love_scope(&self) -> Rect {
+        self.fm_scope()
+    }
+
     pub fn fm_scope(&self) -> Rect {
         let y = self.content.y + 60;
         Rect {
@@ -2676,6 +2713,10 @@ impl Layout {
     }
 
     /// Full FM column (label inside the fader).
+    pub fn love_slider(&self, index: usize) -> Rect {
+        self.fm_slider(index)
+    }
+
     pub fn fm_slider(&self, index: usize) -> Rect {
         self.fm_slider_track(index)
     }
@@ -3472,6 +3513,7 @@ impl Layout {
             UiMode::Home => self.hit_home(px, py, 0),
             UiMode::Synth => self.hit_synth(px, py),
             UiMode::Fm => self.hit_fm(px, py),
+            UiMode::Love => self.hit_love(px, py),
             UiMode::Br => self.hit_br(px, py),
             UiMode::Eng => self.hit_eng(px, py),
             UiMode::Space => self.hit_space(px, py),
@@ -3870,6 +3912,10 @@ impl Layout {
             return Hit::ScopeMode;
         }
         Hit::None
+    }
+
+    pub fn hit_love(&self, px: i32, py: i32) -> Hit {
+        self.hit_fm(px, py)
     }
 
     fn hit_fm(&self, px: i32, py: i32) -> Hit {

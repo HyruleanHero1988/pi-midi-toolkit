@@ -561,6 +561,7 @@ pub fn build(model: &NativeModel) -> Scene {
             UiMode::Home => draw_home(&mut scene, model),
             UiMode::Synth => draw_synth(&mut scene, model),
             UiMode::Fm => draw_fm(&mut scene, model),
+            UiMode::Love => draw_love(&mut scene, model),
             UiMode::Br => draw_br(&mut scene, model),
             UiMode::Eng => draw_eng(&mut scene, model),
             UiMode::Space => draw_space(&mut scene, model),
@@ -3411,6 +3412,11 @@ fn draw_eng(scene: &mut Scene, model: &NativeModel) {
         draw_row_slider(scene, row, label, value, color, None);
     }
     draw_on_screen_keyboard(scene, &layout, model);
+}
+
+fn draw_love(scene: &mut Scene, model: &NativeModel) {
+    // LOVE uses the FM graph chrome; `fm_*` fields are mirrored from `love_*` each frame.
+    draw_fm(scene, model);
 }
 
 fn draw_fm(scene: &mut Scene, model: &NativeModel) {

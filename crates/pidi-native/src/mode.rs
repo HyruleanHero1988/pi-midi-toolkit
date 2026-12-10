@@ -5,6 +5,7 @@ pub enum UiMode {
     Home,
     Synth,
     Fm,
+    Love,
     Br,
     /// Clipper engine host (ported engines + picker).
     Eng,
@@ -34,10 +35,11 @@ pub enum UiMode {
 }
 
 impl UiMode {
-    pub const ALL: [UiMode; 26] = [
+    pub const ALL: [UiMode; 27] = [
         UiMode::Home,
         UiMode::Synth,
         UiMode::Fm,
+        UiMode::Love,
         UiMode::Br,
         UiMode::Eng,
         UiMode::Space,
@@ -68,6 +70,8 @@ impl UiMode {
             Self::Home => "HOME",
             Self::Synth => "SYN",
             Self::Fm => "FM",
+            Self::Love => "LOVE",
+            Self::Love => "LOVE",
             Self::Br => "BR",
             Self::Eng => "ENG",
             Self::Space => "3D",
@@ -99,6 +103,7 @@ impl UiMode {
             Self::Home => "HOME",
             Self::Synth => "SYNTH",
             Self::Fm => "FM",
+            Self::Love => "LOVE",
             Self::Br => "BR",
             Self::Eng => "ENGINES",
             Self::Space => "3D SPACE",
