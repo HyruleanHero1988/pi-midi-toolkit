@@ -8577,6 +8577,13 @@ impl NativeModel {
         }
     }
 
+    pub fn love_patch(&self) -> jambox_core::LovePatch {
+        jambox_core::LovePatch {
+            ops: self.love_ops,
+            matrix: self.love_matrix,
+        }
+    }
+
     pub fn love_drag(&self) -> Option<(usize, i32, i32)> {
         self.fingers.iter().find_map(|f| {
             if !f.active {
