@@ -448,6 +448,8 @@ pub struct SessionState {
     /// Named FM patches. Missing in old sessions → empty (then `fm_user` is imported).
     #[serde(default)]
     pub fm_patches: Vec<FmNamedPatch>,
+    #[serde(default)]
+    pub dx7_patches: Vec<Dx7NamedPatch>,
     /// FM stereo width 0..1. Missing in old sessions → 0 (dual mono, old sound).
     #[serde(default)]
     pub fm_width: f32,
@@ -470,6 +472,13 @@ pub struct SessionState {
     /// Unknown names are dropped; new shipping tiles are appended on load.
     #[serde(default)]
     pub home_tiles: Vec<String>,
+}
+
+/// Saved DX7 voice (128-byte packed msfa payload).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Dx7NamedPatch {
+    pub name: String,
+    pub packed: Vec<u8>,
 }
 
 /// A named draw-mode patch. The operator data is the same shape as `FmUserPatch`.
@@ -763,6 +772,7 @@ impl Default for SessionState {
             drum_repeat: Vec::new(),
             fm_user: None,
             fm_patches: Vec::new(),
+            dx7_patches: Vec::new(),
             fm_width: 0.0,
             fm_mono: false,
             fm_glide: 0.0,

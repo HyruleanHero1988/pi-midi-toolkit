@@ -443,6 +443,19 @@ pub struct NativeModel {
     pub melody_space: bool,
     /// Clipper-ported engine on the keys bus.
     pub melody_clipper: bool,
+    /// msfa DX7 engine — separate from draw-mode `melody_fm`.
+    pub melody_dx7: bool,
+    pub dx7_patch: [u8; jambox_core::DX7_PATCH_BYTES],
+    pub dx7_factory: usize,
+    pub dx7_selected: usize,
+    pub dx7_sliders: [u8; crate::dx7_ui::DX7_SLIDER_COUNT],
+    pub dx7_slider_drag: Option<usize>,
+    pub dx7_patch_name: String,
+    pub dx7_patches: Vec<session::Dx7NamedPatch>,
+    pub dx7_patches_open: bool,
+    pub dx7_patch_scroll: i32,
+    pub dx7_user_live: bool,
+    pub dx7_user_index: Option<usize>,
     /// [`jambox_core::ClipperEngineId`] discriminant (0..22).
     pub eng_engine: usize,
     pub eng_params: [f32; jambox_core::CLIPPER_PARAM_COUNT],
@@ -861,7 +874,7 @@ impl Default for NativeModel {
 impl NativeModel {
     pub fn new() -> Self {
         let fm_patch = jambox_core::fm_recipe_patch(0);
-        let out = Self {
+        let mut out = Self {
             layout: Layout::new(),
             mode: UiMode::Home,
             drum_repeat: [RepeatDivisionChoice::Off; DRUM_MODEL_COUNT],
@@ -941,6 +954,23 @@ impl NativeModel {
             melody_br: false,
             melody_space: false,
             melody_clipper: false,
+            melody_dx7: false,
+            dx7_patch: {
+                let mut p = [0u8; jambox_core::DX7_PATCH_BYTES];
+                let packed = dx7_msfa_sys::factory_packed(0);
+                jambox_core::unpack_128_to_155(&packed, &mut p);
+                p
+            },
+            dx7_factory: 0,
+            dx7_selected: 0,
+            dx7_sliders: [0; crate::dx7_ui::DX7_SLIDER_COUNT],
+            dx7_slider_drag: None,
+            dx7_patch_name: jambox_core::factory_name(0),
+            dx7_patches: Vec::new(),
+            dx7_patches_open: false,
+            dx7_patch_scroll: 0,
+            dx7_user_live: false,
+            dx7_user_index: None,
             eng_engine: jambox_core::ClipperEngineId::Lofi as usize,
             eng_params: {
                 let p = jambox_core::ClipperEngineId::Lofi.default_params();
@@ -1201,6 +1231,7 @@ impl NativeModel {
         };
         // Ensure ~/.local/share/pidi/{songs,phrases,…} exist on first boot.
         let _ = crate::paths::data_root();
+        out.refresh_dx7_sliders_from_patch();
         out
     }
 
@@ -1365,11 +1396,20 @@ impl NativeModel {
             outbox.synth("fm_enable", 0.0);
             outbox.synth("br_enable", 0.0);
             outbox.synth("space_enable", 0.0);
+            outbox.synth("dx7_enable", 0.0);
+        } else if self.melody_dx7 {
+            crate::dx7_ui::push_dx7_params(self, outbox);
+            outbox.synth("dx7_enable", 1.0);
+            outbox.synth("fm_enable", 0.0);
+            outbox.synth("br_enable", 0.0);
+            outbox.synth("space_enable", 0.0);
+            outbox.synth("clipper_enable", 0.0);
         } else {
             outbox.synth("fm_enable", 0.0);
             outbox.synth("br_enable", 0.0);
             outbox.synth("space_enable", 0.0);
             outbox.synth("clipper_enable", 0.0);
+            outbox.synth("dx7_enable", 0.0);
         }
         self.send_knob_map(outbox);
     }
@@ -1379,6 +1419,7 @@ impl NativeModel {
     fn knob_map_name(&self) -> &'static str {
         match self.mode {
             UiMode::Fm => "fm",
+            UiMode::Dx7 => "dx7",
             UiMode::Br => "br",
             UiMode::Eng => "engines",
             UiMode::Space => "space",
@@ -1410,26 +1451,37 @@ impl NativeModel {
         let leaving_fx = self.mode == UiMode::Fx && mode != UiMode::Fx;
         if mode == UiMode::Fm {
             self.melody_fm = true;
+            self.melody_dx7 = false;
+            self.melody_br = false;
+            self.melody_space = false;
+            self.melody_clipper = false;
+        } else if mode == UiMode::Dx7 {
+            self.melody_dx7 = true;
+            self.melody_fm = false;
             self.melody_br = false;
             self.melody_space = false;
             self.melody_clipper = false;
         } else if mode == UiMode::Br {
             self.melody_br = true;
             self.melody_fm = false;
+            self.melody_dx7 = false;
             self.melody_space = false;
             self.melody_clipper = false;
         } else if mode == UiMode::Eng {
             self.melody_clipper = true;
             self.melody_fm = false;
+            self.melody_dx7 = false;
             self.melody_br = false;
             self.melody_space = false;
         } else if mode == UiMode::Space {
             self.melody_space = true;
             self.melody_fm = false;
+            self.melody_dx7 = false;
             self.melody_br = false;
             self.melody_clipper = false;
         } else if mode == UiMode::Synth {
             self.melody_fm = false;
+            self.melody_dx7 = false;
             self.melody_br = false;
             self.melody_space = false;
             self.melody_clipper = false;
@@ -3863,6 +3915,7 @@ impl NativeModel {
         self.home_tile_order = crate::layout::merge_home_tile_order(&saved_home);
         self.home_edit = false;
         self.fm_patches = s.fm_patches.clone();
+        self.dx7_patches = s.dx7_patches.clone();
         self.fm_width = s.fm_width.clamp(0.0, 1.0);
         self.fm_mono = s.fm_mono;
         self.fm_glide = s.fm_glide.clamp(0.0, 1.0);
@@ -4079,6 +4132,7 @@ impl NativeModel {
             drum_repeat: self.drum_repeat_save_slots(),
             fm_user: self.fm_user,
             fm_patches: self.fm_patches.clone(),
+            dx7_patches: self.dx7_patches.clone(),
             fm_width: self.fm_width,
             fm_mono: self.fm_mono,
             fm_glide: self.fm_glide,
@@ -5667,6 +5721,10 @@ impl NativeModel {
             Hit::FmPatchDelete => {
                 self.tap_ui(slot, id, gesture, px, py);
                 self.delete_selected_fm_patch(outbox);
+            }
+            Hit::Dx7Patches | Hit::Dx7PatchDone | Hit::Dx7Op(_) | Hit::Dx7Save | Hit::Dx7Slider(_) => {
+                self.tap_ui(slot, id, gesture, px, py);
+                let _ = crate::dx7_ui::handle_hit(self, hit, outbox);
             }
             Hit::FmGraphBg => {
                 self.tap_ui(slot, id, gesture, px, py);
@@ -13494,6 +13552,46 @@ impl NativeModel {
             }
             self.kaoss_glow_amp = peak;
         }
+    }
+
+    pub fn dx7_patch_view(&self) -> &[u8] {
+        &self.dx7_patch
+    }
+
+    pub fn refresh_dx7_sliders_from_patch(&mut self) {
+        use crate::dx7_ui::SLIDER_FIELDS;
+        let base = jambox_core::op_base(self.dx7_selected);
+        for (i, off) in SLIDER_FIELDS.iter().enumerate() {
+            self.dx7_sliders[i] = self.dx7_patch[base + off];
+        }
+    }
+
+    pub fn load_dx7_factory(&mut self, slot: usize, outbox: &mut Outbox) {
+        self.dx7_factory = slot.min(jambox_core::DX7_FACTORY_COUNT - 1);
+        let packed = dx7_msfa_sys::factory_packed(self.dx7_factory as u32);
+        jambox_core::unpack_128_to_155(&packed, &mut self.dx7_patch);
+        self.dx7_patch_name = jambox_core::factory_name(self.dx7_factory);
+        self.dx7_user_live = false;
+        self.dx7_user_index = None;
+        self.refresh_dx7_sliders_from_patch();
+        crate::dx7_ui::push_dx7_params(self, outbox);
+    }
+
+    pub fn save_dx7_patch(&mut self) {
+        let packed = jambox_core::pack_155_to_128(&self.dx7_patch);
+        let name = jambox_core::patch_name(&self.dx7_patch);
+        let entry = session::Dx7NamedPatch {
+            name: if name.is_empty() {
+                format!("DX7 {}", self.dx7_patches.len() + 1)
+            } else {
+                name
+            },
+            packed: packed.to_vec(),
+        };
+        self.dx7_patch_name = entry.name.clone();
+        self.dx7_patches.push(entry);
+        self.dx7_user_live = true;
+        self.dx7_user_index = Some(self.dx7_patches.len() - 1);
     }
 }
 

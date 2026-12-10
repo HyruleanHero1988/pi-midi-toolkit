@@ -27,6 +27,7 @@ mod dj_analysis;
 mod drums;
 mod engine;
 mod fm;
+mod dx7;
 mod fx;
 mod kaoss;
 mod tempo_fx;
@@ -120,6 +121,14 @@ pub use fm::{
     unpack_fm_link, FmOpParams, FmPatch, FmRecipe, FmSynth, CLANG_LABELS, CLANG_RATIOS,
     FM_OP_COUNT, LEGACY_FM_OP_COUNT, FM_RECIPES, FM_RECIPE_COUNT, MAX_FM_VOICES, OP_COLORS, OP_NAMES,
 };
+pub use dx7::{
+    algo_graph, algo_label, algorithm, decode_voice_sysex, dx7_slider_field, encode_voice_from_155,
+    encode_voice_sysex, factory_name, feedback, op_base, pack_155_to_128, pack_dx7_param,
+    patch_name, set_patch_name, unpack_128_to_155, unpack_dx7_param, Dx7AlgoGraph, Dx7OpField,
+    Dx7Synth, DX7_FACTORY_COUNT, DX7_OP_COUNT, DX7_PACKED_BYTES, DX7_PATCH_BYTES,
+    MAX_DX7_VOICES, OP_COLORS as DX7_OP_COLORS, OP_NAMES as DX7_OP_NAMES,
+};
+pub use dx7::patch::{OP_DET, OP_L1, OP_OL, OP_R1};
 pub use fx::{
     FxParams, FxUnit, DELAY_TIME_SEC_MIN, DELAY_TIME_SEC_SPAN, FLANGER_RATE_HZ_MIN,
     FLANGER_RATE_HZ_SPAN,

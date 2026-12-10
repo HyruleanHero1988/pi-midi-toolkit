@@ -21,6 +21,7 @@ use crate::drums::{
 use crate::br::BrSynth;
 use crate::engines::{ClipperEngineId, ClipperSynth, KeysBackend, KeysEngineHost};
 use crate::space::SpaceSpatializer;
+use crate::dx7::Dx7Synth;
 use crate::fm::FmSynth;
 use crate::fx::{FxParams, FxUnit};
 use crate::kaoss::{unpack_xy, KaossMapper, LatestTouch, TouchDelta};
@@ -238,6 +239,8 @@ pub struct JamboxEngine {
     voices: VoicePool,
     fm: FmSynth,
     fm_enabled: bool,
+    dx7: Dx7Synth,
+    dx7_enabled: bool,
     br: BrSynth,
     br_enabled: bool,
     clipper: ClipperSynth,
@@ -446,6 +449,8 @@ impl JamboxEngine {
             voices: VoicePool::new(),
             fm: FmSynth::new(),
             fm_enabled: false,
+            dx7: Dx7Synth::new(),
+            dx7_enabled: false,
             br: BrSynth::new(sr),
             br_enabled: false,
             clipper: ClipperSynth::new(ClipperEngineId::Lofi),
@@ -721,6 +726,7 @@ impl JamboxEngine {
         self.dj.set_sample_rate(sr);
         self.voices.silence();
         self.fm.silence();
+        self.dx7.silence();
         self.clipper.silence();
         self.drums.silence();
     }
@@ -973,6 +979,7 @@ impl JamboxEngine {
             active_voices: (self.voices.active_count()
                 + self.clipper.active_count()
                 + self.fm.active_count()
+                + self.dx7.active_count()
                 + self.br.active_count()) as u16,
             active_drums: self.drums.active_count() as u16,
             active_repeats: self.repeats.active_count() as u16,
@@ -1223,6 +1230,17 @@ impl JamboxEngine {
             group_buf[..n].iter_mut().for_each(|s| *s = 0.0);
             group_buf_r[..n].iter_mut().for_each(|s| *s = 0.0);
             fm.render_split_stereo(&mut group_buf[..n], &mut group_buf_r[..n], &mut [], ctx);
+            for i in 0..n {
+                key_bus[i] += group_buf[i];
+                key_bus_r[i] += group_buf_r[i];
+            }
+        }
+
+        if self.dx7_enabled || self.dx7.active_count() > 0 {
+            group_buf[..n].iter_mut().for_each(|s| *s = 0.0);
+            group_buf_r[..n].iter_mut().for_each(|s| *s = 0.0);
+            self.dx7
+                .render_split_stereo(&mut group_buf[..n], &mut group_buf_r[..n], &mut [], ctx);
             for i in 0..n {
                 key_bus[i] += group_buf[i];
                 key_bus_r[i] += group_buf_r[i];
@@ -1512,6 +1530,7 @@ impl JamboxEngine {
             Command::AllNotesOff => {
                 self.voices.all_notes_off();
                 self.fm.all_notes_off();
+                self.dx7.all_notes_off();
                 self.repeats.stop_all();
                 if let Some((ch, n)) = self.arp.panic() {
                     self.apply_arp_voice(ch, n, 0, false, relative_frame, midi_out);
@@ -1522,6 +1541,7 @@ impl JamboxEngine {
             Command::Panic => {
                 self.voices.silence();
                 self.fm.silence();
+                self.dx7.silence();
                 self.drums.silence();
                 self.repeats.stop_all();
                 let _ = self.arp.panic();
@@ -1857,6 +1877,7 @@ impl JamboxEngine {
         let bend = self.bend_semis;
         self.voices.note_off_latched(channel, note, bend);
         self.fm.note_off_latched(channel, note, bend);
+        self.dx7.note_off_latched(channel, note, bend);
         self.br.note_off_latched(channel, note, bend);
         self.clipper.note_off_latched(channel, note, bend);
     }
@@ -1867,9 +1888,11 @@ impl JamboxEngine {
         }
         self.voices.all_notes_off_live();
         self.fm.all_notes_off();
+        self.dx7.all_notes_off();
         self.br.all_notes_off();
         self.clipper.all_notes_off_live();
         self.fm_enabled = false;
+        self.dx7_enabled = false;
         self.br_enabled = false;
         self.clipper_enabled = false;
         self.space_enabled = false;
@@ -1878,6 +1901,9 @@ impl JamboxEngine {
             KeysBackend::Wavetable => {}
             KeysBackend::Fm => {
                 self.fm_enabled = true;
+            }
+            KeysBackend::Dx7 => {
+                self.dx7_enabled = true;
             }
             KeysBackend::Br => {
                 self.br_enabled = true;
@@ -1903,6 +1929,8 @@ impl JamboxEngine {
                 .trigger_mix(drum_model_for_note(note), velocity, mix);
         } else if self.br_enabled {
             self.br.note_on(channel, note, velocity);
+        } else if self.dx7_enabled {
+            self.dx7.note_on(channel, note, velocity);
         } else if self.fm_enabled {
             self.fm.note_on(channel, note, velocity);
         } else if self.clipper_enabled {
@@ -2140,6 +2168,7 @@ impl JamboxEngine {
                 let on = unit >= 0.5;
                 self.voices.set_sustain(on);
                 self.fm.set_sustain(on);
+                self.dx7.set_sustain(on);
                 self.br.set_sustain(on);
                 self.clipper.set_sustain(on);
             }
@@ -2148,8 +2177,10 @@ impl JamboxEngine {
                 if enable != self.fm_enabled {
                     if enable {
                         self.voices.all_notes_off_live();
+                        self.dx7.all_notes_off();
                         self.br.all_notes_off();
                         self.clipper.all_notes_off_live();
+                        self.dx7_enabled = false;
                         self.br_enabled = false;
                         self.clipper_enabled = false;
                         self.space_enabled = false;
@@ -2169,8 +2200,10 @@ impl JamboxEngine {
                     if enable {
                         self.voices.all_notes_off_live();
                         self.fm.all_notes_off();
+                        self.dx7.all_notes_off();
                         self.clipper.all_notes_off_live();
                         self.fm_enabled = false;
+                        self.dx7_enabled = false;
                         self.clipper_enabled = false;
                         self.space_enabled = false;
                         self.space.set_enabled(false);
@@ -2189,8 +2222,10 @@ impl JamboxEngine {
                     if enable {
                         self.voices.all_notes_off_live();
                         self.fm.all_notes_off();
+                        self.dx7.all_notes_off();
                         self.br.all_notes_off();
                         self.fm_enabled = false;
+                        self.dx7_enabled = false;
                         self.br_enabled = false;
                         self.space_enabled = false;
                         self.space.set_enabled(false);
@@ -2220,9 +2255,11 @@ impl JamboxEngine {
                     if enable {
                         self.voices.all_notes_off_live();
                         self.fm.all_notes_off();
+                        self.dx7.all_notes_off();
                         self.br.all_notes_off();
                         self.clipper.all_notes_off_live();
                         self.fm_enabled = false;
+                        self.dx7_enabled = false;
                         self.br_enabled = false;
                         self.clipper_enabled = false;
                     }
@@ -2276,6 +2313,50 @@ impl JamboxEngine {
             SynthParam::FmMono => self.fm.set_mono(unit >= 0.5),
             SynthParam::FmGlide => self.fm.set_glide(unit),
             SynthParam::AcidMono => self.clipper.set_acid_mono(unit >= 0.5),
+            SynthParam::Dx7Enable => {
+                let enable = value > 0.5;
+                if enable != self.dx7_enabled {
+                    if enable {
+                        self.voices.all_notes_off_live();
+                        self.fm.all_notes_off();
+                        self.br.all_notes_off();
+                        self.clipper.all_notes_off_live();
+                        self.fm_enabled = false;
+                        self.br_enabled = false;
+                        self.clipper_enabled = false;
+                        self.space_enabled = false;
+                        self.space.set_enabled(false);
+                    } else {
+                        self.dx7.all_notes_off();
+                    }
+                    self.dx7_enabled = enable;
+                    if enable {
+                        self.keys_host.set_backend(KeysBackend::Dx7);
+                    }
+                }
+            }
+            SynthParam::Dx7Factory => {
+                self.dx7.load_factory(
+                    value
+                        .round()
+                        .clamp(0.0, (crate::dx7::DX7_FACTORY_COUNT - 1) as f32)
+                        as usize,
+                );
+            }
+            SynthParam::Dx7Op => {
+                self.dx7.set_selected(value.round() as usize);
+            }
+            SynthParam::Dx7Param => {
+                let (index, byte) = crate::dx7::unpack_dx7_param(value);
+                self.dx7.set_byte(index, byte);
+            }
+            SynthParam::Dx7Algorithm => {
+                self.dx7
+                    .set_algorithm(value.round().clamp(1.0, 32.0) as u8 - 1);
+            }
+            SynthParam::Dx7Feedback => {
+                self.dx7.set_feedback(value.round() as u8);
+            }
         }
     }
 

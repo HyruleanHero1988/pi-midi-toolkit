@@ -1,0 +1,9 @@
+[package]
+name = "dx7-msfa-sys"
+version.workspace = true
+edition.workspace = true
+license = "Apache-2.0"
+description = "Bit-faithful PiDI DX7 msfa core (dx7_core.c) for PiDI"
+
+[build-dependencies]
+cc = "1"

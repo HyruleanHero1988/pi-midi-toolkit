@@ -27,9 +27,10 @@ pub const JAM_MODES: [UiMode; 6] = [
 
 /// Home grid entries (5-col). LOG / PORTS live under Settings.
 /// Shipping order is the default; users can reorder via Home EDIT.
-pub const HOME_TILES: [(UiMode, &'static str, u32); 22] = [
+pub const HOME_TILES: [(UiMode, &'static str, u32); 23] = [
     (UiMode::Synth, "SYNTH", 0x458588),
     (UiMode::Fm, "FM", 0x8ec07c),
+    (UiMode::Dx7, "DX7", 0x076678),
     (UiMode::Br, "BR", 0x7c6f64),
     (UiMode::Eng, "ENGINES", 0x6d2a8a),
     (UiMode::Space, "3D SPACE", 0x076678),
@@ -87,6 +88,7 @@ pub fn parse_home_tile(raw: &str) -> Option<UiMode> {
                 "syn" => Some(UiMode::Synth),
                 "kit" => Some(UiMode::Drums),
                 "pad" => Some(UiMode::Pads),
+                "dx7" => Some(UiMode::Dx7),
                 "kao" => Some(UiMode::Kaoss),
                 "chd" => Some(UiMode::Chords),
                 "sng" => Some(UiMode::Songs),
@@ -206,6 +208,11 @@ pub enum Hit {
     FmPatchDelete,
     /// Empty area of the FM operator graph (tap a drawn wire to erase it).
     FmGraphBg,
+    Dx7Op(usize),
+    Dx7Slider(usize),
+    Dx7Patches,
+    Dx7PatchDone,
+    Dx7Save,
     FmNameOk,
     FmNameCancel,
     FmNameKey(u8),
@@ -3472,6 +3479,7 @@ impl Layout {
             UiMode::Home => self.hit_home(px, py, 0),
             UiMode::Synth => self.hit_synth(px, py),
             UiMode::Fm => self.hit_fm(px, py),
+            UiMode::Dx7 => self.hit_dx7(px, py),
             UiMode::Br => self.hit_br(px, py),
             UiMode::Eng => self.hit_eng(px, py),
             UiMode::Space => self.hit_space(px, py),
@@ -3868,6 +3876,27 @@ impl Layout {
         }
         if self.synth_scope_rect().contains(px, py) {
             return Hit::ScopeMode;
+        }
+        Hit::None
+    }
+
+    fn hit_dx7(&self, px: i32, py: i32) -> Hit {
+        if self.fm_patch_button().contains(px, py) {
+            return Hit::Dx7Patches;
+        }
+        if self.fm_save().contains(px, py) {
+            return Hit::Dx7Save;
+        }
+        if let Some(index) = self.fm_op_hit(px, py) {
+            return Hit::Dx7Op(index);
+        }
+        for index in 0..crate::dx7_ui::DX7_SLIDER_COUNT {
+            if self.fm_slider(index).contains(px, py) {
+                return Hit::Dx7Slider(index);
+            }
+        }
+        if let Some(note) = self.synth_keyboard_note_at(px, py) {
+            return Hit::SynthKey { note };
         }
         Hit::None
     }

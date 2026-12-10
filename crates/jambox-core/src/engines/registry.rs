@@ -10,10 +10,11 @@ pub enum KeysBackend {
     Br,
     Space,
     Clipper,
+    Dx7,
 }
 
 impl KeysBackend {
-    pub const COUNT: usize = 5;
+    pub const COUNT: usize = 6;
 
     pub fn from_discriminant(v: u8) -> Self {
         match v {
@@ -21,6 +22,7 @@ impl KeysBackend {
             2 => Self::Br,
             3 => Self::Space,
             4 => Self::Clipper,
+            6 => Self::Dx7,
             _ => Self::Wavetable,
         }
     }
@@ -32,6 +34,7 @@ impl KeysBackend {
             Self::Br => 2,
             Self::Space => 3,
             Self::Clipper => 4,
+            Self::Dx7 => 6,
         }
     }
 
@@ -42,6 +45,7 @@ impl KeysBackend {
             Self::Br => "BR",
             Self::Space => "3D",
             Self::Clipper => "CLIP",
+            Self::Dx7 => "DX7",
         }
     }
 }

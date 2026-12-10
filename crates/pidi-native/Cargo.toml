@@ -16,6 +16,7 @@ sdl = ["dep:sdl2", "dep:glow"]
 [dependencies]
 jambox-protocol = { workspace = true }
 jambox-core = { workspace = true }
+dx7-msfa-sys = { workspace = true }
 pidi-tracks = { workspace = true }
 midi-core = { workspace = true }
 serde = { workspace = true }

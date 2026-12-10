@@ -6,6 +6,7 @@ members = [
     "crates/jambox-core",
     "crates/clipper-phys-sys",
     "crates/clipper-fm6-sys",
+    "crates/dx7-msfa-sys",
     "crates/jambox-engine",
     "crates/jambox-protocol",
     "crates/pidi-tracks",
@@ -17,6 +18,7 @@ default-members = [
     "crates/jambox-core",
     "crates/clipper-phys-sys",
     "crates/clipper-fm6-sys",
+    "crates/dx7-msfa-sys",
     "crates/jambox-engine",
     "crates/jambox-protocol",
     "crates/pidi-tracks",
@@ -33,6 +35,7 @@ midi-core = { path = "crates/midi-core" }
 jambox-core = { path = "crates/jambox-core" }
 clipper-phys-sys = { path = "crates/clipper-phys-sys" }
 clipper-fm6-sys = { path = "crates/clipper-fm6-sys" }
+dx7-msfa-sys = { path = "crates/dx7-msfa-sys" }
 jambox-protocol = { path = "crates/jambox-protocol" }
 pidi-tracks = { path = "crates/pidi-tracks" }
 serde = { version = "1", features = ["derive"] }

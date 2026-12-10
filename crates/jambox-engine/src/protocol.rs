@@ -804,6 +804,12 @@ fn parse_synth_param(name: &str) -> Option<SynthParam> {
         "clipper_engine" => SynthParam::ClipperEngine,
         "clipper_param" => SynthParam::ClipperParam,
         "keys_backend" => SynthParam::KeysBackend,
+        "dx7_enable" => SynthParam::Dx7Enable,
+        "dx7_factory" => SynthParam::Dx7Factory,
+        "dx7_op" => SynthParam::Dx7Op,
+        "dx7_param" => SynthParam::Dx7Param,
+        "dx7_algorithm" => SynthParam::Dx7Algorithm,
+        "dx7_feedback" => SynthParam::Dx7Feedback,
         _ => return None,
     })
 }
