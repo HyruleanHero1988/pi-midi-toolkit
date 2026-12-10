@@ -298,14 +298,14 @@ impl FxDetailParams {
 
 #[derive(Debug, Clone, Copy)]
 struct Finger {
-    active: bool,
+    pub(crate) active: bool,
     id: i32,
     gesture: u32,
     x: f32,
     y: f32,
-    px: i32,
-    py: i32,
-    surface: Surface,
+    pub(crate) px: i32,
+    pub(crate) py: i32,
+    pub(crate) surface: Surface,
     /// GATE ARP phase for this Kaoss contact (independent of other fingers).
     gate_on: bool,
 }
@@ -464,6 +464,29 @@ pub struct NativeModel {
     /// Last single save, kept so an older session file still round-trips.
     pub fm_user: Option<session::FmUserPatch>,
     fm_undo: Vec<FmUndo>,
+    pub love_recipe: usize,
+    pub love_selected: usize,
+    pub love_ops: [jambox_core::LoveOpParams; jambox_core::LOVE_OP_COUNT],
+    pub love_matrix: [[f32; jambox_core::LOVE_OP_COUNT]; jambox_core::LOVE_OP_COUNT],
+    pub love_params: [f32; 4],
+    pub love_width: f32,
+    pub love_mono: bool,
+    pub love_glide: f32,
+    pub love_tuning: jambox_core::LoveTuning,
+    pub love_user_live: bool,
+    pub melody_love: bool,
+    pub love_patch_name: String,
+    pub love_patches: Vec<session::LoveNamedPatch>,
+    pub love_patches_open: bool,
+    pub love_patch_scroll: i32,
+    pub love_name_open: bool,
+    pub love_name_buf: String,
+    pub love_user_index: Option<usize>,
+    pub love_tuning_open: bool,
+    pub love_tuning_scroll: i32,
+    pub(crate) love_undo: Vec<LoveUndo>,
+    love_slider_tap: Option<(usize, Instant)>,
+    pub(crate) cached_love_scl: Vec<crate::love_tuning::LoveSclEntry>,
     pub kaoss_picker_scroll: i32,
     pub log_scroll: usize,
     /// Kit macros per model: tone, noise/snap, pitch, decay, level.
@@ -738,7 +761,7 @@ pub struct NativeModel {
     kaoss_ripples: Vec<(f32, f32, f32)>,
     /// Per-cell touch envelope (CELLS viz) — fades in fast, out slow.
     cell_amp: [[f32; LED_COLS]; LED_ROWS],
-    fingers: [Finger; MAX_FINGERS],
+    pub(crate) fingers: [Finger; MAX_FINGERS],
     /// Next SEQ / pad-REC capture instant for a held note-repeat drum.
     repeat_due: [Option<Instant>; MAX_FINGERS],
     next_gesture: u32,
@@ -795,6 +818,18 @@ struct FmUndo {
     user_index: Option<usize>,
     name: String,
     patch: session::FmUserPatch,
+}
+
+pub(crate) struct LoveUndo {
+    pub(crate) recipe: usize,
+    pub(crate) user_live: bool,
+    pub(crate) user_index: Option<usize>,
+    pub(crate) name: String,
+    pub(crate) ops: [jambox_core::LoveOpParams; jambox_core::LOVE_OP_COUNT],
+    pub(crate) matrix: [[f32; jambox_core::LOVE_OP_COUNT]; jambox_core::LOVE_OP_COUNT],
+    pub(crate) width: f32,
+    pub(crate) mono: bool,
+    pub(crate) glide: f32,
 }
 
 fn clean_fm_patch_name(raw: &str) -> String {
@@ -965,6 +1000,34 @@ impl NativeModel {
             fm_name_buf: String::new(),
             fm_user: None,
             fm_undo: Vec::new(),
+            love_recipe: 0,
+            love_selected: 3,
+            love_ops: jambox_core::love_recipe_patch(0).ops,
+            love_matrix: jambox_core::love_recipe_patch(0).matrix,
+            love_params: [
+                jambox_core::love_recipe_patch(0).ops[3].ratio,
+                jambox_core::love_recipe_patch(0).ops[3].audio,
+                jambox_core::love_recipe_patch(0).ops[3].fold,
+                jambox_core::love_recipe_patch(0).ops[3].env,
+            ],
+            love_width: 0.0,
+            love_mono: false,
+            love_glide: 0.0,
+            love_tuning: jambox_core::LoveTuning::default(),
+            love_user_live: false,
+            melody_love: false,
+            love_patch_name: "BELL".into(),
+            love_patches: Vec::new(),
+            love_patches_open: false,
+            love_patch_scroll: 0,
+            love_name_open: false,
+            love_name_buf: String::new(),
+            love_user_index: None,
+            love_tuning_open: false,
+            love_tuning_scroll: 0,
+            love_undo: Vec::new(),
+            love_slider_tap: None,
+            cached_love_scl: Vec::new(),
             kaoss_picker_scroll: 0,
             log_scroll: 0,
             drum_macros: [DEFAULT_DRUM_MACROS; DRUM_MODEL_COUNT],
@@ -1314,6 +1377,11 @@ impl NativeModel {
         self.fm_patches_open = false;
         self.fm_name_open = false;
         self.fm_patch_scroll = 0;
+        self.love_patches_open = false;
+        self.love_name_open = false;
+        self.love_tuning_open = false;
+        self.love_patch_scroll = 0;
+        self.love_tuning_scroll = 0;
         self.kit_edit_open = false;
         self.kit_repeat_open = false;
         self.fx_settings_open = false;
@@ -1347,6 +1415,13 @@ impl NativeModel {
             outbox.synth("fm_enable", 0.0);
             outbox.synth("space_enable", 0.0);
             outbox.synth("clipper_enable", 0.0);
+        } else if self.melody_love {
+            self.push_love_params(outbox);
+            outbox.synth("love_enable", 1.0);
+            outbox.synth("fm_enable", 0.0);
+            outbox.synth("br_enable", 0.0);
+            outbox.synth("space_enable", 0.0);
+            outbox.synth("clipper_enable", 0.0);
         } else if self.melody_fm {
             self.push_fm_params(outbox);
             outbox.synth("fm_enable", 1.0);
@@ -1367,6 +1442,7 @@ impl NativeModel {
             outbox.synth("space_enable", 0.0);
         } else {
             outbox.synth("fm_enable", 0.0);
+            outbox.synth("love_enable", 0.0);
             outbox.synth("br_enable", 0.0);
             outbox.synth("space_enable", 0.0);
             outbox.synth("clipper_enable", 0.0);
@@ -1379,6 +1455,7 @@ impl NativeModel {
     fn knob_map_name(&self) -> &'static str {
         match self.mode {
             UiMode::Fm => "fm",
+            UiMode::Love => "love",
             UiMode::Br => "br",
             UiMode::Eng => "engines",
             UiMode::Space => "space",
@@ -1427,6 +1504,12 @@ impl NativeModel {
             self.melody_space = true;
             self.melody_fm = false;
             self.melody_br = false;
+            self.melody_clipper = false;
+        } else if mode == UiMode::Love {
+            self.melody_love = true;
+            self.melody_fm = false;
+            self.melody_br = false;
+            self.melody_space = false;
             self.melody_clipper = false;
         } else if mode == UiMode::Synth {
             self.melody_fm = false;
@@ -2584,6 +2667,7 @@ impl NativeModel {
             "home" => UiMode::Home,
             "syn" | "synth" => UiMode::Synth,
             "fm" => UiMode::Fm,
+            "love" => UiMode::Love,
             "br" => UiMode::Br,
             "eng" | "engines" => UiMode::Eng,
             "3d" | "space" | "3d space" => UiMode::Space,
@@ -3866,6 +3950,11 @@ impl NativeModel {
         self.fm_width = s.fm_width.clamp(0.0, 1.0);
         self.fm_mono = s.fm_mono;
         self.fm_glide = s.fm_glide.clamp(0.0, 1.0);
+        self.love_patches = s.love_patches.clone();
+        self.love_width = s.love_width.clamp(0.0, 1.0);
+        self.love_mono = s.love_mono;
+        self.love_glide = s.love_glide.clamp(0.0, 1.0);
+        self.love_tuning = s.love_tuning.clone();
         self.acid_mono = s.acid_mono;
         if self.fm_patches.is_empty() {
             if let Some(old) = s.fm_user {
@@ -4082,6 +4171,11 @@ impl NativeModel {
             fm_width: self.fm_width,
             fm_mono: self.fm_mono,
             fm_glide: self.fm_glide,
+            love_patches: self.love_patches.clone(),
+            love_width: self.love_width,
+            love_mono: self.love_mono,
+            love_glide: self.love_glide,
+            love_tuning: self.love_tuning.clone(),
             acid_mono: self.acid_mono,
             wave_signals: self.wave_signals,
             wave_sub_hz: self.wave_sub_hz,
@@ -5085,6 +5179,37 @@ impl NativeModel {
                     self.fm_patch_scroll,
                 )
             }
+        } else if self.mode == UiMode::Love
+            && (self.love_patches_open || self.love_name_open || self.love_tuning_open)
+        {
+            let base = self.layout.hit(self.mode, px, py);
+            if matches!(
+                base,
+                Hit::Nav(_) | Hit::NavBack | Hit::Power | Hit::HomeTile(_)
+            ) {
+                base
+            } else if self.love_name_open {
+                match self.layout.hit_fm_name(px, py) {
+                    Hit::FmNameOk => Hit::LoveNameOk,
+                    Hit::FmNameCancel => Hit::LoveNameCancel,
+                    Hit::FmNameKey(index) => Hit::LoveNameKey(index),
+                    other => other,
+                }
+            } else if self.love_tuning_open {
+                self.layout.hit_love_tuning(
+                    px,
+                    py,
+                    1 + self.cached_love_scl.len(),
+                    self.love_tuning_scroll,
+                )
+            } else {
+                self.layout.hit_love_patches(
+                    px,
+                    py,
+                    jambox_core::LOVE_RECIPE_COUNT + self.love_patches.len(),
+                    self.love_patch_scroll,
+                )
+            }
         } else if self.mode == UiMode::Synth && (self.synth_pick_a.is_some() || self.synth_vib_open)
         {
             self.layout
@@ -5760,6 +5885,112 @@ impl NativeModel {
                         gate_on: false,
                     };
                     self.apply_fm_slider(index, py, outbox);
+                }
+            }
+            Hit::LovePatches => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.open_love_patches();
+            }
+            Hit::LovePatchDone => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.love_patches_open = false;
+                self.love_tuning_open = false;
+                self.status_line = self.love_patch_name.clone();
+                self.mark_dirty();
+            }
+            Hit::LoveTuningDone => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.love_tuning_open = false;
+                self.mark_dirty();
+            }
+            Hit::LovePatchDelete => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.delete_selected_love_patch(outbox);
+            }
+            Hit::LoveTuning => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.open_love_tuning();
+            }
+            Hit::LoveGraphBg => {
+                self.tap_ui(slot, id, gesture, px, py);
+                let matrix = self.love_link_matrix_for_hit();
+                if let Some((from, to)) = self.layout.fm_link_hit(px, py, &matrix) {
+                    self.erase_love_link(from, to, outbox);
+                }
+            }
+            Hit::LoveNameOk => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.commit_love_name();
+            }
+            Hit::LoveNameCancel => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.love_name_open = false;
+                self.status_line = self.love_patch_name.clone();
+                self.mark_dirty();
+            }
+            Hit::LoveNameKey(index) => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.type_love_name(index);
+            }
+            Hit::LoveOp(index) => {
+                let feedback = self.love_matrix[index][index];
+                if self.layout.fm_on_feedback_ring(px, py, index, feedback) {
+                    self.tap_ui(slot, id, gesture, px, py);
+                    self.erase_love_link(index, index, outbox);
+                } else {
+                    self.fingers[slot] = Finger {
+                        active: true,
+                        id,
+                        gesture,
+                        x: 0.0,
+                        y: 0.0,
+                        px,
+                        py,
+                        surface: Surface::LoveGraph { from: index },
+                        gate_on: false,
+                    };
+                }
+            }
+            Hit::LoveClear => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.clear_love_links(outbox);
+            }
+            Hit::LoveUndo => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.undo_love(outbox);
+            }
+            Hit::LoveSave => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.open_love_name();
+            }
+            Hit::LoveMono => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.toggle_love_mono(outbox);
+            }
+            Hit::LoveSlider(index) => {
+                let now = Instant::now();
+                let double = matches!(
+                    self.love_slider_tap,
+                    Some((prev, at)) if prev == index && now.duration_since(at) <= Self::SLIDER_DOUBLE_TAP
+                );
+                if double {
+                    self.love_slider_tap = None;
+                    self.tap_ui(slot, id, gesture, px, py);
+                    self.set_love_slider_unit(index, 0.0, outbox);
+                } else {
+                    self.love_slider_tap = Some((index, now));
+                    self.fingers[slot] = Finger {
+                        active: true,
+                        id,
+                        gesture,
+                        x: 0.0,
+                        y: 0.0,
+                        px,
+                        py,
+                        surface: Surface::LoveSlider { index },
+                        gate_on: false,
+                    };
+                    self.apply_love_slider(index, py, outbox);
                 }
             }
             Hit::BrPreset(index) => {
@@ -7417,6 +7648,9 @@ impl NativeModel {
             Surface::FmSlider { index } => {
                 self.apply_fm_slider(index, py, outbox);
             }
+            Surface::LoveSlider { index } => {
+                self.apply_love_slider(index, py, outbox);
+            }
             Surface::BrSlider { index } => {
                 let px = self.fingers[slot].px;
                 self.apply_br_slider(index, px, py, outbox);
@@ -7434,6 +7668,7 @@ impl NativeModel {
                 self.apply_space_pad(px, py, outbox);
             }
             Surface::FmGraph { .. } => {}
+            Surface::LoveGraph { .. } => {}
             Surface::DjSlider { index } => {
                 self.apply_dj_slider(index, px, outbox);
             }
@@ -7605,6 +7840,9 @@ impl NativeModel {
             Surface::FmGraph { from } => {
                 self.finish_fm_draw(from, finger.px, finger.py, outbox);
             }
+            Surface::LoveGraph { from } => {
+                self.finish_love_draw(from, finger.px, finger.py, outbox);
+            }
             Surface::DjPad { index } => {
                 self.dj.pad(index, false, outbox);
                 self.mark_dirty();
@@ -7671,6 +7909,7 @@ impl NativeModel {
             Surface::Phrase { .. }
             | Surface::SynthSlider { .. }
             | Surface::FmSlider { .. }
+            | Surface::LoveSlider { .. }
             | Surface::BrSlider { .. }
             | Surface::EngSlider { .. }
             | Surface::SpaceSlider { .. }
@@ -7889,7 +8128,17 @@ impl NativeModel {
             .unwrap_or(self.synth_params[1].clamp(0.0, 1.0));
         self.apply_live_voice_snapshot(&mut pad);
         // Prefer the SEQ take's baked engine when present (FM basslines, etc.).
-        pad.fm = self.seq.baked_fm.unwrap_or(self.melody_fm);
+        let engine = self.seq.clip_melody_engine();
+        if self.seq.baked_melody.is_none() && self.seq.baked_fm.is_none() {
+            let live = self.seq_melody_engine();
+            pad.fm = live == jambox_core::MelodyEngine::Fm;
+            pad.dx7 = live == jambox_core::MelodyEngine::Dx7;
+            pad.love = live == jambox_core::MelodyEngine::Love;
+        } else {
+            pad.fm = engine == jambox_core::MelodyEngine::Fm;
+            pad.dx7 = engine == jambox_core::MelodyEngine::Dx7;
+            pad.love = engine == jambox_core::MelodyEngine::Love;
+        }
         pad.name = kept_name;
         self.phrases[index] = pad;
         let dir = phrases::phrases_dir_from_env();
@@ -8089,6 +8338,8 @@ impl NativeModel {
     fn phrase_clip_voice(pad: &PhrasePad) -> WireClipVoice {
         WireClipVoice {
             fm: pad.fm,
+            dx7: pad.dx7,
+            love: pad.love,
             locked: pad.voice_locked,
             morph_a: pad.morph_a,
             morph_b: pad.morph_b,
@@ -8108,7 +8359,7 @@ impl NativeModel {
     /// Capacitive panels (and a finger leaving the track) used to clamp to 0 or 1.
     const SLIDER_JUMP: f32 = 0.40;
 
-    fn vertical_slider_t(track: Rect, py: i32) -> Option<f32> {
+    pub(crate) fn vertical_slider_t(track: Rect, py: i32) -> Option<f32> {
         if py < track.y || py >= track.y + track.h {
             return None;
         }
@@ -8324,6 +8575,25 @@ impl NativeModel {
             ops: self.fm_ops,
             matrix: self.fm_matrix,
         }
+    }
+
+    pub fn love_patch(&self) -> jambox_core::LovePatch {
+        jambox_core::LovePatch {
+            ops: self.love_ops,
+            matrix: self.love_matrix,
+        }
+    }
+
+    pub fn love_drag(&self) -> Option<(usize, i32, i32)> {
+        self.fingers.iter().find_map(|f| {
+            if !f.active {
+                return None;
+            }
+            match f.surface {
+                Surface::LoveGraph { from } => Some((from, f.px, f.py)),
+                _ => None,
+            }
+        })
     }
 
     pub fn fm_drag(&self) -> Option<(usize, i32, i32)> {
@@ -8613,6 +8883,61 @@ impl NativeModel {
             format!("{label} {:.2}", value)
         };
         self.mark_dirty();
+    }
+
+    pub fn mirror_love_to_fm_ui(&mut self) {
+        self.fm_recipe = self.love_recipe;
+        self.fm_selected = self.love_selected.min(jambox_core::LOVE_OP_COUNT - 1);
+        for i in 0..jambox_core::LOVE_OP_COUNT {
+            let l = self.love_ops[i];
+            self.fm_ops[i] = jambox_core::FmOpParams {
+                ratio: l.ratio,
+                audio: l.audio,
+                fold: l.fold,
+                env: l.env,
+                sustain: l.sustain,
+            };
+        }
+        for i in 0..jambox_core::LOVE_OP_COUNT {
+            for j in 0..jambox_core::LOVE_OP_COUNT {
+                self.fm_matrix[i][j] = self.love_matrix[i][j];
+            }
+        }
+        self.fm_params = self.love_params;
+        self.fm_width = self.love_width;
+        self.fm_mono = self.love_mono;
+        self.fm_glide = self.love_glide;
+        self.fm_user_live = self.love_user_live;
+        self.fm_patch_name = self.love_patch_name.clone();
+    }
+
+    pub(crate) fn push_love_params(&self, outbox: &mut Outbox) {
+        if !self.love_user_live {
+            outbox.synth("love_patch", self.love_recipe as f32);
+        }
+        outbox.synth("love_clear", 1.0);
+        for src in 0..jambox_core::LOVE_OP_COUNT {
+            for dst in 0..jambox_core::LOVE_OP_COUNT {
+                let amount = self.love_matrix[src][dst];
+                if amount > 0.02 {
+                    outbox.synth("love_connect", jambox_core::pack_love_link(src, dst, amount));
+                }
+            }
+        }
+        for i in 0..jambox_core::LOVE_OP_COUNT {
+            outbox.synth("love_op", i as f32);
+            let op = self.love_ops[i];
+            outbox.synth("love_ratio", op.ratio);
+            outbox.synth("love_out", op.audio);
+            outbox.synth("love_fold", op.fold);
+            outbox.synth("love_morph", op.env);
+            outbox.synth("love_sustain", op.sustain);
+        }
+        outbox.synth("love_op", self.love_selected as f32);
+        outbox.synth("love_width", self.love_width);
+        outbox.synth("love_mono", if self.love_mono { 1.0 } else { 0.0 });
+        outbox.synth("love_glide", self.love_glide);
+        outbox.love_tuning(&self.love_tuning);
     }
 
     fn push_fm_params(&self, outbox: &mut Outbox) {
@@ -12010,11 +12335,13 @@ impl NativeModel {
                 self.bpm = self.seq.bpm;
                 let melody = crate::seq::SeqModel::wire_has_melody_keys(&events);
                 if voice_commit && melody {
+                    let melody_engine = self.seq_melody_engine();
                     if self.seq.state == crate::seq::SeqState::Review {
-                        self.seq.stage_voice_fm(self.melody_fm);
+                        self.seq.stage_melody(melody_engine);
                     } else if self.seq.baked_tone.is_none() && self.seq.layer_count() >= 1 {
                         self.seq.baked_tone = Some(self.synth_params[1].clamp(0.0, 1.0));
-                        self.seq.baked_fm = Some(self.melody_fm);
+                        self.seq.baked_melody = Some(melody_engine);
+                        self.seq.baked_fm = Some(melody_engine == jambox_core::MelodyEngine::Fm);
                     }
                 } else if self.seq.baked_tone.is_none() && self.seq.layer_count() >= 1 {
                     self.seq.baked_tone = Some(self.synth_params[1].clamp(0.0, 1.0));
@@ -12025,9 +12352,18 @@ impl NativeModel {
                     "loop",
                     events,
                     self.seq.baked_tone.unwrap_or(1.0),
-                    Some(jambox_protocol::WireClipVoice {
-                        fm: melody && self.seq.clip_melody_fm(),
-                        ..Default::default()
+                    Some({
+                        let e = if melody {
+                            self.seq.clip_melody_engine()
+                        } else {
+                            jambox_core::MelodyEngine::Wavetable
+                        };
+                        jambox_protocol::WireClipVoice {
+                            fm: e == jambox_core::MelodyEngine::Fm,
+                            dx7: e == jambox_core::MelodyEngine::Dx7,
+                            love: e == jambox_core::MelodyEngine::Love,
+                            ..Default::default()
+                        }
                     }),
                 );
                 outbox.clip_gain(SEQ_CLIP_SLOT, self.seq_level);
@@ -12138,6 +12474,8 @@ impl NativeModel {
             ScrollKind::Home => self.home_scroll,
             ScrollKind::Log => self.log_scroll as i32,
             ScrollKind::FmPatches => self.fm_patch_scroll,
+            ScrollKind::LovePatches => self.love_patch_scroll,
+            ScrollKind::LoveTuning => self.love_tuning_scroll,
             ScrollKind::SettingsPicker => self.settings_picker_scroll,
         }
     }
@@ -12178,6 +12516,16 @@ impl NativeModel {
                 let grid = self.layout.fm_patch_grid(n);
                 self.fm_patch_scroll = grid.clamp_scroll(value);
             }
+            ScrollKind::LovePatches => {
+                let n = jambox_core::LOVE_RECIPE_COUNT + self.love_patches.len();
+                let grid = self.layout.fm_patch_grid(n);
+                self.love_patch_scroll = grid.clamp_scroll(value);
+            }
+            ScrollKind::LoveTuning => {
+                let n = 1 + self.cached_love_scl.len();
+                let grid = self.layout.fm_patch_grid(n);
+                self.love_tuning_scroll = grid.clamp_scroll(value);
+            }
             ScrollKind::SettingsPicker => {
                 if let Some(kind) = self.settings_picker {
                     let n = self.settings_picker_count(kind);
@@ -12202,6 +12550,8 @@ impl NativeModel {
             | ScrollKind::KaossSettings
             | ScrollKind::Home
             | ScrollKind::FmPatches
+            | ScrollKind::LovePatches
+            | ScrollKind::LoveTuning
             | ScrollKind::SettingsPicker => {
                 let delta = start_py - py;
                 self.set_scroll_offset(kind, scroll_at_start + delta);
@@ -12282,6 +12632,19 @@ impl NativeModel {
                 let grid = self.layout.fm_patch_grid(n);
                 if let Some(index) = grid.index_at(px, py, self.fm_patch_scroll) {
                     self.load_fm_patch_index(index, outbox);
+                }
+            }
+            ScrollKind::LovePatches => {
+                let n = jambox_core::LOVE_RECIPE_COUNT + self.love_patches.len();
+                let grid = self.layout.fm_patch_grid(n);
+                if let Some(index) = grid.index_at(px, py, self.love_patch_scroll) {
+                    self.load_love_patch_index(index, outbox);
+                }
+            }
+            ScrollKind::LoveTuning => {
+                let grid = self.layout.fm_patch_grid(1 + self.cached_love_scl.len());
+                if let Some(index) = grid.index_at(px, py, self.love_tuning_scroll) {
+                    self.load_love_tuning_index(index, outbox);
                 }
             }
             ScrollKind::SettingsPicker => {

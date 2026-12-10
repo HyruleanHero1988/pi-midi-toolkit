@@ -28,6 +28,8 @@ pub enum ScrollKind {
     Log,
     Home,
     FmPatches,
+    LovePatches,
+    LoveTuning,
     /// Settings page option sheets (scale, Y bend, Y vel).
     SettingsPicker,
 }

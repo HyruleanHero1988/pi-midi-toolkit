@@ -21,6 +21,8 @@ pub struct PhrasePad {
     pub voice_locked: bool,
     /// Melody notes use the FM engine when true (captured at write / voice lock).
     pub fm: bool,
+    pub dx7: bool,
+    pub love: bool,
     /// Optional user label; empty falls back to the slot id (A1…B8).
     pub name: String,
     pub morph_a: u16,
@@ -51,6 +53,8 @@ impl Default for PhrasePad {
             gain: 1.0,
             voice_locked: false,
             fm: false,
+            dx7: false,
+            love: false,
             name: String::new(),
             morph_a: 0,
             morph_b: 1,
@@ -82,6 +86,10 @@ pub struct PhraseFile {
     /// Melody engine for this take. Absent in older pads → wavetable.
     #[serde(default)]
     fm: bool,
+    #[serde(default)]
+    dx7: bool,
+    #[serde(default)]
+    love: bool,
     /// User-chosen pad label. Absent/empty → slot id only.
     #[serde(default)]
     name: String,
@@ -199,6 +207,8 @@ pub fn pad_from_file(file: &PhraseFile, bpm: f32) -> PhrasePad {
         gain,
         voice_locked: file.voice_mode.eq_ignore_ascii_case("locked"),
         fm: file.fm,
+        dx7: file.dx7,
+        love: file.love,
         name: clean_pad_name(&file.name),
         morph_a: file.morph_a.parse().unwrap_or(0),
         morph_b: file.morph_b.parse().unwrap_or(1),
@@ -248,6 +258,8 @@ pub fn file_from_pad(pad: &PhrasePad, bpm: f32) -> PhraseFile {
             "follow".into()
         },
         fm: pad.fm,
+        dx7: pad.dx7,
+        love: pad.love,
         name: clean_pad_name(&pad.name),
         morph_a: pad.morph_a.to_string(),
         morph_b: pad.morph_b.to_string(),

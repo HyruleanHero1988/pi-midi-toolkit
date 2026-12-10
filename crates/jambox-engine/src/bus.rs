@@ -11,7 +11,7 @@
 
 use std::sync::Arc;
 
-use jambox_core::{Clip, Command, DjTrack, EngineStatus, LaunchMode};
+use jambox_core::{Clip, Command, DjTrack, EngineStatus, LaunchMode, LoveTuning};
 use midi_core::MidiEvent;
 use rtrb::{Consumer, Producer, RingBuffer};
 
@@ -25,6 +25,7 @@ const CLIP_CAPACITY: usize = 64;
 const PREVIEW_CAPACITY: usize = 4;
 /// DJ deck swaps in flight, and replaced tracks coming back to be freed.
 const DJ_TRACK_CAPACITY: usize = 8;
+const LOVE_TUNING_CAPACITY: usize = 8;
 /// Status snapshots (the reader keeps the newest).
 const STATUS_CAPACITY: usize = 8;
 /// MIDI events waiting for the sender thread.
@@ -70,6 +71,7 @@ pub struct StatusPacket {
 /// Producer half held by the control (IPC) thread.
 pub struct ControlSide {
     pub commands: Producer<Command>,
+    pub love_tuning: Producer<LoveTuning>,
     pub clips: Producer<ClipUpdate>,
     pub previews: Producer<PreviewUpdate>,
     pub dj_tracks: Producer<DjTrackSwap>,
@@ -87,6 +89,10 @@ impl ControlSide {
 
     pub fn send_clip(&mut self, update: ClipUpdate) -> bool {
         self.clips.push(update).is_ok()
+    }
+
+    pub fn send_love_tuning(&mut self, tuning: LoveTuning) -> bool {
+        self.love_tuning.push(tuning).is_ok()
     }
 
     pub fn send_preview(&mut self, update: PreviewUpdate) -> bool {
@@ -133,6 +139,7 @@ pub struct MidiOutSide {
 pub struct AudioSide {
     pub control_commands: Consumer<Command>,
     pub midi_commands: Consumer<Command>,
+    pub love_tuning: Consumer<LoveTuning>,
     pub clips: Consumer<ClipUpdate>,
     pub previews: Consumer<PreviewUpdate>,
     pub dj_tracks: Consumer<DjTrackSwap>,
@@ -146,6 +153,7 @@ pub struct AudioSide {
 /// Build every ring and split it into thread-owned halves.
 pub fn channel() -> (ControlSide, MidiInSide, MidiOutSide, AudioSide) {
     let (control_tx, control_rx) = RingBuffer::<Command>::new(COMMAND_CAPACITY);
+    let (love_tuning_tx, love_tuning_rx) = RingBuffer::<LoveTuning>::new(LOVE_TUNING_CAPACITY);
     let (midi_tx, midi_rx) = RingBuffer::<Command>::new(COMMAND_CAPACITY);
     let (clip_tx, clip_rx) = RingBuffer::<ClipUpdate>::new(CLIP_CAPACITY);
     let (preview_tx, preview_rx) = RingBuffer::<PreviewUpdate>::new(PREVIEW_CAPACITY);
@@ -159,6 +167,7 @@ pub fn channel() -> (ControlSide, MidiInSide, MidiOutSide, AudioSide) {
     (
         ControlSide {
             commands: control_tx,
+            love_tuning: love_tuning_tx,
             clips: clip_tx,
             previews: preview_tx,
             dj_tracks: dj_track_tx,
@@ -174,6 +183,7 @@ pub fn channel() -> (ControlSide, MidiInSide, MidiOutSide, AudioSide) {
         AudioSide {
             control_commands: control_rx,
             midi_commands: midi_rx,
+            love_tuning: love_tuning_rx,
             clips: clip_rx,
             previews: preview_rx,
             dj_tracks: dj_track_rx,

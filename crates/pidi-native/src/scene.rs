@@ -561,6 +561,7 @@ pub fn build(model: &NativeModel) -> Scene {
             UiMode::Home => draw_home(&mut scene, model),
             UiMode::Synth => draw_synth(&mut scene, model),
             UiMode::Fm => draw_fm(&mut scene, model),
+            UiMode::Love => draw_love(&mut scene, model),
             UiMode::Br => draw_br(&mut scene, model),
             UiMode::Eng => draw_eng(&mut scene, model),
             UiMode::Space => draw_space(&mut scene, model),
@@ -3411,6 +3412,10 @@ fn draw_eng(scene: &mut Scene, model: &NativeModel) {
         draw_row_slider(scene, row, label, value, color, None);
     }
     draw_on_screen_keyboard(scene, &layout, model);
+}
+
+fn draw_love(scene: &mut Scene, model: &NativeModel) {
+    crate::love_ui::draw(scene, model);
 }
 
 fn draw_fm(scene: &mut Scene, model: &NativeModel) {
@@ -6394,6 +6399,22 @@ fn draw_log(scene: &mut Scene, model: &NativeModel) {
         "ALL OFF",
         0xffffff,
     );
+}
+
+pub(crate) fn paint_scope_grid_pub(scene: &mut Scene, rect: Rect) {
+    paint_scope_grid(scene, rect);
+}
+
+pub(crate) fn draw_live_stereo_scope_pub(scene: &mut Scene, rect: Rect, model: &NativeModel, fallback: u32) {
+    draw_live_stereo_scope(scene, rect, model, fallback);
+}
+
+pub(crate) fn draw_cycle_scope_pub(scene: &mut Scene, rect: Rect, samples: &[f32], color: u32) {
+    draw_cycle_scope(scene, rect, samples, color);
+}
+
+pub(crate) fn draw_love_keyboard(scene: &mut Scene, layout: &Layout, model: &NativeModel) {
+    draw_on_screen_keyboard(scene, layout, model);
 }
 
 #[cfg(test)]

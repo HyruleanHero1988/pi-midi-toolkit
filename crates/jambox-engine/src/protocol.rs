@@ -39,6 +39,11 @@ pub enum Request {
         #[serde(default)]
         drum: Option<u8>,
     },
+    LoveTuning {
+        scl: String,
+        #[serde(default)]
+        cents: Vec<f32>,
+    },
     Fx {
         target: FxTargetSpec,
         param: String,
@@ -620,6 +625,7 @@ pub enum Decoded {
     },
     /// Plain command for the audio thread.
     Command(Command),
+    LoveTuning(jambox_core::LoveTuning),
     /// Clip swap — allocated here, freed here; the audio thread only moves a pointer.
     ClipUpdate {
         slot: u8,
@@ -740,6 +746,8 @@ fn clip_voice_from_wire(voice: jambox_protocol::WireClipVoice) -> jambox_core::C
     jambox_core::ClipVoice {
         locked: voice.locked,
         fm: voice.fm,
+        dx7: voice.dx7,
+        love: voice.love,
         morph_a: voice.morph_a,
         morph_b: voice.morph_b,
         morph: voice.morph,
@@ -804,6 +812,20 @@ fn parse_synth_param(name: &str) -> Option<SynthParam> {
         "clipper_engine" => SynthParam::ClipperEngine,
         "clipper_param" => SynthParam::ClipperParam,
         "keys_backend" => SynthParam::KeysBackend,
+        "love_enable" => SynthParam::LoveEnable,
+        "love_patch" => SynthParam::LovePatch,
+        "love_op" => SynthParam::LoveOp,
+        "love_connect" => SynthParam::LoveConnect,
+        "love_clear" => SynthParam::LoveClear,
+        "love_fold" => SynthParam::LoveFold,
+        "love_ratio" => SynthParam::LoveRatio,
+        "love_morph" => SynthParam::LoveMorph,
+        "love_out" => SynthParam::LoveOut,
+        "love_sustain" => SynthParam::LoveSustain,
+        "love_width" => SynthParam::LoveWidth,
+        "love_mono" => SynthParam::LoveMono,
+        "love_glide" => SynthParam::LoveGlide,
+        "love_tuning" => SynthParam::LoveTuning,
         _ => return None,
     })
 }
@@ -913,6 +935,10 @@ pub fn decode(request: Request) -> Result<Decoded, String> {
             fx_kind,
             fx_index,
         },
+        Request::LoveTuning { scl, cents } => Decoded::LoveTuning(jambox_core::LoveTuning {
+            scl,
+            cents,
+        }),
         Request::AllNotesOff => Decoded::Command(Command::AllNotesOff),
         Request::Panic => Decoded::Command(Command::Panic),
         Request::Synth { param, value, drum } => {

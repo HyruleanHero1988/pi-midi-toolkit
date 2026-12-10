@@ -470,10 +470,34 @@ pub struct SessionState {
     /// Unknown names are dropped; new shipping tiles are appended on load.
     #[serde(default)]
     pub home_tiles: Vec<String>,
+    #[serde(default)]
+    pub love_patches: Vec<LoveNamedPatch>,
+    #[serde(default)]
+    pub love_width: f32,
+    #[serde(default)]
+    pub love_mono: bool,
+    #[serde(default)]
+    pub love_glide: f32,
+    #[serde(default)]
+    pub love_tuning: jambox_core::LoveTuning,
 }
 
-/// A named draw-mode patch. The operator data is the same shape as `FmUserPatch`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// A named First Love patch (four operators).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct LoveNamedPatch {
+    pub name: String,
+    pub patch: LoveUserPatch,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct LoveUserPatch {
+    pub ops: Vec<jambox_core::LoveOpParams>,
+    pub matrix: Vec<Vec<f32>>,
+    #[serde(default)]
+    pub scl: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct FmNamedPatch {
     pub name: String,
     #[serde(flatten)]
@@ -766,6 +790,11 @@ impl Default for SessionState {
             fm_width: 0.0,
             fm_mono: false,
             fm_glide: 0.0,
+            love_patches: Vec::new(),
+            love_width: 0.0,
+            love_mono: false,
+            love_glide: 0.0,
+            love_tuning: jambox_core::LoveTuning::default(),
             acid_mono: true,
             wave_signals: crate::wave_viz::default_signals(),
             wave_sub_hz: crate::wave_viz::default_sub_hz(),

@@ -59,6 +59,7 @@ pub const MODE_DJ_BROWSE: u8 = 7;
 pub const MODE_BROWSE: u8 = 8;
 /// Clipper / ENGINES page: knobs stay in the kiosk (same as FM/BR).
 pub const MODE_CLIPPER: u8 = 9;
+pub const MODE_LOVE: u8 = 10;
 
 pub const FX_VOICE: u8 = 0;
 pub const FX_DRUM: u8 = 1;
@@ -167,6 +168,10 @@ impl MidiMap {
 
     pub fn set_fm(&self) {
         self.mode.store(MODE_FM, Ordering::Relaxed);
+    }
+
+    pub fn set_love(&self) {
+        self.mode.store(MODE_LOVE, Ordering::Relaxed);
     }
 
     pub fn set_br(&self) {
@@ -465,6 +470,7 @@ impl MidiMap {
         match mode {
             "drums" => self.set_drums(),
             "fm" => self.set_fm(),
+            "love" => self.set_love(),
             "br" => self.set_br(),
             "space" => self.set_space(),
             "punch" => self.set_punch(),
@@ -841,7 +847,7 @@ impl MidiMap {
             };
             return drum_express(param, unit, self.last_drum_note());
         }
-        if mode == MODE_FM || mode == MODE_BR || mode == MODE_SPACE || mode == MODE_CLIPPER {
+        if mode == MODE_FM || mode == MODE_LOVE || mode == MODE_BR || mode == MODE_SPACE || mode == MODE_CLIPPER {
             // FM / BR / 3D SPACE / ENG sliders live in the kiosk (like punch amounts)
             // so hardware knobs move the on-screen rows and session state.
             return None;

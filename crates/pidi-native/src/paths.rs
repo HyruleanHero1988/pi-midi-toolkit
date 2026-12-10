@@ -55,6 +55,8 @@ pub fn ensure_layout(root: &Path) {
         "takes",
         "track-library",
         "controllers",
+        "dx7-banks",
+        "love-tuning",
     ] {
         let _ = fs::create_dir_all(root.join(sub));
     }
@@ -79,6 +81,14 @@ pub fn phrases_dir() -> PathBuf {
         return PathBuf::from(p);
     }
     data_root().join("phrases")
+}
+
+pub fn dx7_banks_dir() -> PathBuf {
+    data_root().join("dx7-banks")
+}
+
+pub fn love_tuning_dir() -> PathBuf {
+    data_root().join("love-tuning")
 }
 
 pub fn presets_dir() -> PathBuf {

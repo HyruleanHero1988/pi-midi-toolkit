@@ -27,6 +27,8 @@ mod dj_analysis;
 mod drums;
 mod engine;
 mod fm;
+mod love;
+mod melody;
 mod fx;
 mod kaoss;
 mod tempo_fx;
@@ -81,6 +83,7 @@ pub use br::{
     BR_PARAM_COUNT, BR_PRESET_COUNT, BR_PRESETS, BR_SLIDER_LABELS, BR_SLIDERS_PER_PAGE,
     BR_UNISON_MAX, MAX_BR_VOICES,
 };
+pub use melody::MelodyEngine;
 pub use clip::{
     Clip, ClipEvent, ClipEventKind, ClipSlot, ClipVoice, LaunchMode, SeqLoopCue, Sequencer,
     MAX_CLIPS, SEQ_CLIP_SLOT, SEQ_DRUM_MIX_SLOT, SEQ_KAOSS_MIX_SLOT,
@@ -120,6 +123,13 @@ pub use fm::{
     unpack_fm_link, FmOpParams, FmPatch, FmRecipe, FmSynth, CLANG_LABELS, CLANG_RATIOS,
     FM_OP_COUNT, LEGACY_FM_OP_COUNT, FM_RECIPES, FM_RECIPE_COUNT, MAX_FM_VOICES, OP_COLORS, OP_NAMES,
 };
+pub use love::{
+    love_env_morph_points, love_env_timing, love_note_hz, love_recipe, love_recipe_patch,
+    pack_love_link, parse_love_scl_file, parse_love_scl_inline, unpack_love_link, LoveOpParams,
+    LovePatch, LoveRecipe,
+    LoveSynth, LoveTuning, LOVE_OP_COUNT, LOVE_RECIPES, LOVE_RECIPE_COUNT, MAX_LOVE_VOICES,
+};
+
 pub use fx::{
     FxParams, FxUnit, DELAY_TIME_SEC_MIN, DELAY_TIME_SEC_SPAN, FLANGER_RATE_HZ_MIN,
     FLANGER_RATE_HZ_SPAN,

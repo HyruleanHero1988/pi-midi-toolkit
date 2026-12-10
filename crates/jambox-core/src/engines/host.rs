@@ -34,6 +34,10 @@ impl KeysEngineHost {
     pub fn routes_clipper(&self) -> bool {
         self.registry.active == KeysBackend::Clipper
     }
+
+    pub fn routes_love(&self) -> bool {
+        self.registry.active == KeysBackend::Love
+    }
 }
 
 impl KeysEngineHost {
