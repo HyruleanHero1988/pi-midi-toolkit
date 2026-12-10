@@ -39,6 +39,11 @@ pub enum Request {
         #[serde(default)]
         drum: Option<u8>,
     },
+    LoveTuning {
+        scl: String,
+        #[serde(default)]
+        cents: Vec<f32>,
+    },
     Fx {
         target: FxTargetSpec,
         param: String,
@@ -620,6 +625,7 @@ pub enum Decoded {
     },
     /// Plain command for the audio thread.
     Command(Command),
+    LoveTuning(jambox_core::LoveTuning),
     /// Clip swap — allocated here, freed here; the audio thread only moves a pointer.
     ClipUpdate {
         slot: u8,
@@ -740,6 +746,8 @@ fn clip_voice_from_wire(voice: jambox_protocol::WireClipVoice) -> jambox_core::C
     jambox_core::ClipVoice {
         locked: voice.locked,
         fm: voice.fm,
+        dx7: voice.dx7,
+        love: voice.love,
         morph_a: voice.morph_a,
         morph_b: voice.morph_b,
         morph: voice.morph,
@@ -927,6 +935,10 @@ pub fn decode(request: Request) -> Result<Decoded, String> {
             fx_kind,
             fx_index,
         },
+        Request::LoveTuning { scl, cents } => Decoded::LoveTuning(jambox_core::LoveTuning {
+            scl,
+            cents,
+        }),
         Request::AllNotesOff => Decoded::Command(Command::AllNotesOff),
         Request::Panic => Decoded::Command(Command::Panic),
         Request::Synth { param, value, drum } => {

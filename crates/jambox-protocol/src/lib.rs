@@ -83,6 +83,12 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         drum: Option<u8>,
     },
+    /// First Love microtonal scale (from kiosk `.scl` load).
+    LoveTuning {
+        scl: String,
+        #[serde(default)]
+        cents: Vec<f32>,
+    },
     Fx {
         target: FxTargetSpec,
         param: String,
@@ -513,6 +519,10 @@ pub struct WireClipVoice {
     pub locked: bool,
     #[serde(default)]
     pub fm: bool,
+    #[serde(default)]
+    pub dx7: bool,
+    #[serde(default)]
+    pub love: bool,
     #[serde(default)]
     pub morph_a: u16,
     #[serde(default)]

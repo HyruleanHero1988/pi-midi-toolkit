@@ -988,6 +988,10 @@ fn block_sample(mono: &[f32], i: usize) -> f32 {
 fn drain(state: &mut RenderState) {
     state.scheduled.clear();
 
+    while let Ok(tuning) = state.audio.love_tuning.pop() {
+        state.engine.set_love_tuning(tuning);
+    }
+
     while let Ok(update) = state.audio.clips.pop() {
         if let Some(previous) = state.engine.apply_clip_update(
             update.slot as usize,

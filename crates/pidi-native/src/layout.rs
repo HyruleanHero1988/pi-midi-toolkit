@@ -210,6 +210,21 @@ pub enum Hit {
     FmNameOk,
     FmNameCancel,
     FmNameKey(u8),
+    LoveOp(usize),
+    LoveSlider(usize),
+    LoveClear,
+    LoveUndo,
+    LoveSave,
+    LoveMono,
+    LovePatches,
+    LovePatchDone,
+    LovePatchDelete,
+    LoveGraphBg,
+    LoveNameOk,
+    LoveNameCancel,
+    LoveNameKey(u8),
+    LoveTuning,
+    LoveTuningDone,
     ScrollArea(crate::scroll::ScrollKind),
     DrumMacro(usize),
     KitAllDrums,
@@ -2471,6 +2486,11 @@ impl Layout {
         self.fm_tool(3, 64)
     }
 
+    /// LOVE mode: `.scl` picker (replaces OCT- on that page).
+    pub fn love_tuning_button(&self) -> Rect {
+        self.fm_tool(3, 64)
+    }
+
     pub fn fm_oct_up(&self) -> Rect {
         self.fm_tool(4, 64)
     }
@@ -3915,7 +3935,72 @@ impl Layout {
     }
 
     pub fn hit_love(&self, px: i32, py: i32) -> Hit {
-        self.hit_fm(px, py)
+        if self.fm_patch_button().contains(px, py) {
+            return Hit::LovePatches;
+        }
+        if self.fm_undo().contains(px, py) {
+            return Hit::LoveUndo;
+        }
+        if self.fm_save().contains(px, py) {
+            return Hit::LoveSave;
+        }
+        if self.fm_clear().contains(px, py) {
+            return Hit::LoveClear;
+        }
+        if self.love_tuning_button().contains(px, py) {
+            return Hit::LoveTuning;
+        }
+        if self.fm_oct_up().contains(px, py) {
+            return Hit::SynthOctUp;
+        }
+        if self.fm_mono().contains(px, py) {
+            return Hit::LoveMono;
+        }
+        if let Some(index) = self.love_op_hit(px, py) {
+            return Hit::LoveOp(index);
+        }
+        if self.fm_graph().contains(px, py) {
+            return Hit::LoveGraphBg;
+        }
+        for index in 0..Self::FM_SLIDER_COUNT {
+            if self.fm_slider(index).contains(px, py) {
+                return Hit::LoveSlider(index);
+            }
+        }
+        if let Some(note) = self.synth_keyboard_note_at(px, py) {
+            return Hit::SynthKey { note };
+        }
+        if self.love_scope().contains(px, py) {
+            return Hit::ScopeMode;
+        }
+        Hit::None
+    }
+
+    pub fn hit_love_patches(&self, px: i32, py: i32, item_count: usize, scroll_y: i32) -> Hit {
+        if self.fm_patch_done().contains(px, py) {
+            return Hit::LovePatchDone;
+        }
+        if self.fm_patch_delete().contains(px, py) {
+            return Hit::LovePatchDelete;
+        }
+        let grid = self.fm_patch_grid(item_count);
+        if grid.viewport.contains(px, py) {
+            return Hit::ScrollArea(crate::scroll::ScrollKind::LovePatches);
+        }
+        let _ = scroll_y;
+        Hit::None
+    }
+
+    pub fn hit_love_tuning(&self, px: i32, py: i32, item_count: usize, scroll_y: i32) -> Hit {
+        if self.fm_patch_done().contains(px, py) {
+            return Hit::LoveTuningDone;
+        }
+        let grid = self.fm_patch_grid(item_count);
+        if grid.viewport.contains(px, py) {
+            return Hit::ScrollArea(crate::scroll::ScrollKind::LoveTuning);
+        }
+        let _ = scroll_y;
+        Hit::None
     }
 
     fn hit_fm(&self, px: i32, py: i32) -> Hit {
@@ -5568,6 +5653,12 @@ pub enum Surface {
     SpacePad,
     FmGraph {
         from: usize,
+    },
+    LoveGraph {
+        from: usize,
+    },
+    LoveSlider {
+        index: usize,
     },
     KitSlider {
         index: usize,

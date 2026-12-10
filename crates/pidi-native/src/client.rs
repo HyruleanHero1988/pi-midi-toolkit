@@ -156,6 +156,13 @@ impl Outbox {
         });
     }
 
+    pub fn love_tuning(&mut self, tuning: &jambox_core::LoveTuning) {
+        self.reliable.push_back(Request::LoveTuning {
+            scl: tuning.scl.clone(),
+            cents: tuning.cents.clone(),
+        });
+    }
+
     pub fn morph_pair(&mut self, a: u16, b: u16) {
         self.reliable.push_back(Request::MorphPair { a, b });
     }

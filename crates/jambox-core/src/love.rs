@@ -125,6 +125,29 @@ pub fn parse_love_scl_inline(body: &str) -> Option<Vec<f32>> {
     if cents.is_empty() { None } else { Some(cents) }
 }
 
+/// Parse a Scala `.scl` file body into per-degree cent offsets (degrees or cents).
+pub fn parse_love_scl_file(body: &str) -> Option<Vec<f32>> {
+    let lines: Vec<&str> = body
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('!'))
+        .collect();
+    if lines.len() < 2 {
+        return parse_love_scl_inline(body);
+    }
+    let count: usize = lines[1].parse().ok()?;
+    let mut cents = Vec::with_capacity(count.min(lines.len()));
+    for line in lines.iter().skip(2).take(count) {
+        let v = line.parse::<f32>().ok()?;
+        cents.push(v);
+    }
+    if cents.is_empty() {
+        None
+    } else {
+        Some(cents)
+    }
+}
+
 #[inline]
 pub fn love_note_hz(note: f32, tuning: &LoveTuning) -> f64 {
     let base = midi_to_hz_f(note);
@@ -1268,6 +1291,13 @@ mod tests {
     }
 
     #[test]
+    fn parse_love_scl_file_standard() {
+        let body = "! test\n12-tone\n12\n100.0\n200.0\n300.0\n";
+        let c = parse_love_scl_file(body).unwrap();
+        assert_eq!(c.len(), 3);
+        assert_eq!(c[0], 100.0);
+    }
+
     fn parse_love_scl_inline_cent_degrees() {
         assert_eq!(parse_love_scl_inline("0\n100").unwrap(), vec![0.0, 100.0]);
     }

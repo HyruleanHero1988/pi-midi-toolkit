@@ -3415,8 +3415,7 @@ fn draw_eng(scene: &mut Scene, model: &NativeModel) {
 }
 
 fn draw_love(scene: &mut Scene, model: &NativeModel) {
-    // LOVE uses the FM graph chrome; `fm_*` fields are mirrored from `love_*` each frame.
-    draw_fm(scene, model);
+    crate::love_ui::draw(scene, model);
 }
 
 fn draw_fm(scene: &mut Scene, model: &NativeModel) {
@@ -6400,6 +6399,22 @@ fn draw_log(scene: &mut Scene, model: &NativeModel) {
         "ALL OFF",
         0xffffff,
     );
+}
+
+pub(crate) fn paint_scope_grid_pub(scene: &mut Scene, rect: Rect) {
+    paint_scope_grid(scene, rect);
+}
+
+pub(crate) fn draw_live_stereo_scope_pub(scene: &mut Scene, rect: Rect, model: &NativeModel, fallback: u32) {
+    draw_live_stereo_scope(scene, rect, model, fallback);
+}
+
+pub(crate) fn draw_cycle_scope_pub(scene: &mut Scene, rect: Rect, samples: &[f32], color: u32) {
+    draw_cycle_scope(scene, rect, samples, color);
+}
+
+pub(crate) fn draw_love_keyboard(scene: &mut Scene, layout: &Layout, model: &NativeModel) {
+    draw_on_screen_keyboard(scene, layout, model);
 }
 
 #[cfg(test)]

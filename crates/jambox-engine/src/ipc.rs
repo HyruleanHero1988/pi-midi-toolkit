@@ -407,6 +407,15 @@ pub fn handle_line(
             );
             Response::Ok
         }
+        Ok(Decoded::LoveTuning(tuning)) => {
+            if control.send_love_tuning(tuning) {
+                Response::Ok
+            } else {
+                Response::Error {
+                    message: "love tuning ring full".to_string(),
+                }
+            }
+        }
         Ok(Decoded::Command(command)) => {
             midi_io.queue_clip_led(&command);
             if send_or_drop(control, cache, command) {

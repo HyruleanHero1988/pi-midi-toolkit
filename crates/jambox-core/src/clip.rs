@@ -89,6 +89,10 @@ pub struct ClipVoice {
     pub locked: bool,
     /// Melody events in this clip use the FM engine, not the wavetable path.
     pub fm: bool,
+    /// msfa DX7 path (exclusive with `fm` / `love` on playback).
+    pub dx7: bool,
+    /// First Love 4-op path.
+    pub love: bool,
     pub morph_a: u16,
     pub morph_b: u16,
     pub morph: f32,
@@ -109,6 +113,8 @@ impl Default for ClipVoice {
         Self {
             locked: false,
             fm: false,
+            dx7: false,
+            love: false,
             morph_a: 0,
             morph_b: 1,
             morph: 0.5,
@@ -125,6 +131,18 @@ impl Default for ClipVoice {
 }
 
 impl ClipVoice {
+    pub fn melody_engine(self) -> crate::melody::MelodyEngine {
+        if self.dx7 {
+            crate::melody::MelodyEngine::Dx7
+        } else if self.love {
+            crate::melody::MelodyEngine::Love
+        } else if self.fm {
+            crate::melody::MelodyEngine::Fm
+        } else {
+            crate::melody::MelodyEngine::Wavetable
+        }
+    }
+
     pub fn from_tone(tone: f32) -> Self {
         Self {
             tone: tone.clamp(0.0, 1.0),
