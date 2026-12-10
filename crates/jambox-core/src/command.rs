@@ -137,8 +137,20 @@ pub enum SynthParam {
     ClipperEngine,
     /// Packed Clipper K1-K8 param: index 0..7 + unit ×0.0099. See `pack_clipper_param`.
     ClipperParam,
-    /// Unified keys backend 0=SYNTH, 1=FM, 2=BR, 3=SPACE, 4=CLIP. See `KeysBackend`.
+    /// Unified keys backend 0=SYNTH, 1=FM, 2=BR, 3=SPACE, 4=CLIP, 6=DX7. See `KeysBackend`.
     KeysBackend,
+    /// ≥0.5 routes live keys to the msfa DX7 engine.
+    Dx7Enable,
+    /// Factory slot 0..7 as a raw number. See `dx7::DX7_FACTORY_COUNT`.
+    Dx7Factory,
+    /// Selected operator 0..5 (msfa order: 0=op6).
+    Dx7Op,
+    /// Packed patch byte edit: index 0..154 + value×0.0099. See `dx7::pack_dx7_param`.
+    Dx7Param,
+    /// Algorithm 1..32 as raw number (stored 0..31).
+    Dx7Algorithm,
+    /// Feedback 0..7 as raw number.
+    Dx7Feedback,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

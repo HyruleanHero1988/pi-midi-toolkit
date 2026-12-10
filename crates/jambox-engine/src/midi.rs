@@ -169,6 +169,10 @@ impl MidiMap {
         self.mode.store(MODE_FM, Ordering::Relaxed);
     }
 
+    pub fn set_dx7(&self) {
+        self.mode.store(MODE_FM, Ordering::Relaxed);
+    }
+
     pub fn set_br(&self) {
         self.mode.store(MODE_BR, Ordering::Relaxed);
     }
@@ -465,6 +469,7 @@ impl MidiMap {
         match mode {
             "drums" => self.set_drums(),
             "fm" => self.set_fm(),
+            "dx7" => self.set_dx7(),
             "br" => self.set_br(),
             "space" => self.set_space(),
             "punch" => self.set_punch(),
@@ -842,6 +847,7 @@ impl MidiMap {
             return drum_express(param, unit, self.last_drum_note());
         }
         if mode == MODE_FM || mode == MODE_BR || mode == MODE_SPACE || mode == MODE_CLIPPER {
+            // FM and DX7 share kiosk-owned knobs (knob_map "fm" / "dx7").
             // FM / BR / 3D SPACE / ENG sliders live in the kiosk (like punch amounts)
             // so hardware knobs move the on-screen rows and session state.
             return None;

@@ -740,6 +740,8 @@ fn clip_voice_from_wire(voice: jambox_protocol::WireClipVoice) -> jambox_core::C
     jambox_core::ClipVoice {
         locked: voice.locked,
         fm: voice.fm,
+        dx7: voice.dx7,
+        love: voice.love,
         morph_a: voice.morph_a,
         morph_b: voice.morph_b,
         morph: voice.morph,
@@ -804,6 +806,12 @@ fn parse_synth_param(name: &str) -> Option<SynthParam> {
         "clipper_engine" => SynthParam::ClipperEngine,
         "clipper_param" => SynthParam::ClipperParam,
         "keys_backend" => SynthParam::KeysBackend,
+        "dx7_enable" => SynthParam::Dx7Enable,
+        "dx7_factory" => SynthParam::Dx7Factory,
+        "dx7_op" => SynthParam::Dx7Op,
+        "dx7_param" => SynthParam::Dx7Param,
+        "dx7_algorithm" => SynthParam::Dx7Algorithm,
+        "dx7_feedback" => SynthParam::Dx7Feedback,
         _ => return None,
     })
 }

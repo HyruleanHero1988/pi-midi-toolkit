@@ -28,6 +28,8 @@ pub enum ScrollKind {
     Log,
     Home,
     FmPatches,
+    Dx7Patches,
+    Dx7Files,
     /// Settings page option sheets (scale, Y bend, Y vel).
     SettingsPicker,
 }

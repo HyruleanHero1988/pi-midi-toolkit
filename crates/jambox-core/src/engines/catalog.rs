@@ -2,7 +2,7 @@
 
 use super::clipper::ClipperEngineId;
 
-pub const KEYS_BACKEND_COUNT: usize = 5;
+pub const KEYS_BACKEND_COUNT: usize = 6;
 
 pub const CLIPPER_LOFI_PARAM_LABELS: [&'static str; 8] =
     ["CHIP", "WAVE", "DUTY", "CRSH", "SWP", "VIB", "ARP", "TONE"];

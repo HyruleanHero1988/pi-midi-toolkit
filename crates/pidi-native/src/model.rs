@@ -443,6 +443,24 @@ pub struct NativeModel {
     pub melody_space: bool,
     /// Clipper-ported engine on the keys bus.
     pub melody_clipper: bool,
+    /// msfa DX7 engine — separate from draw-mode `melody_fm`.
+    pub melody_dx7: bool,
+    pub dx7_patch: [u8; jambox_core::DX7_PATCH_BYTES],
+    pub dx7_factory: usize,
+    pub dx7_selected: usize,
+    pub dx7_sliders: [u8; crate::dx7_ui::DX7_SLIDER_COUNT],
+    pub dx7_slider_drag: Option<usize>,
+    pub dx7_patch_name: String,
+    pub dx7_patches: Vec<session::Dx7NamedPatch>,
+    pub dx7_patches_open: bool,
+    pub dx7_patch_scroll: i32,
+    pub dx7_user_live: bool,
+    pub dx7_user_index: Option<usize>,
+    /// 0 = operator EG, 1 = pitch EG, 2 = LFO / transpose.
+    pub dx7_edit_page: u8,
+    pub dx7_files_open: bool,
+    pub dx7_file_paths: Vec<std::path::PathBuf>,
+    pub dx7_file_scroll: i32,
     /// [`jambox_core::ClipperEngineId`] discriminant (0..22).
     pub eng_engine: usize,
     pub eng_params: [f32; jambox_core::CLIPPER_PARAM_COUNT],
@@ -861,7 +879,7 @@ impl Default for NativeModel {
 impl NativeModel {
     pub fn new() -> Self {
         let fm_patch = jambox_core::fm_recipe_patch(0);
-        let out = Self {
+        let mut out = Self {
             layout: Layout::new(),
             mode: UiMode::Home,
             drum_repeat: [RepeatDivisionChoice::Off; DRUM_MODEL_COUNT],
@@ -941,6 +959,27 @@ impl NativeModel {
             melody_br: false,
             melody_space: false,
             melody_clipper: false,
+            melody_dx7: false,
+            dx7_patch: {
+                let mut p = [0u8; jambox_core::DX7_PATCH_BYTES];
+                let packed = dx7_msfa_sys::factory_packed(0);
+                jambox_core::unpack_128_to_155(&packed, &mut p);
+                p
+            },
+            dx7_factory: 0,
+            dx7_selected: 0,
+            dx7_sliders: [0; crate::dx7_ui::DX7_SLIDER_COUNT],
+            dx7_slider_drag: None,
+            dx7_patch_name: jambox_core::factory_name(0),
+            dx7_patches: Vec::new(),
+            dx7_patches_open: false,
+            dx7_patch_scroll: 0,
+            dx7_user_live: false,
+            dx7_user_index: None,
+            dx7_edit_page: 0,
+            dx7_files_open: false,
+            dx7_file_paths: Vec::new(),
+            dx7_file_scroll: 0,
             eng_engine: jambox_core::ClipperEngineId::Lofi as usize,
             eng_params: {
                 let p = jambox_core::ClipperEngineId::Lofi.default_params();
@@ -1201,6 +1240,7 @@ impl NativeModel {
         };
         // Ensure ~/.local/share/pidi/{songs,phrases,…} exist on first boot.
         let _ = crate::paths::data_root();
+        out.refresh_dx7_sliders_from_patch();
         out
     }
 
@@ -1365,11 +1405,20 @@ impl NativeModel {
             outbox.synth("fm_enable", 0.0);
             outbox.synth("br_enable", 0.0);
             outbox.synth("space_enable", 0.0);
+            outbox.synth("dx7_enable", 0.0);
+        } else if self.melody_dx7 {
+            crate::dx7_ui::push_dx7_params(self, outbox);
+            outbox.synth("dx7_enable", 1.0);
+            outbox.synth("fm_enable", 0.0);
+            outbox.synth("br_enable", 0.0);
+            outbox.synth("space_enable", 0.0);
+            outbox.synth("clipper_enable", 0.0);
         } else {
             outbox.synth("fm_enable", 0.0);
             outbox.synth("br_enable", 0.0);
             outbox.synth("space_enable", 0.0);
             outbox.synth("clipper_enable", 0.0);
+            outbox.synth("dx7_enable", 0.0);
         }
         self.send_knob_map(outbox);
     }
@@ -1379,6 +1428,7 @@ impl NativeModel {
     fn knob_map_name(&self) -> &'static str {
         match self.mode {
             UiMode::Fm => "fm",
+            UiMode::Dx7 => "dx7",
             UiMode::Br => "br",
             UiMode::Eng => "engines",
             UiMode::Space => "space",
@@ -1410,26 +1460,37 @@ impl NativeModel {
         let leaving_fx = self.mode == UiMode::Fx && mode != UiMode::Fx;
         if mode == UiMode::Fm {
             self.melody_fm = true;
+            self.melody_dx7 = false;
+            self.melody_br = false;
+            self.melody_space = false;
+            self.melody_clipper = false;
+        } else if mode == UiMode::Dx7 {
+            self.melody_dx7 = true;
+            self.melody_fm = false;
             self.melody_br = false;
             self.melody_space = false;
             self.melody_clipper = false;
         } else if mode == UiMode::Br {
             self.melody_br = true;
             self.melody_fm = false;
+            self.melody_dx7 = false;
             self.melody_space = false;
             self.melody_clipper = false;
         } else if mode == UiMode::Eng {
             self.melody_clipper = true;
             self.melody_fm = false;
+            self.melody_dx7 = false;
             self.melody_br = false;
             self.melody_space = false;
         } else if mode == UiMode::Space {
             self.melody_space = true;
             self.melody_fm = false;
+            self.melody_dx7 = false;
             self.melody_br = false;
             self.melody_clipper = false;
         } else if mode == UiMode::Synth {
             self.melody_fm = false;
+            self.melody_dx7 = false;
             self.melody_br = false;
             self.melody_space = false;
             self.melody_clipper = false;
@@ -3863,6 +3924,7 @@ impl NativeModel {
         self.home_tile_order = crate::layout::merge_home_tile_order(&saved_home);
         self.home_edit = false;
         self.fm_patches = s.fm_patches.clone();
+        self.dx7_patches = s.dx7_patches.clone();
         self.fm_width = s.fm_width.clamp(0.0, 1.0);
         self.fm_mono = s.fm_mono;
         self.fm_glide = s.fm_glide.clamp(0.0, 1.0);
@@ -4079,6 +4141,7 @@ impl NativeModel {
             drum_repeat: self.drum_repeat_save_slots(),
             fm_user: self.fm_user,
             fm_patches: self.fm_patches.clone(),
+            dx7_patches: self.dx7_patches.clone(),
             fm_width: self.fm_width,
             fm_mono: self.fm_mono,
             fm_glide: self.fm_glide,
@@ -5068,6 +5131,30 @@ impl NativeModel {
                     other => other,
                 }
             }
+        } else if self.mode == UiMode::Dx7
+            && (self.dx7_patches_open || self.dx7_files_open)
+        {
+            let base = self.layout.hit(self.mode, px, py);
+            if matches!(
+                base,
+                Hit::Nav(_) | Hit::NavBack | Hit::Power | Hit::HomeTile(_)
+            ) {
+                base
+            } else if self.dx7_files_open {
+                self.layout.hit_dx7_files(
+                    px,
+                    py,
+                    self.dx7_file_paths.len(),
+                    self.dx7_file_scroll,
+                )
+            } else {
+                self.layout.hit_dx7_patches(
+                    px,
+                    py,
+                    jambox_core::DX7_FACTORY_COUNT + self.dx7_patches.len(),
+                    self.dx7_patch_scroll,
+                )
+            }
         } else if self.mode == UiMode::Fm && (self.fm_patches_open || self.fm_name_open) {
             let base = self.layout.hit(self.mode, px, py);
             if matches!(
@@ -5667,6 +5754,33 @@ impl NativeModel {
             Hit::FmPatchDelete => {
                 self.tap_ui(slot, id, gesture, px, py);
                 self.delete_selected_fm_patch(outbox);
+            }
+            Hit::Dx7Patches
+            | Hit::Dx7PatchDone
+            | Hit::Dx7PatchCell(_)
+            | Hit::Dx7Op(_)
+            | Hit::Dx7Save
+            | Hit::Dx7Page
+            | Hit::Dx7Import
+            | Hit::Dx7Export
+            | Hit::Dx7File(_) => {
+                self.tap_ui(slot, id, gesture, px, py);
+                let _ = crate::dx7_ui::handle_hit(self, hit, outbox);
+            }
+            Hit::Dx7Slider(index) => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.fingers[slot] = Finger {
+                    active: true,
+                    id,
+                    gesture,
+                    x: 0.0,
+                    y: 0.0,
+                    px,
+                    py,
+                    surface: Surface::Dx7Slider { index },
+                    gate_on: false,
+                };
+                crate::dx7_ui::apply_dx7_slider(self, index, py, outbox);
             }
             Hit::FmGraphBg => {
                 self.tap_ui(slot, id, gesture, px, py);
@@ -7417,6 +7531,9 @@ impl NativeModel {
             Surface::FmSlider { index } => {
                 self.apply_fm_slider(index, py, outbox);
             }
+            Surface::Dx7Slider { index } => {
+                crate::dx7_ui::apply_dx7_slider(self, index, py, outbox);
+            }
             Surface::BrSlider { index } => {
                 let px = self.fingers[slot].px;
                 self.apply_br_slider(index, px, py, outbox);
@@ -7671,6 +7788,7 @@ impl NativeModel {
             Surface::Phrase { .. }
             | Surface::SynthSlider { .. }
             | Surface::FmSlider { .. }
+            | Surface::Dx7Slider { .. }
             | Surface::BrSlider { .. }
             | Surface::EngSlider { .. }
             | Surface::SpaceSlider { .. }
@@ -7889,7 +8007,10 @@ impl NativeModel {
             .unwrap_or(self.synth_params[1].clamp(0.0, 1.0));
         self.apply_live_voice_snapshot(&mut pad);
         // Prefer the SEQ take's baked engine when present (FM basslines, etc.).
-        pad.fm = self.seq.baked_fm.unwrap_or(self.melody_fm);
+        let engine = self.seq.clip_melody_engine();
+        pad.fm = engine == jambox_core::MelodyEngine::Fm;
+        pad.dx7 = engine == jambox_core::MelodyEngine::Dx7;
+        pad.love = engine == jambox_core::MelodyEngine::Love;
         pad.name = kept_name;
         self.phrases[index] = pad;
         let dir = phrases::phrases_dir_from_env();
@@ -8089,6 +8210,8 @@ impl NativeModel {
     fn phrase_clip_voice(pad: &PhrasePad) -> WireClipVoice {
         WireClipVoice {
             fm: pad.fm,
+            dx7: pad.dx7,
+            love: pad.love,
             locked: pad.voice_locked,
             morph_a: pad.morph_a,
             morph_b: pad.morph_b,
@@ -8108,7 +8231,7 @@ impl NativeModel {
     /// Capacitive panels (and a finger leaving the track) used to clamp to 0 or 1.
     const SLIDER_JUMP: f32 = 0.40;
 
-    fn vertical_slider_t(track: Rect, py: i32) -> Option<f32> {
+    pub(crate) fn vertical_slider_t(track: Rect, py: i32) -> Option<f32> {
         if py < track.y || py >= track.y + track.h {
             return None;
         }
@@ -12010,11 +12133,13 @@ impl NativeModel {
                 self.bpm = self.seq.bpm;
                 let melody = crate::seq::SeqModel::wire_has_melody_keys(&events);
                 if voice_commit && melody {
+                    let melody_engine = self.seq_melody_engine();
                     if self.seq.state == crate::seq::SeqState::Review {
-                        self.seq.stage_voice_fm(self.melody_fm);
+                        self.seq.stage_melody(melody_engine);
                     } else if self.seq.baked_tone.is_none() && self.seq.layer_count() >= 1 {
                         self.seq.baked_tone = Some(self.synth_params[1].clamp(0.0, 1.0));
-                        self.seq.baked_fm = Some(self.melody_fm);
+                        self.seq.baked_melody = Some(melody_engine);
+                        self.seq.baked_fm = Some(melody_engine == jambox_core::MelodyEngine::Fm);
                     }
                 } else if self.seq.baked_tone.is_none() && self.seq.layer_count() >= 1 {
                     self.seq.baked_tone = Some(self.synth_params[1].clamp(0.0, 1.0));
@@ -12025,9 +12150,18 @@ impl NativeModel {
                     "loop",
                     events,
                     self.seq.baked_tone.unwrap_or(1.0),
-                    Some(jambox_protocol::WireClipVoice {
-                        fm: melody && self.seq.clip_melody_fm(),
-                        ..Default::default()
+                    Some({
+                        let e = if melody {
+                            self.seq.clip_melody_engine()
+                        } else {
+                            jambox_core::MelodyEngine::Wavetable
+                        };
+                        jambox_protocol::WireClipVoice {
+                            fm: e == jambox_core::MelodyEngine::Fm,
+                            dx7: e == jambox_core::MelodyEngine::Dx7,
+                            love: e == jambox_core::MelodyEngine::Love,
+                            ..Default::default()
+                        }
                     }),
                 );
                 outbox.clip_gain(SEQ_CLIP_SLOT, self.seq_level);
@@ -12138,6 +12272,8 @@ impl NativeModel {
             ScrollKind::Home => self.home_scroll,
             ScrollKind::Log => self.log_scroll as i32,
             ScrollKind::FmPatches => self.fm_patch_scroll,
+            ScrollKind::Dx7Patches => self.dx7_patch_scroll,
+            ScrollKind::Dx7Files => self.dx7_file_scroll,
             ScrollKind::SettingsPicker => self.settings_picker_scroll,
         }
     }
@@ -12178,6 +12314,15 @@ impl NativeModel {
                 let grid = self.layout.fm_patch_grid(n);
                 self.fm_patch_scroll = grid.clamp_scroll(value);
             }
+            ScrollKind::Dx7Patches => {
+                let n = jambox_core::DX7_FACTORY_COUNT + self.dx7_patches.len();
+                let grid = self.layout.fm_patch_grid(n);
+                self.dx7_patch_scroll = grid.clamp_scroll(value);
+            }
+            ScrollKind::Dx7Files => {
+                let grid = self.layout.dx7_file_grid(self.dx7_file_paths.len());
+                self.dx7_file_scroll = grid.clamp_scroll(value);
+            }
             ScrollKind::SettingsPicker => {
                 if let Some(kind) = self.settings_picker {
                     let n = self.settings_picker_count(kind);
@@ -12202,6 +12347,8 @@ impl NativeModel {
             | ScrollKind::KaossSettings
             | ScrollKind::Home
             | ScrollKind::FmPatches
+            | ScrollKind::Dx7Patches
+            | ScrollKind::Dx7Files
             | ScrollKind::SettingsPicker => {
                 let delta = start_py - py;
                 self.set_scroll_offset(kind, scroll_at_start + delta);
@@ -12282,6 +12429,19 @@ impl NativeModel {
                 let grid = self.layout.fm_patch_grid(n);
                 if let Some(index) = grid.index_at(px, py, self.fm_patch_scroll) {
                     self.load_fm_patch_index(index, outbox);
+                }
+            }
+            ScrollKind::Dx7Patches => {
+                let n = jambox_core::DX7_FACTORY_COUNT + self.dx7_patches.len();
+                let grid = self.layout.fm_patch_grid(n);
+                if let Some(index) = grid.index_at(px, py, self.dx7_patch_scroll) {
+                    self.load_dx7_patch_index(index, outbox);
+                }
+            }
+            ScrollKind::Dx7Files => {
+                let grid = self.layout.dx7_file_grid(self.dx7_file_paths.len());
+                if let Some(index) = grid.index_at(px, py, self.dx7_file_scroll) {
+                    let _ = crate::dx7_ui::handle_hit(self, Hit::Dx7File(index), outbox);
                 }
             }
             ScrollKind::SettingsPicker => {
@@ -13494,6 +13654,74 @@ impl NativeModel {
             }
             self.kaoss_glow_amp = peak;
         }
+    }
+
+    pub fn dx7_patch_view(&self) -> &[u8] {
+        &self.dx7_patch
+    }
+
+    pub fn refresh_dx7_sliders_from_patch(&mut self) {
+        crate::dx7_ui::refresh_sliders_from_patch(self);
+    }
+
+    pub fn load_dx7_factory(&mut self, slot: usize, outbox: &mut Outbox) {
+        self.dx7_factory = slot.min(jambox_core::DX7_FACTORY_COUNT - 1);
+        let packed = dx7_msfa_sys::factory_packed(self.dx7_factory as u32);
+        self.load_dx7_packed(packed, outbox);
+        self.dx7_patch_name = jambox_core::factory_name(self.dx7_factory);
+        self.dx7_user_live = false;
+        self.dx7_user_index = None;
+    }
+
+    pub fn load_dx7_packed(&mut self, packed: [u8; jambox_core::DX7_PACKED_BYTES], outbox: &mut Outbox) {
+        jambox_core::unpack_128_to_155(&packed, &mut self.dx7_patch);
+        self.dx7_patch_name = jambox_core::patch_name(&self.dx7_patch);
+        self.refresh_dx7_sliders_from_patch();
+        crate::dx7_ui::push_dx7_full_patch(self, outbox);
+    }
+
+    pub fn load_dx7_patch_index(&mut self, index: usize, outbox: &mut Outbox) {
+        if index < jambox_core::DX7_FACTORY_COUNT {
+            self.load_dx7_factory(index, outbox);
+        } else {
+            let user = index - jambox_core::DX7_FACTORY_COUNT;
+            if let Some(p) = self.dx7_patches.get(user).cloned() {
+                let packed = crate::dx7_files::packed_from_slice(&p.packed);
+                self.load_dx7_packed(packed, outbox);
+                self.dx7_patch_name = p.name;
+                self.dx7_user_live = true;
+                self.dx7_user_index = Some(user);
+            }
+        }
+        self.dx7_patches_open = false;
+        self.mark_dirty();
+    }
+
+    pub fn seq_melody_engine(&self) -> jambox_core::MelodyEngine {
+        if self.melody_dx7 {
+            jambox_core::MelodyEngine::Dx7
+        } else if self.melody_fm {
+            jambox_core::MelodyEngine::Fm
+        } else {
+            jambox_core::MelodyEngine::Wavetable
+        }
+    }
+
+    pub fn save_dx7_patch(&mut self) {
+        let packed = jambox_core::pack_155_to_128(&self.dx7_patch);
+        let name = jambox_core::patch_name(&self.dx7_patch);
+        let entry = session::Dx7NamedPatch {
+            name: if name.is_empty() {
+                format!("DX7 {}", self.dx7_patches.len() + 1)
+            } else {
+                name
+            },
+            packed: packed.to_vec(),
+        };
+        self.dx7_patch_name = entry.name.clone();
+        self.dx7_patches.push(entry);
+        self.dx7_user_live = true;
+        self.dx7_user_index = Some(self.dx7_patches.len() - 1);
     }
 }
 

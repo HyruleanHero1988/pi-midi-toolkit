@@ -561,6 +561,7 @@ pub fn build(model: &NativeModel) -> Scene {
             UiMode::Home => draw_home(&mut scene, model),
             UiMode::Synth => draw_synth(&mut scene, model),
             UiMode::Fm => draw_fm(&mut scene, model),
+            UiMode::Dx7 => crate::dx7_ui::draw_dx7(&mut scene, model),
             UiMode::Br => draw_br(&mut scene, model),
             UiMode::Eng => draw_eng(&mut scene, model),
             UiMode::Space => draw_space(&mut scene, model),
@@ -1083,6 +1084,12 @@ fn chrome_status(model: &NativeModel) -> String {
             }
         }
         UiMode::Presets => format!("SLOT {}", model.preset_selected + 1),
+        UiMode::Dx7 if model.dx7_patches_open => "PATCHES".into(),
+        UiMode::Dx7 => format!(
+            "{} · {}",
+            model.dx7_patch_name,
+            jambox_core::DX7_OP_NAMES[model.dx7_selected]
+        ),
         UiMode::Fm if model.fm_name_open => "NAME".into(),
         UiMode::Fm if model.fm_patches_open => "PATCHES".into(),
         UiMode::Fm => format!(
@@ -2751,7 +2758,7 @@ fn fill_row_slider(
 }
 
 /// Full-column vertical slider (FM / ENV / kit).
-fn draw_column_slider(
+pub(crate) fn draw_column_slider(
     scene: &mut Scene,
     col: Rect,
     label: &str,
@@ -2895,7 +2902,7 @@ fn draw_synth(scene: &mut Scene, model: &NativeModel) {
     draw_on_screen_keyboard(scene, &layout, model);
 }
 
-fn draw_on_screen_keyboard(scene: &mut Scene, layout: &Layout, model: &NativeModel) {
+pub(crate) fn draw_on_screen_keyboard(scene: &mut Scene, layout: &Layout, model: &NativeModel) {
     if model.hardware_keybed_connected() {
         return;
     }
@@ -3553,7 +3560,7 @@ fn draw_fm_graph(scene: &mut Scene, model: &NativeModel) {
     }
 }
 
-fn stroke_fm_link(
+pub(crate) fn stroke_fm_link(
     scene: &mut Scene,
     x0: f32,
     y0: f32,
