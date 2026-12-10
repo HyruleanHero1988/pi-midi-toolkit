@@ -179,6 +179,26 @@ impl Dx7Synth {
         self.note_on_mix(channel, note, velocity, MixSource::Live);
     }
 
+    pub fn note_on_recorded(
+        &mut self,
+        channel: u8,
+        note: u8,
+        velocity: u8,
+        _tone: f32,
+        mix: MixSource,
+    ) {
+        self.note_on_mix(channel, note, velocity, mix);
+    }
+
+    pub fn note_off_recorded(&mut self, channel: u8, note: u8) {
+        for v in self.voices.iter_mut() {
+            if v.active && v.recorded && v.channel == channel && v.midi == note {
+                v.releasing = true;
+                note_key(&mut v.note, &self.patch, false);
+            }
+        }
+    }
+
     pub fn note_on_mix(&mut self, channel: u8, note: u8, velocity: u8, mix: MixSource) {
         let recorded = !matches!(mix, MixSource::Live);
         if velocity == 0 {

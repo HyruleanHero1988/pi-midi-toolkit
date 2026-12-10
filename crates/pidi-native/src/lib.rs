@@ -8,6 +8,7 @@ pub mod browser;
 pub mod chords;
 pub mod client;
 pub mod dj;
+pub mod dx7_files;
 pub mod dx7_ui;
 pub mod font;
 #[cfg(feature = "sdl")]

@@ -577,6 +577,7 @@ impl JamboxEngine {
                 ClipEventKind::NoteOff { channel, note } => {
                     self.voices.note_off_recorded(channel, note);
                     self.fm.note_off_recorded(channel, note);
+                    self.dx7.note_off_recorded(channel, note);
                 }
                 ClipEventKind::TouchUp { owner } => {
                     self.clip_touch_up(owner as u32, ev.slot as u8);
@@ -1486,40 +1487,50 @@ impl JamboxEngine {
                 if velocity == 0 {
                     self.voices.note_off_recorded(channel, note);
                     self.fm.note_off_recorded(channel, note);
+                    self.dx7.note_off_recorded(channel, note);
                 } else if channel == DRUM_CHANNEL {
                     self.drums
                         .trigger_mix(drum_model_for_note(note), velocity, mix);
-                } else if self
-                    .sequencer
-                    .slot(slot as usize)
-                    .map(|s| s.voice().fm)
-                    .unwrap_or(false)
-                {
-                    self.fm
-                        .note_on_recorded(channel, note, velocity, tone, mix);
                 } else {
-                    // Wavetable clips ignore live fm_enable so a FOLLOW take is stable.
-                    let group = self.bank.nearer_index();
                     let drift_semis = self
                         .sequencer
                         .slot(slot as usize)
                         .and_then(|s| s.playback_drift())
                         .map(crate::voice::release_drift_semis);
-                    self.voices.note_on_recorded(
-                        channel,
-                        note,
-                        velocity,
-                        group,
-                        tone,
-                        mix,
-                        drift_semis,
-                    );
+                    let engine = self
+                        .sequencer
+                        .slot(slot as usize)
+                        .map(|s| s.voice().melody_engine())
+                        .unwrap_or(crate::MelodyEngine::Wavetable);
+                    match engine {
+                        crate::MelodyEngine::Fm => {
+                            self.fm
+                                .note_on_recorded(channel, note, velocity, tone, mix);
+                        }
+                        crate::MelodyEngine::Dx7 => {
+                            self.dx7
+                                .note_on_recorded(channel, note, velocity, tone, mix);
+                        }
+                        crate::MelodyEngine::Love | crate::MelodyEngine::Wavetable => {
+                            let group = self.bank.nearer_index();
+                            self.voices.note_on_recorded(
+                                channel,
+                                note,
+                                velocity,
+                                group,
+                                tone,
+                                mix,
+                                drift_semis,
+                            );
+                        }
+                    }
                 }
             }
             Command::ClipNoteOff { channel, note } => {
                 if channel != DRUM_CHANNEL {
                     self.voices.note_off_recorded(channel, note);
                     self.fm.note_off_recorded(channel, note);
+                    self.dx7.note_off_recorded(channel, note);
                 }
             }
             Command::Dj(command) => self.dj.apply(command),

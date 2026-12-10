@@ -212,7 +212,12 @@ pub enum Hit {
     Dx7Slider(usize),
     Dx7Patches,
     Dx7PatchDone,
+    Dx7PatchCell(usize),
     Dx7Save,
+    Dx7Page,
+    Dx7Import,
+    Dx7Export,
+    Dx7File(usize),
     FmNameOk,
     FmNameCancel,
     FmNameKey(u8),
@@ -2453,6 +2458,61 @@ impl Layout {
         self.fm_tool(1, 72)
     }
 
+    pub fn dx7_import_btn(&self) -> Rect {
+        self.fm_undo()
+    }
+
+    pub fn dx7_export_btn(&self) -> Rect {
+        self.fm_clear()
+    }
+
+    pub fn dx7_page_btn(&self) -> Rect {
+        self.fm_oct_down()
+    }
+
+    pub fn dx7_file_grid(&self, item_count: usize) -> crate::scroll::GridScroll {
+        crate::scroll::GridScroll {
+            cols: 2,
+            cell_h: 48,
+            item_count,
+            viewport: Rect {
+                x: 16,
+                y: self.content.y + 44,
+                w: self.content.w - 32,
+                h: self.content.h - 44 - 64,
+            },
+            top_inset: 0,
+        }
+    }
+
+    pub fn hit_dx7_patches(&self, px: i32, py: i32, item_count: usize, scroll_y: i32) -> Hit {
+        if self.fm_patch_done().contains(px, py) {
+            return Hit::Dx7PatchDone;
+        }
+        let grid = self.fm_patch_grid(item_count);
+        if grid.viewport.contains(px, py) {
+            if let Some(index) = grid.index_at(px, py, scroll_y) {
+                return Hit::Dx7PatchCell(index);
+            }
+            return Hit::ScrollArea(crate::scroll::ScrollKind::Dx7Patches);
+        }
+        Hit::None
+    }
+
+    pub fn hit_dx7_files(&self, px: i32, py: i32, item_count: usize, scroll_y: i32) -> Hit {
+        if self.fm_patch_done().contains(px, py) {
+            return Hit::Dx7PatchDone;
+        }
+        let grid = self.dx7_file_grid(item_count);
+        if grid.viewport.contains(px, py) {
+            if let Some(index) = grid.index_at(px, py, scroll_y) {
+                return Hit::Dx7File(index);
+            }
+            return Hit::ScrollArea(crate::scroll::ScrollKind::Dx7Files);
+        }
+        Hit::None
+    }
+
     pub fn fm_clear(&self) -> Rect {
         self.fm_tool(2, 80)
     }
@@ -3883,6 +3943,15 @@ impl Layout {
     fn hit_dx7(&self, px: i32, py: i32) -> Hit {
         if self.fm_patch_button().contains(px, py) {
             return Hit::Dx7Patches;
+        }
+        if self.dx7_import_btn().contains(px, py) {
+            return Hit::Dx7Import;
+        }
+        if self.dx7_export_btn().contains(px, py) {
+            return Hit::Dx7Export;
+        }
+        if self.dx7_page_btn().contains(px, py) {
+            return Hit::Dx7Page;
         }
         if self.fm_save().contains(px, py) {
             return Hit::Dx7Save;
@@ -5537,6 +5606,9 @@ pub enum Surface {
         index: usize,
     },
     FmSlider {
+        index: usize,
+    },
+    Dx7Slider {
         index: usize,
     },
     BrSlider {

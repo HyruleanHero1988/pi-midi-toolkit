@@ -656,8 +656,11 @@ pub struct SeqModel {
     pub baked_tone: Option<f32>,
     /// FM vs wavetable for melody notes in the loop clip (captured on REC commit).
     pub baked_fm: Option<bool>,
+    /// Preferred melody engine for SEQ clip playback (supersedes `baked_fm`).
+    pub baked_melody: Option<jambox_core::MelodyEngine>,
     /// FM voice for the overdub in REVIEW; applied on KEEP, cleared on DROP.
     staged_voice_fm: Option<bool>,
+    staged_melody: Option<jambox_core::MelodyEngine>,
     sequence: Sequence,
     take: Vec<RecEvent>,
     take_gestures: Vec<RecGesture>,
@@ -683,7 +686,9 @@ impl SeqModel {
             record_source: SeqRecordSource::Both,
             baked_tone: None,
             baked_fm: None,
+            baked_melody: None,
             staged_voice_fm: None,
+            staged_melody: None,
             sequence: Sequence::default(),
             take: Vec::new(),
             take_gestures: Vec::new(),
@@ -744,13 +749,35 @@ impl SeqModel {
 
     pub fn stage_voice_fm(&mut self, fm: bool) {
         self.staged_voice_fm = Some(fm);
+        self.staged_melody = Some(if fm {
+            jambox_core::MelodyEngine::Fm
+        } else {
+            jambox_core::MelodyEngine::Wavetable
+        });
+    }
+
+    pub fn stage_melody(&mut self, engine: jambox_core::MelodyEngine) {
+        self.staged_melody = Some(engine);
+        self.staged_voice_fm = Some(engine == jambox_core::MelodyEngine::Fm);
     }
 
     /// FM engine for SEQ clip melody playback (staged overdub or baked take).
     pub fn clip_melody_fm(&self) -> bool {
-        self.staged_voice_fm
-            .or(self.baked_fm)
-            .unwrap_or(false)
+        self.clip_melody_engine() == jambox_core::MelodyEngine::Fm
+    }
+
+    pub fn clip_melody_engine(&self) -> jambox_core::MelodyEngine {
+        if let Some(e) = self.staged_melody {
+            return e;
+        }
+        if let Some(e) = self.baked_melody {
+            return e;
+        }
+        if self.baked_fm == Some(true) {
+            jambox_core::MelodyEngine::Fm
+        } else {
+            jambox_core::MelodyEngine::Wavetable
+        }
     }
 
     pub fn wire_has_melody_keys(events: &[WireClipEvent]) -> bool {
@@ -1031,7 +1058,10 @@ impl SeqModel {
             self.status = "nothing to KEEP".into();
             return SeqAction::None;
         }
-        if let Some(fm) = self.staged_voice_fm.take() {
+        if let Some(engine) = self.staged_melody.take() {
+            self.baked_melody = Some(engine);
+            self.baked_fm = Some(engine == jambox_core::MelodyEngine::Fm);
+        } else if let Some(fm) = self.staged_voice_fm.take() {
             self.baked_fm = Some(fm);
         }
         self.state = SeqState::Playing;
@@ -1142,7 +1172,9 @@ impl SeqModel {
         self.take_started = None;
         self.baked_tone = None;
         self.baked_fm = None;
+        self.baked_melody = None;
         self.staged_voice_fm = None;
+        self.staged_melody = None;
         self.state = SeqState::Empty;
         self.refresh_lines();
         SeqAction::Clear

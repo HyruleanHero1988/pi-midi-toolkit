@@ -740,6 +740,8 @@ fn clip_voice_from_wire(voice: jambox_protocol::WireClipVoice) -> jambox_core::C
     jambox_core::ClipVoice {
         locked: voice.locked,
         fm: voice.fm,
+        dx7: voice.dx7,
+        love: voice.love,
         morph_a: voice.morph_a,
         morph_b: voice.morph_b,
         morph: voice.morph,

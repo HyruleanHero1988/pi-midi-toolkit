@@ -87,6 +87,9 @@ pub fn pack_155_to_128(patch: &[u8]) -> [u8; DX7_PACKED_BYTES] {
     for i in 0..9 {
         b[102 + i] = patch[VOICE_PR1 + i] & 0x7f;
     }
+    // VMEM byte 110 is algorithm (index 8 of the pitch-EG / voice block).
+    debug_assert_eq!(VOICE_PR1 + 8, VOICE_ALG);
+    b[110] = patch[VOICE_ALG] & 31;
     b[111] = (patch[VOICE_FB] & 7) | ((patch[VOICE_OKS] & 1) << 3);
     for i in 0..4 {
         b[112 + i] = patch[VOICE_LFS + i] & 0x7f;
@@ -99,6 +102,25 @@ pub fn pack_155_to_128(patch: &[u8]) -> [u8; DX7_PACKED_BYTES] {
         b[118 + i] = patch[VOICE_NAME + i] & 0x7f;
     }
     b
+}
+
+#[cfg(test)]
+mod pack_tests {
+    use super::*;
+    use dx7_msfa_sys::factory_packed;
+
+    #[test]
+    fn vmem_byte_110_is_algorithm() {
+        let packed = factory_packed(0);
+        let mut patch = [0u8; DX7_PATCH_BYTES];
+        unpack_128_to_155(&packed, &mut patch);
+        patch[VOICE_ALG] = 22;
+        let out = pack_155_to_128(&patch);
+        assert_eq!(out[110] & 31, 22);
+        let mut again = [0u8; DX7_PATCH_BYTES];
+        unpack_128_to_155(&out, &mut again);
+        assert_eq!(again[VOICE_ALG] & 31, 22);
+    }
 }
 
 pub fn unpack_128_to_155(packed: &[u8; DX7_PACKED_BYTES], out: &mut [u8]) {

@@ -514,6 +514,10 @@ pub struct WireClipVoice {
     #[serde(default)]
     pub fm: bool,
     #[serde(default)]
+    pub dx7: bool,
+    #[serde(default)]
+    pub love: bool,
+    #[serde(default)]
     pub morph_a: u16,
     #[serde(default)]
     pub morph_b: u16,
