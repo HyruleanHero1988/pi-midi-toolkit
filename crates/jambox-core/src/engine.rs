@@ -309,6 +309,12 @@ pub struct JamboxEngine {
     tone_lfo_amount: f32,
     tone_lfo_rate_hz: f32,
     tone_lfo_phase: f64,
+    /// Wavetable per-voice filter resonance 0..1 (0 = legacy non-resonant).
+    filter_res: f32,
+    /// Amp-envelope → cutoff amount 0..1.
+    filter_env_amt: f32,
+    /// Key tracking 0..1 around MIDI 60.
+    filter_keytrack: f32,
     bend_semis: f32,
     bend_target_semis: f32,
     /// Signed semitones a note glides across its release. 0 keeps the pitch.
@@ -529,6 +535,9 @@ impl JamboxEngine {
             tone_lfo_amount: 0.0,
             tone_lfo_rate_hz: tone_lfo_hz_from_unit(0.5),
             tone_lfo_phase: 0.0,
+            filter_res: 0.0,
+            filter_env_amt: 0.0,
+            filter_keytrack: 0.0,
             bend_semis: 0.0,
             bend_target_semis: 0.0,
             release_drift_semis: 0.0,
@@ -1055,6 +1064,9 @@ impl JamboxEngine {
             tone_lfo_amount,
             tone_lfo_rate_hz,
             tone_lfo_phase,
+            filter_res,
+            filter_env_amt,
+            filter_keytrack,
             bend_semis,
             bend_target_semis,
             release_drift_semis,
@@ -1102,6 +1114,9 @@ impl JamboxEngine {
             tone_lfo_phase: *tone_lfo_phase,
             stereo_width: *stereo_width,
             morph: bank.morph_pair().2,
+            filter_res: *filter_res,
+            filter_env_amt: *filter_env_amt,
+            filter_keytrack: *filter_keytrack,
         };
         if *tone_lfo_amount > 0.01 {
             *tone_lfo_phase +=
@@ -2117,6 +2132,9 @@ impl JamboxEngine {
             SynthParam::VibratoAlways => self.vib_always = unit,
             SynthParam::ToneLfoRate => self.tone_lfo_rate_hz = tone_lfo_hz_from_unit(unit),
             SynthParam::ToneLfoAmount => self.tone_lfo_amount = unit,
+            SynthParam::FilterRes => self.filter_res = unit,
+            SynthParam::FilterEnvAmt => self.filter_env_amt = unit,
+            SynthParam::FilterKeytrack => self.filter_keytrack = unit,
             SynthParam::PitchBend => {
                 let value = value.clamp(-24.0, 24.0);
                 self.bend_target_semis = value;

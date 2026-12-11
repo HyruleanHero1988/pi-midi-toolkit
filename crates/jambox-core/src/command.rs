@@ -73,6 +73,12 @@ pub enum SynthParam {
     ToneLfoRate,
     /// 0..1 amount. 0 = sticky tone knob; 1 = LFO sweeps the filter 0..1.
     ToneLfoAmount,
+    /// 0..1 wavetable filter resonance (0 = legacy non-resonant damp).
+    FilterRes,
+    /// 0..1 amp-envelope → cutoff amount (0 = tone knob only).
+    FilterEnvAmt,
+    /// 0..1 key tracking around MIDI 60 (0 = off).
+    FilterKeytrack,
     PitchBend,
     DrumPitch,
     DrumDecay,

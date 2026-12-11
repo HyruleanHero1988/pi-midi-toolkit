@@ -114,6 +114,12 @@ pub struct VoiceContext {
     pub stereo_width: f32,
     /// Live morph 0..1. Widens A/B stereo at 0.5; ignored when A and B are the same table.
     pub morph: f32,
+    /// 0..1 resonant SVF Q. 0 keeps the legacy non-resonant damp curve.
+    pub filter_res: f32,
+    /// 0..1 amp-envelope → cutoff amount (0 = tone knob only).
+    pub filter_env_amt: f32,
+    /// 0..1 key tracking around MIDI 60 (0 = off, 1 = 100% / octave).
+    pub filter_keytrack: f32,
 }
 
 /// Fixed-size voice allocator and renderer.
@@ -534,13 +540,19 @@ impl VoicePool {
             );
             v.release_age = release_age;
             let use_lfo = !v.recorded && ctx.tone_lfo_amount > 0.01;
-            // Recorded takes keep their baked tone; only live hits get velocity→timbre.
             let static_tone = if v.recorded {
                 v.tone
             } else {
                 velocity_tone(ctx.live_tone, v.vel_tone)
             };
-            let filter_tone = !use_lfo && static_tone < 0.985;
+            let keytrack_mul = filter_keytrack_mul(v.note, ctx.filter_keytrack);
+            let do_filter = filter_needed(
+                static_tone,
+                ctx.filter_res,
+                ctx.filter_env_amt,
+                ctx.filter_keytrack,
+                use_lfo,
+            );
             let mut tone_lp = v.tone_lp;
             let mut tone_bp = v.tone_bp;
             let mut aa_lp = v.aa_lp;
@@ -568,21 +580,30 @@ impl VoicePool {
                 let frac = (v.phase - v.phase.floor()) as f32;
                 let mut s = mid[i0] * (1.0 - frac) + mid[i1] * frac;
                 s = crate::osc::wavetable_alias_smooth(s, phase_inc, ctx.sample_rate, &mut aa_lp);
-                if use_lfo {
-                    lfo_phase += lfo_inc;
-                    if lfo_phase > std::f64::consts::TAU {
-                        lfo_phase %= std::f64::consts::TAU;
-                    }
-                    let lfo = 0.5 + 0.5 * lfo_phase.sin() as f32;
-                    let tone = velocity_tone(
-                        ctx.live_tone * (1.0 - ctx.tone_lfo_amount) + lfo * ctx.tone_lfo_amount,
-                        v.vel_tone,
+                if do_filter {
+                    let base = if use_lfo {
+                        lfo_phase += lfo_inc;
+                        if lfo_phase > std::f64::consts::TAU {
+                            lfo_phase %= std::f64::consts::TAU;
+                        }
+                        let lfo = 0.5 + 0.5 * lfo_phase.sin() as f32;
+                        velocity_tone(
+                            ctx.live_tone * (1.0 - ctx.tone_lfo_amount) + lfo * ctx.tone_lfo_amount,
+                            v.vel_tone,
+                        )
+                    } else {
+                        static_tone
+                    };
+                    let tone = filter_env_tone(
+                        base,
+                        ctx.filter_env_amt,
+                        filter_env_level(v.amp, v.target_amp),
                     );
-                    s = tone_svf_sample(s, tone, &mut tone_lp, &mut tone_bp, ctx.sample_rate);
-                } else if filter_tone {
                     s = tone_svf_sample(
                         s,
-                        static_tone,
+                        tone,
+                        ctx.filter_res,
+                        keytrack_mul,
                         &mut tone_lp,
                         &mut tone_bp,
                         ctx.sample_rate,
@@ -666,7 +687,14 @@ impl VoicePool {
             } else {
                 velocity_tone(ctx.live_tone, v.vel_tone)
             };
-            let filter_tone = !use_lfo && static_tone < 0.985;
+            let keytrack_mul = filter_keytrack_mul(v.note, ctx.filter_keytrack);
+            let do_filter = filter_needed(
+                static_tone,
+                ctx.filter_res,
+                ctx.filter_env_amt,
+                ctx.filter_keytrack,
+                use_lfo,
+            );
             let mut tone_lp = v.tone_lp;
             let mut tone_bp = v.tone_bp;
             let mut aa_lp = v.aa_lp;
@@ -693,21 +721,30 @@ impl VoicePool {
                 let frac = (v.phase - v.phase.floor()) as f32;
                 let mut s = table[i0] * (1.0 - frac) + table[i1] * frac;
                 s = crate::osc::wavetable_alias_smooth(s, phase_inc, ctx.sample_rate, &mut aa_lp);
-                if use_lfo {
-                    lfo_phase += lfo_inc;
-                    if lfo_phase > std::f64::consts::TAU {
-                        lfo_phase %= std::f64::consts::TAU;
-                    }
-                    let lfo = 0.5 + 0.5 * lfo_phase.sin() as f32;
-                    let tone = velocity_tone(
-                        ctx.live_tone * (1.0 - ctx.tone_lfo_amount) + lfo * ctx.tone_lfo_amount,
-                        v.vel_tone,
+                if do_filter {
+                    let base = if use_lfo {
+                        lfo_phase += lfo_inc;
+                        if lfo_phase > std::f64::consts::TAU {
+                            lfo_phase %= std::f64::consts::TAU;
+                        }
+                        let lfo = 0.5 + 0.5 * lfo_phase.sin() as f32;
+                        velocity_tone(
+                            ctx.live_tone * (1.0 - ctx.tone_lfo_amount) + lfo * ctx.tone_lfo_amount,
+                            v.vel_tone,
+                        )
+                    } else {
+                        static_tone
+                    };
+                    let tone = filter_env_tone(
+                        base,
+                        ctx.filter_env_amt,
+                        filter_env_level(v.amp, v.target_amp),
                     );
-                    s = tone_svf_sample(s, tone, &mut tone_lp, &mut tone_bp, ctx.sample_rate);
-                } else if filter_tone {
                     s = tone_svf_sample(
                         s,
-                        static_tone,
+                        tone,
+                        ctx.filter_res,
+                        keytrack_mul,
                         &mut tone_lp,
                         &mut tone_bp,
                         ctx.sample_rate,
@@ -793,7 +830,14 @@ impl VoicePool {
             } else {
                 velocity_tone(ctx.live_tone, v.vel_tone)
             };
-            let filter_tone = !use_lfo && static_tone < 0.985;
+            let keytrack_mul = filter_keytrack_mul(v.note, ctx.filter_keytrack);
+            let do_filter = filter_needed(
+                static_tone,
+                ctx.filter_res,
+                ctx.filter_env_amt,
+                ctx.filter_keytrack,
+                use_lfo,
+            );
             let mut tone_lp = v.tone_lp;
             let mut tone_bp = v.tone_bp;
             let mut aa_lp = v.aa_lp;
@@ -820,21 +864,30 @@ impl VoicePool {
                 let frac = (v.phase - v.phase.floor()) as f32;
                 let mut s = table[i0] * (1.0 - frac) + table[i1] * frac;
                 s = crate::osc::wavetable_alias_smooth(s, phase_inc, ctx.sample_rate, &mut aa_lp);
-                if use_lfo {
-                    lfo_phase += lfo_inc;
-                    if lfo_phase > std::f64::consts::TAU {
-                        lfo_phase %= std::f64::consts::TAU;
-                    }
-                    let lfo = 0.5 + 0.5 * lfo_phase.sin() as f32;
-                    let tone = velocity_tone(
-                        ctx.live_tone * (1.0 - ctx.tone_lfo_amount) + lfo * ctx.tone_lfo_amount,
-                        v.vel_tone,
+                if do_filter {
+                    let base = if use_lfo {
+                        lfo_phase += lfo_inc;
+                        if lfo_phase > std::f64::consts::TAU {
+                            lfo_phase %= std::f64::consts::TAU;
+                        }
+                        let lfo = 0.5 + 0.5 * lfo_phase.sin() as f32;
+                        velocity_tone(
+                            ctx.live_tone * (1.0 - ctx.tone_lfo_amount) + lfo * ctx.tone_lfo_amount,
+                            v.vel_tone,
+                        )
+                    } else {
+                        static_tone
+                    };
+                    let tone = filter_env_tone(
+                        base,
+                        ctx.filter_env_amt,
+                        filter_env_level(v.amp, v.target_amp),
                     );
-                    s = tone_svf_sample(s, tone, &mut tone_lp, &mut tone_bp, ctx.sample_rate);
-                } else if filter_tone {
                     s = tone_svf_sample(
                         s,
-                        static_tone,
+                        tone,
+                        ctx.filter_res,
+                        keytrack_mul,
                         &mut tone_lp,
                         &mut tone_bp,
                         ctx.sample_rate,
@@ -860,28 +913,101 @@ impl VoicePool {
     }
 }
 
-/// Chamberlin SVF, one sample — same coefficients as the live keys-bus tone.
+/// Open-filter ceiling as a fraction of sample rate (Nyquist-safe).
+/// At 48 kHz ≈ 16.8 kHz (was `sr*0.14` ≈ 6.7 kHz).
+pub const FILTER_CUTOFF_SR_FRAC: f32 = 0.35;
+/// Minimum cutoff Hz at tone = 0.
+pub const FILTER_FC_MIN_HZ: f32 = 90.0;
+/// Nominal fully-open cutoff before the sample-rate cap (~16 kHz).
+pub const FILTER_FC_OPEN_HZ: f32 = 16_000.0;
+
+/// Tone 0..1 → cutoff Hz (before key tracking / resonance stability clamp).
+#[inline]
+pub fn tone_cutoff_hz(tone: f32, sample_rate: f32) -> f32 {
+    let tone = tone.clamp(0.0, 1.0);
+    let sr = sample_rate.max(8000.0);
+    let fc = FILTER_FC_MIN_HZ * (FILTER_FC_OPEN_HZ / FILTER_FC_MIN_HZ).powf(tone);
+    fc.min(sr * FILTER_CUTOFF_SR_FRAC)
+}
+
+/// Key-track multiplier: 0 = flat, 1 = +12 st of cutoff per octave above MIDI 60.
+#[inline]
+pub fn filter_keytrack_mul(note: u8, keytrack: f32) -> f32 {
+    let kt = keytrack.clamp(0.0, 1.0);
+    if kt < 1e-6 {
+        return 1.0;
+    }
+    2f32.powf(((note as f32 - 60.0) / 12.0) * kt)
+}
+
+/// Blend amp-envelope level into the tone unit. `env_amt = 0` leaves `base` alone.
+#[inline]
+pub fn filter_env_tone(base_tone: f32, env_amt: f32, env_level: f32) -> f32 {
+    let base = base_tone.clamp(0.0, 1.0);
+    let amt = env_amt.clamp(0.0, 1.0);
+    if amt < 1e-6 {
+        return base;
+    }
+    let env = env_level.clamp(0.0, 1.0);
+    (base + amt * env * (1.0 - base)).clamp(0.0, 1.0)
+}
+
+/// Normalized amp-envelope level for filter modulation (peak = note target amp).
+#[inline]
+fn filter_env_level(amp: f32, peak: f32) -> f32 {
+    (amp / peak.max(1e-4)).clamp(0.0, 1.0)
+}
+
+#[inline]
+fn filter_needed(tone: f32, res: f32, env_amt: f32, keytrack: f32, use_lfo: bool) -> bool {
+    use_lfo || res > 0.02 || env_amt > 0.01 || keytrack > 0.01 || tone < 0.985
+}
+
+/// Resonant 2-pole Chamberlin SVF, one sample.
+///
+/// `resonance` 0..1: 0 keeps the legacy damp curve (almost no peak); 1 is
+/// high-Q. `keytrack_mul` scales cutoff (usually from [`filter_keytrack_mul`]).
 pub(crate) fn tone_svf_sample(
     input: f32,
     tone: f32,
+    resonance: f32,
+    keytrack_mul: f32,
     lp: &mut f32,
     bp: &mut f32,
     sample_rate: f32,
 ) -> f32 {
     let tone = tone.clamp(0.0, 1.0);
-    if tone >= 0.985 {
+    let res = resonance.clamp(0.0, 1.0);
+    if tone >= 0.985 && res < 0.02 && (keytrack_mul - 1.0).abs() < 1e-3 {
         *lp = input;
         *bp = 0.0;
         return input;
     }
     let sr = sample_rate.max(8000.0);
-    let fc = 90.0 * (8000.0_f32 / 90.0).powf(tone);
-    let fc = fc.min(sr * 0.14);
-    let f = (2.0 * std::f32::consts::PI * fc / sr).sin();
-    let damp = 0.38 + 0.62 * tone;
+    let mut fc = tone_cutoff_hz(tone, sr) * keytrack_mul.max(0.05);
+    // High resonance needs a tighter Nyquist margin for Chamberlin stability.
+    let cap = if res > 0.5 {
+        sr * 0.18
+    } else if res > 0.15 {
+        sr * 0.25
+    } else {
+        sr * FILTER_CUTOFF_SR_FRAC
+    };
+    fc = fc.clamp(FILTER_FC_MIN_HZ * 0.5, cap);
+    let mut f = (2.0 * std::f32::consts::PI * fc / sr).sin();
+    if f > 1.0 {
+        f = 1.0;
+    }
+    // Legacy damp at res=0; lean into low damp (high Q) as resonance rises.
+    let damp_legacy = 0.38 + 0.62 * tone;
+    let damp_res = (0.05 + (1.0 - res) * 0.55).max(0.05);
+    let damp = (damp_legacy * (1.0 - res) + damp_res * res).max(f * 0.08).max(0.05);
     *lp += f * *bp;
     let hp = input - *lp - damp * *bp;
     *bp += f * hp;
+    // Soft state clamp — keeps high-Q self-osc from blowing up on Pi.
+    *bp = (*bp).clamp(-8.0, 8.0);
+    *lp = (*lp).clamp(-8.0, 8.0);
     *lp
 }
 
@@ -1041,7 +1167,88 @@ mod tests {
             tone_lfo_phase: 0.0,
             stereo_width: 0.0,
             morph: 0.0,
+            filter_res: 0.0,
+            filter_env_amt: 0.0,
+            filter_keytrack: 0.0,
         }
+    }
+
+    #[test]
+    fn tone_cutoff_raises_open_ceiling_above_legacy() {
+        let sr = 48_000.0;
+        let open = tone_cutoff_hz(1.0, sr);
+        assert!(
+            open > sr * 0.14,
+            "open cutoff {open} should beat legacy sr*0.14"
+        );
+        assert!(
+            open <= sr * FILTER_CUTOFF_SR_FRAC + 1.0,
+            "open cutoff must stay under FILTER_CUTOFF_SR_FRAC"
+        );
+        let dark = tone_cutoff_hz(0.0, sr);
+        assert!((dark - FILTER_FC_MIN_HZ).abs() < 1e-3);
+    }
+
+    #[test]
+    fn filter_keytrack_pivots_at_middle_c() {
+        assert!((filter_keytrack_mul(60, 1.0) - 1.0).abs() < 1e-5);
+        assert!((filter_keytrack_mul(72, 1.0) - 2.0).abs() < 1e-4);
+        assert!((filter_keytrack_mul(48, 1.0) - 0.5).abs() < 1e-4);
+        assert!((filter_keytrack_mul(72, 0.0) - 1.0).abs() < 1e-6);
+        assert!((filter_keytrack_mul(72, 0.5) - 2f32.sqrt()).abs() < 1e-4);
+    }
+
+    #[test]
+    fn filter_env_amount_math_leaves_base_at_zero() {
+        assert!((filter_env_tone(0.25, 0.0, 1.0) - 0.25).abs() < 1e-6);
+        assert!((filter_env_tone(0.25, 1.0, 0.0) - 0.25).abs() < 1e-6);
+        assert!((filter_env_tone(0.25, 1.0, 1.0) - 1.0).abs() < 1e-6);
+        assert!((filter_env_tone(0.25, 0.5, 1.0) - 0.625).abs() < 1e-6);
+    }
+
+    #[test]
+    fn resonant_svf_stays_finite_at_high_q() {
+        let sr = 48_000.0;
+        let mut lp = 0.0f32;
+        let mut bp = 0.0f32;
+        let mut peak = 0.0f32;
+        for n in 0..8_000 {
+            let t = n as f32 / sr;
+            let input = (t * 440.0 * std::f32::consts::TAU).sin() * 0.5;
+            let out = tone_svf_sample(input, 0.55, 0.95, 1.0, &mut lp, &mut bp, sr);
+            assert!(out.is_finite() && lp.is_finite() && bp.is_finite());
+            peak = peak.max(out.abs());
+        }
+        assert!(peak < 16.0, "high-Q SVF should soft-clamp, peak={peak}");
+        assert!(peak > 0.05, "resonant path should still pass signal");
+    }
+
+    #[test]
+    fn keytrack_darkens_low_notes_relative_to_high() {
+        let bank = WaveBank::with_builtins();
+        let mut ctx = ctx();
+        ctx.live_tone = 0.45;
+        ctx.filter_keytrack = 1.0;
+        ctx.attack_sec = 0.001;
+        let hf_energy = |note: u8| {
+            let mut pool = VoicePool::new();
+            pool.note_on(0, note, 127, 0);
+            let mut buf = vec![0.0f32; 4096];
+            pool.render_group(0, bank.table(1), &mut buf, ctx);
+            buf.fill(0.0);
+            pool.render_group(0, bank.table(1), &mut buf, ctx);
+            let mut acc = 0.0f32;
+            for w in buf.windows(2) {
+                acc += (w[1] - w[0]).abs();
+            }
+            acc / buf.len() as f32
+        };
+        let low = hf_energy(36);
+        let high = hf_energy(84);
+        assert!(
+            high > low * 1.15,
+            "100% keytrack should brighten high notes: low={low} high={high}"
+        );
     }
 
     #[test]

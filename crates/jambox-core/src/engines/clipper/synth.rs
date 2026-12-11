@@ -2211,6 +2211,9 @@ mod tests {
             tone_lfo_phase: 0.0,
             stereo_width: 0.0,
             morph: 0.0,
+            filter_res: 0.0,
+            filter_env_amt: 0.0,
+            filter_keytrack: 0.0,
         };
         let mut l = [0.0f32; 256];
         let mut r = [0.0f32; 256];
@@ -2792,7 +2795,10 @@ fn bench_clipper(
         tone_lfo_phase: 0.0,
         stereo_width: 0.0,
         morph: 0.0,
-    };
+            filter_res: 0.0,
+            filter_env_amt: 0.0,
+            filter_keytrack: 0.0,
+        };
     let mut l = vec![0.0f32; block];
     let mut r = vec![0.0f32; block];
     synth.render_stereo(&mut l, &mut r, ctx);

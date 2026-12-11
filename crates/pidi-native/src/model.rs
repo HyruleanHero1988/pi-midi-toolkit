@@ -387,6 +387,12 @@ pub struct NativeModel {
     pub release_drift: f32,
     /// Wavetable stereo width. 0 = dual-mono, 1 = A/B split plus keyboard pan.
     pub synth_width: f32,
+    /// Resonant SVF Q 0..1 (0 = legacy non-resonant).
+    pub filter_res: f32,
+    /// Amp-envelope → cutoff amount 0..1.
+    pub filter_env_amt: f32,
+    /// Key tracking 0..1 around MIDI 60 (0 = off).
+    pub filter_keytrack: f32,
     /// Last synth-slider tap (index, time) for double-tap-to-neutral.
     synth_slider_tap: Option<(usize, Instant)>,
     fx_slider_tap: Option<(usize, Instant)>,
@@ -900,6 +906,9 @@ impl NativeModel {
             env_sustain: 1.0,
             release_drift: 0.5,
             synth_width: 0.6,
+            filter_res: 0.0,
+            filter_env_amt: 0.0,
+            filter_keytrack: 0.0,
             synth_slider_tap: None,
             fx_slider_tap: None,
             fm_slider_tap: None,
@@ -3704,6 +3713,9 @@ impl NativeModel {
         self.env_sustain = s.env_sustain.clamp(0.0, 1.0);
         self.release_drift = s.release_drift.clamp(0.0, 1.0);
         self.synth_width = s.synth_width.clamp(0.0, 1.0);
+        self.filter_res = s.filter_res.clamp(0.0, 1.0);
+        self.filter_env_amt = s.filter_env_amt.clamp(0.0, 1.0);
+        self.filter_keytrack = s.filter_keytrack.clamp(0.0, 1.0);
         self.drum_level = s.drum_level.clamp(0.0, 1.0);
         self.input_level = s.input_level.clamp(0.0, 1.0);
         self.seq_level = s.seq_level.clamp(0.0, 2.0);
@@ -3920,6 +3932,9 @@ impl NativeModel {
         outbox.synth("input_level", self.input_level);
         outbox.synth("sweep", self.sweep);
         outbox.synth("width", self.synth_width);
+        outbox.synth("filter_res", self.filter_res);
+        outbox.synth("filter_env_amt", self.filter_env_amt);
+        outbox.synth("filter_keytrack", self.filter_keytrack);
         outbox.punch_buffer_prio(self.punch_buffer_prio.as_u8());
         outbox.punch_rpt_mode(self.punch_rpt_mode.as_u8());
         outbox.punch_grid(self.punch_grid_mode.as_u8());
@@ -3985,6 +4000,9 @@ impl NativeModel {
             release: self.synth_params[4],
             release_drift: self.release_drift,
             synth_width: self.synth_width,
+            filter_res: self.filter_res,
+            filter_env_amt: self.filter_env_amt,
+            filter_keytrack: self.filter_keytrack,
             morph_a: self.morph_a,
             morph_b: self.morph_b,
             synth_octave: self.synth_octave,
@@ -8129,6 +8147,9 @@ impl NativeModel {
             2 => self.synth_params[2],
             3 => self.release_drift,
             4 => self.synth_width,
+            5 => self.filter_res,
+            6 => self.filter_env_amt,
+            7 => self.filter_keytrack,
             _ => 0.0,
         }
     }
@@ -8310,6 +8331,30 @@ impl NativeModel {
                 self.synth_width = value;
                 outbox.synth("width", value);
                 self.status_line = format!("width {:.2}", value);
+            }
+            5 => {
+                if !Self::accept_slider_value(self.filter_res, value, moving) {
+                    return;
+                }
+                self.filter_res = value;
+                outbox.synth("filter_res", value);
+                self.status_line = format!("res {:.2}", value);
+            }
+            6 => {
+                if !Self::accept_slider_value(self.filter_env_amt, value, moving) {
+                    return;
+                }
+                self.filter_env_amt = value;
+                outbox.synth("filter_env_amt", value);
+                self.status_line = format!("f.env {:.2}", value);
+            }
+            7 => {
+                if !Self::accept_slider_value(self.filter_keytrack, value, moving) {
+                    return;
+                }
+                self.filter_keytrack = value;
+                outbox.synth("filter_keytrack", value);
+                self.status_line = format!("key {:.0}%", value * 100.0);
             }
             _ => return,
         }
@@ -11535,6 +11580,15 @@ impl NativeModel {
         if name == "width" {
             self.synth_width = v;
         }
+        if name == "filter_res" {
+            self.filter_res = v;
+        }
+        if name == "filter_env_amt" {
+            self.filter_env_amt = v;
+        }
+        if name == "filter_keytrack" {
+            self.filter_keytrack = v;
+        }
         if name == "vibrato_rate" {
             // Engine maps 0..1 to 1–9 Hz. MIDI vibrato uses the Hz field.
             self.borrow_vibrato_for_kaoss();
@@ -12582,6 +12636,9 @@ impl NativeModel {
         self.input_level = 0.0;
         self.sweep = 0.5;
         self.synth_width = 0.6;
+        self.filter_res = 0.0;
+        self.filter_env_amt = 0.0;
+        self.filter_keytrack = 0.0;
         self.vibrato_always = 0.0;
         self.vibrato_depth = 0.5;
         self.vibrato_rate = 5.0;
@@ -12595,6 +12652,9 @@ impl NativeModel {
         outbox.synth("input_level", self.input_level);
         outbox.synth("sweep", self.sweep);
         outbox.synth("width", self.synth_width);
+        outbox.synth("filter_res", self.filter_res);
+        outbox.synth("filter_env_amt", self.filter_env_amt);
+        outbox.synth("filter_keytrack", self.filter_keytrack);
         outbox.synth("attack", self.synth_params[3]);
         outbox.synth("decay", self.env_decay);
         outbox.synth("sustain_level", self.env_sustain);

@@ -144,7 +144,10 @@ pub use repeat::{
 pub use seq_cue::SeqCueClick;
 pub use track_preview::TrackPreview;
 pub use transport::{Quantize, Transport, PPQ};
-pub use voice::{release_drift_semis, VoiceContext, VoicePool, MAX_VOICES};
+pub use voice::{
+    filter_env_tone, filter_keytrack_mul, release_drift_semis, tone_cutoff_hz, VoiceContext,
+    VoicePool, FILTER_CUTOFF_SR_FRAC, FILTER_FC_MIN_HZ, FILTER_FC_OPEN_HZ, MAX_VOICES,
+};
 pub use wavetable::{WaveBank, TABLE_MASK, TABLE_PEAK, TABLE_SIZE};
 
 /// MIDI channel used for drum voices (channel 10, zero-based).

@@ -2373,7 +2373,7 @@ impl Layout {
     }
 
     /// On-screen rows only (attack/release live on ENV; flanger rate on FX).
-    pub const SYNTH_SLIDER_COUNT: usize = 5;
+    pub const SYNTH_SLIDER_COUNT: usize = 8;
     pub const SPACE_SLIDER_COUNT: usize = jambox_core::SPACE_SLIDER_COUNT;
 
     fn synth_play_bottom(&self) -> i32 {
@@ -6073,7 +6073,7 @@ mod tests {
             Hit::ScopeMode
         );
         const LABELS: [&str; Layout::SYNTH_SLIDER_COUNT] =
-            ["MORPH", "TONE", "LEVEL", "DRIFT", "WIDTH"];
+            ["MORPH", "TONE", "LEVEL", "DRIFT", "WIDTH", "RES", "FENV", "KEY"];
         for (index, label) in LABELS.iter().enumerate() {
             let track = layout.synth_slider(index);
             let label_w = label.len() as i32 * 12;
@@ -6683,7 +6683,7 @@ mod tests {
     /// Touch slider rows per page for the >8 audit in the thick-slider PR.
     #[test]
     fn touch_slider_counts_per_page() {
-        assert_eq!(Layout::SYNTH_SLIDER_COUNT, 5);
+        assert_eq!(Layout::SYNTH_SLIDER_COUNT, 8);
         assert_eq!(Layout::FX_SLIDER_COUNT, 6);
         assert_eq!(Layout::FM_SLIDER_COUNT, 6);
         assert_eq!(Layout::ENV_SLIDER_COUNT, 4);
