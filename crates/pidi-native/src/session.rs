@@ -422,6 +422,9 @@ pub struct SessionState {
     /// Velocity transform. Missing → derive from full_velocity.
     #[serde(default)]
     pub velocity_config: midi_core::VelocityConfig,
+    /// Keyboard zones. Missing → none.
+    #[serde(default)]
+    pub zones: Vec<midi_core::ZoneConfig>,
     /// Scale mode: `KAOSS_SCALES` index the keybed snaps to (0 = OFF). Root is
     /// the Chords song key. Missing in old sessions → off.
     #[serde(default)]
@@ -770,6 +773,7 @@ impl Default for SessionState {
             transpose_semitones: 0,
             cc_map: Vec::new(),
             velocity_config: midi_core::VelocityConfig::AlwaysFull,
+            zones: Vec::new(),
             scale_lock: 0,
             kaoss_y_bend: default_kaoss_y_bend(),
             kaoss_y_vel_min: default_kaoss_y_vel_min(),

@@ -663,6 +663,8 @@ pub struct NativeModel {
     pub cc_map_selected: usize,
     /// Velocity transform beyond FULL VEL (clamp / soft / hard curves).
     pub velocity_config: midi_core::VelocityConfig,
+    /// Keyboard zones (empty = no split).
+    pub zones: Vec<midi_core::ZoneConfig>,
     pub pads_out: OutMode,
     pub clip_quantize: ClipQuantize,
     pub song_out: OutMode,
@@ -1209,6 +1211,7 @@ impl NativeModel {
             power_warn: false,
             full_vel: true,
             velocity_config: midi_core::VelocityConfig::AlwaysFull,
+            zones: Vec::new(),
             scale_lock: 0,
             kaoss_y_bend: jambox_core::DEFAULT_Y_BEND_SEMIS,
             kaoss_y_vel: (jambox_core::DEFAULT_Y_VEL_MIN, jambox_core::DEFAULT_Y_VEL_MAX),
@@ -3874,6 +3877,7 @@ impl NativeModel {
         self.transpose_semitones = s.transpose_semitones.clamp(-24, 24);
         self.cc_map = s.cc_map.clone();
         self.velocity_config = s.velocity_config.clone();
+        self.zones = s.zones.clone();
         self.full_vel = matches!(
             self.velocity_config,
             midi_core::VelocityConfig::AlwaysFull
@@ -4130,6 +4134,7 @@ impl NativeModel {
             transpose_semitones: self.transpose_semitones,
             cc_map: self.cc_map.clone(),
             velocity_config: self.velocity_config.clone(),
+            zones: self.zones.clone(),
             scale_lock: self.scale_lock,
             kaoss_y_bend: self.kaoss_y_bend,
             kaoss_y_vel_min: self.kaoss_y_vel.0,
@@ -4720,6 +4725,7 @@ impl NativeModel {
             "transpose_semitones": self.transpose_semitones,
             "cc_map": self.cc_map,
             "velocity": self.velocity_config,
+            "zones": self.zones,
         });
         let _ = std::fs::write(path, body.to_string() + "\n");
     }
@@ -4765,6 +4771,7 @@ impl NativeModel {
             self.transpose_semitones,
             &self.cc_map,
             &self.velocity_config,
+            &self.zones,
         );
     }
 
@@ -7403,6 +7410,32 @@ impl NativeModel {
                 self.persist_midi_filters();
                 self.write_thru_preset_now();
                 self.status_line = format!("transpose {:+}", self.transpose_semitones);
+            }
+            Hit::MapZonesToggle => {
+                self.tap_ui(slot, id, gesture, px, py);
+                if self.zones.is_empty() {
+                    // Default split: C3 and below → ch1, above → ch2.
+                    self.zones = vec![
+                        midi_core::ZoneConfig {
+                            low: 0,
+                            high: 59,
+                            dest_channel: 0,
+                            transpose: 0,
+                        },
+                        midi_core::ZoneConfig {
+                            low: 60,
+                            high: 127,
+                            dest_channel: 1,
+                            transpose: 0,
+                        },
+                    ];
+                    self.status_line = "zones: ≤B2→ch1  ≥C3→ch2".into();
+                } else {
+                    self.zones.clear();
+                    self.status_line = "zones off".into();
+                }
+                self.persist_midi_filters();
+                self.write_thru_preset_now();
             }
             Hit::MapCcOpen => {
                 self.tap_ui(slot, id, gesture, px, py);

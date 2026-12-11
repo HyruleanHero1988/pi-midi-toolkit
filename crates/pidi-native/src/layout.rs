@@ -249,6 +249,8 @@ pub enum Hit {
     MapCcRow(usize),
     /// Nudge selected CC rule field: 0=in_ch 1=in_cc 2=out_ch 3=out_cc, sign via separate hits.
     MapCcNudge { field: u8, up: bool },
+    /// Toggle default LH/RH keyboard zones on MAP.
+    MapZonesToggle,
     /// Toggle a message-type chip on the filter subpage (0=notes … 6=sysex).
     MapFilterType(u8),
     /// Toggle a channel bit on the filter subpage (0–15).
@@ -4831,7 +4833,16 @@ impl Layout {
         Rect {
             x: SCREEN_W - 164,
             y: HUD_H + 8,
-            w: 148,
+            w: 100,
+            h: 40,
+        }
+    }
+
+    pub fn map_zones_btn(&self) -> Rect {
+        Rect {
+            x: SCREEN_W - 56,
+            y: HUD_H + 8,
+            w: 40,
             h: 40,
         }
     }
@@ -4966,6 +4977,9 @@ impl Layout {
         }
         if self.map_cc_open_btn().contains(px, py) {
             return Hit::MapCcOpen;
+        }
+        if self.map_zones_btn().contains(px, py) {
+            return Hit::MapZonesToggle;
         }
         if self.map_transpose_oct_down().contains(px, py) {
             return Hit::MapTransposeOctDown;

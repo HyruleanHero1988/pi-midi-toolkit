@@ -13,9 +13,9 @@ use arc_swap::ArcSwap;
 use clap::{Parser, Subcommand};
 use midir::{MidiInput, MidiOutput, MidiOutputConnection};
 use midi_core::{
-    destination_needles_for_input, process_event, process_event_with_transpose,
+    destination_needles_for_input, process_event, process_event_full,
     resolve_destination_ports, resolve_source_ports, ActiveNotes, ChannelMapMode, EnginePreset,
-    MidiEvent, PortsConfig, ProcessorChain, RouteConfig, TransposeState, VelocityConfig,
+    MidiEvent, PortsConfig, ProcessorChain, RouteConfig, TransposeState, VelocityConfig, ZoneState,
 };
 use std::collections::HashMap;
 use parking_lot::Mutex;
@@ -274,18 +274,27 @@ fn cmd_run_single_pair(
     let out = Arc::new(Mutex::new(conn_out));
     let active = Arc::new(Mutex::new(ActiveNotes::new()));
     let transpose = Arc::new(Mutex::new(TransposeState::new()));
+    let zones = Arc::new(Mutex::new(ZoneState::new()));
     let running = Arc::new(AtomicBool::new(true));
 
     let out_cb = Arc::clone(&out);
     let active_cb = Arc::clone(&active);
     let chain_cb = Arc::clone(&chain);
     let transpose_cb = Arc::clone(&transpose);
+    let zones_cb = Arc::clone(&zones);
 
     let _conn_in = midi_in.connect(
         in_port,
         "midi-engine-in",
         move |_stamp, message, _| {
-            handle_message_single(message, &chain_cb, &out_cb, &active_cb, &transpose_cb);
+            handle_message_single(
+                message,
+                &chain_cb,
+                &out_cb,
+                &active_cb,
+                &transpose_cb,
+                &zones_cb,
+            );
         },
         (),
     )?;
@@ -313,6 +322,7 @@ fn cmd_run_single_pair(
                             info!(preset = %new_preset.name, "reloading preset");
                             flush_stuck_single(&out, &active);
                             transpose.lock().clear();
+                            zones.lock().clear();
                             chain.store(Arc::new(new_preset.to_chain()));
                         }
                         Err(e) => warn!("preset reload failed: {e}"),
@@ -395,6 +405,7 @@ fn cmd_run_matrix(
             .collect(),
     );
     let transpose = Arc::new(Mutex::new(TransposeState::new()));
+    let zones = Arc::new(Mutex::new(ZoneState::new()));
 
     let running = Arc::new(AtomicBool::new(true));
     let mut _inputs = Vec::new();
@@ -409,6 +420,7 @@ fn cmd_run_matrix(
         let outs_cb = Arc::clone(&outs);
         let actives_cb = Arc::clone(&actives);
         let transpose_cb = Arc::clone(&transpose);
+        let zones_cb = Arc::clone(&zones);
         let available_outs = dest_port_names.clone();
 
         // `connect` consumes MidiInput; keep the connection so the port stays open.
@@ -424,6 +436,7 @@ fn cmd_run_matrix(
                     &outs_cb,
                     &actives_cb,
                     &transpose_cb,
+                    &zones_cb,
                     &available_outs,
                 );
             },
@@ -455,6 +468,7 @@ fn cmd_run_matrix(
                             info!(preset = %new_preset.name, "reloading preset");
                             flush_stuck_matrix(&outs, &actives);
                             transpose.lock().clear();
+                            zones.lock().clear();
                             chain.store(Arc::new(new_preset.to_chain()));
                             routes.store(Arc::new(new_routes));
                         }
@@ -591,6 +605,7 @@ fn cmd_latency(
             message_filter: Default::default(),
             transpose_semitones: 0,
             transpose_skip_drums: true,
+            zones: Vec::new(),
             cc_map: vec![],
             velocity: VelocityConfig::AlwaysFull,
         }
@@ -628,6 +643,7 @@ fn handle_message_single(
     out: &Mutex<MidiOutputConnection>,
     active: &Mutex<ActiveNotes>,
     transpose: &Mutex<TransposeState>,
+    zones: &Mutex<ZoneState>,
 ) {
     let loaded = chain.load();
     let Some(ev) = MidiEvent::parse(message) else {
@@ -639,7 +655,8 @@ fn handle_message_single(
         return;
     };
 
-    let produced = process_event_with_transpose(&loaded, ev, &mut transpose.lock());
+    let produced =
+        process_event_full(&loaded, ev, &mut transpose.lock(), &mut zones.lock());
     let mut buf = [0u8; 3];
     let mut out_guard = out.lock();
     let mut active_guard = active.lock();
@@ -660,6 +677,7 @@ fn handle_message_matrix(
     outs: &HashMap<String, Arc<Mutex<MidiOutputConnection>>>,
     actives: &HashMap<String, Arc<Mutex<ActiveNotes>>>,
     transpose: &Mutex<TransposeState>,
+    zones: &Mutex<ZoneState>,
     available_outputs: &[String],
 ) {
     let routes_guard = routes.load();
@@ -686,7 +704,8 @@ fn handle_message_matrix(
         return;
     };
 
-    let produced = process_event_with_transpose(&loaded, ev, &mut transpose.lock());
+    let produced =
+        process_event_full(&loaded, ev, &mut transpose.lock(), &mut zones.lock());
     let mut buf = [0u8; 3];
     for name in &dest_ports {
         let Some(out) = outs.get(name) else {

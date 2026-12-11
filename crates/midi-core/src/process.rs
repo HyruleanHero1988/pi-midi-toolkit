@@ -5,6 +5,7 @@
 use crate::event::MidiEvent;
 use crate::preset::{CcMapEntry, ChannelMapMode, EnginePreset, MessageFilter, VelocityConfig};
 use crate::transpose::TransposeState;
+use crate::zone::ZoneState;
 
 /// Max events one input can expand into (one per MIDI channel on fan-out).
 pub const MAX_OUT: usize = 16;
@@ -123,6 +124,7 @@ pub struct ProcessorChain {
     message_filter: MessageFilter,
     transpose_semitones: i8,
     transpose_skip_drums: bool,
+    zones: Vec<crate::zone::ZoneConfig>,
     channel_map: ChannelMapMode,
     cc_map: [CcMapEntry; MAX_CC_MAP],
     cc_len: usize,
@@ -143,6 +145,12 @@ impl ProcessorChain {
             message_filter: preset.message_filter.clone(),
             transpose_semitones: preset.transpose_semitones.clamp(-24, 24),
             transpose_skip_drums: preset.transpose_skip_drums,
+            zones: preset
+                .zones
+                .iter()
+                .take(crate::zone::MAX_ZONES)
+                .cloned()
+                .collect(),
             channel_map: preset.channel_map.clone(),
             cc_map,
             cc_len: n,
@@ -155,6 +163,7 @@ impl ProcessorChain {
             message_filter: MessageFilter::default(),
             transpose_semitones: 0,
             transpose_skip_drums: true,
+            zones: Vec::new(),
             channel_map: ChannelMapMode::Identity,
             cc_map: [CcMapEntry {
                 in_channel: 0,
@@ -180,6 +189,11 @@ impl ProcessorChain {
     #[inline]
     pub fn transpose_skip_drums(&self) -> bool {
         self.transpose_skip_drums
+    }
+
+    #[inline]
+    pub fn zones(&self) -> &[crate::zone::ZoneConfig] {
+        &self.zones
     }
 
     #[inline]
@@ -212,9 +226,23 @@ pub fn process_event_with_transpose(
     event: MidiEvent,
     transpose: &mut TransposeState,
 ) -> ProcessOutput {
+    let mut zones = ZoneState::new();
+    process_event_full(chain, event, transpose, &mut zones)
+}
+
+/// Filter → zones → transpose → channel/CC/velocity.
+pub fn process_event_full(
+    chain: &ProcessorChain,
+    event: MidiEvent,
+    transpose: &mut TransposeState,
+    zones: &mut ZoneState,
+) -> ProcessOutput {
     if !chain.message_filter.allows_event(event) {
         return ProcessOutput::empty();
     }
+    let Some(event) = zones.map_event(chain.zones(), event) else {
+        return ProcessOutput::empty();
+    };
     let event = transpose.map_event(
         chain.transpose_semitones,
         chain.transpose_skip_drums,
@@ -307,6 +335,7 @@ mod tests {
             message_filter: MessageFilter::default(),
             transpose_semitones: 0,
             transpose_skip_drums: true,
+            zones: Vec::new(),
             cc_map,
             velocity,
         })
@@ -591,6 +620,7 @@ mod tests {
             message_filter: filter,
             transpose_semitones: 0,
             transpose_skip_drums: true,
+            zones: Vec::new(),
             cc_map: vec![],
             velocity: VelocityConfig::PassThrough,
         });
@@ -632,6 +662,7 @@ mod tests {
             message_filter: filter,
             transpose_semitones: 0,
             transpose_skip_drums: true,
+            zones: Vec::new(),
             cc_map: vec![],
             velocity: VelocityConfig::PassThrough,
         });
