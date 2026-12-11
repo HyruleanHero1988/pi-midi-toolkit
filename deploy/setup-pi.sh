@@ -4,7 +4,8 @@
 #
 # Works on 32-bit Bookworm (lab Pi 2) and 64-bit Bookworm (Pi 4B).
 # On aarch64 (Pi 4), also enables HiFiBerry DAC+ADC Pro via enable-hifiberry.sh
-# (override with ENABLE_HIFIBERRY=0|1). X728 / splash remain later OS-image tickets.
+# (override with ENABLE_HIFIBERRY=0|1). X728 is opt-in (ENABLE_X728=1) — see
+# docs/X728.md. Splash / seamless boot is a separate OS-image ticket.
 set -euo pipefail
 
 USER_NAME="${SUDO_USER:-${USER:-pi}}"
@@ -19,6 +20,7 @@ case "$ARCH_NOW" in
   *) DEFAULT_HIFIBERRY=0 ;;
 esac
 ENABLE_HIFIBERRY="${ENABLE_HIFIBERRY:-$DEFAULT_HIFIBERRY}"
+ENABLE_X728="${ENABLE_X728:-0}"
 
 echo "==> packages (ALSA + SDL/KMSDRM runtime + USB library mounts)"
 sudo apt-get update
@@ -99,6 +101,18 @@ if [[ "$ENABLE_HIFIBERRY" == "1" ]]; then
   fi
 else
   echo "==> HiFiBerry skipped (ENABLE_HIFIBERRY=$ENABLE_HIFIBERRY)"
+fi
+
+if [[ "$ENABLE_X728" == "1" ]]; then
+  echo "==> Geekworm X728 (no buzzer / GPIO20)"
+  if [[ -f "$SCRIPT_DIR/enable-x728.sh" ]]; then
+    # FORCE so first image bring-up can install before the UPS is probed.
+    FORCE="${FORCE:-1}" sudo -E bash "$SCRIPT_DIR/enable-x728.sh"
+  else
+    echo "WARNING: $SCRIPT_DIR/enable-x728.sh missing" >&2
+  fi
+else
+  echo "==> X728 skipped (ENABLE_X728=$ENABLE_X728; see docs/X728.md)"
 fi
 
 echo "==> display note (KMSDRM kiosk)"
