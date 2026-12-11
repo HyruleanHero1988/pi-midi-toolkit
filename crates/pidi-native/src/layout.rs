@@ -246,8 +246,9 @@ pub enum Hit {
     MapCcOpen,
     MapCcLearn,
     MapCcDelete,
+    MapCcInvert,
     MapCcRow(usize),
-    /// Nudge selected CC rule field: 0=in_ch 1=in_cc 2=out_ch 3=out_cc, sign via separate hits.
+    /// Nudge selected CC scale field: 0=in_min 1=in_max 2=out_min 3=out_max.
     MapCcNudge { field: u8, up: bool },
     /// Toggle default LH/RH keyboard zones on MAP.
     MapZonesToggle,
@@ -4860,7 +4861,16 @@ impl Layout {
         Rect {
             x: 328,
             y: HUD_H + 8,
-            w: 148,
+            w: 100,
+            h: 40,
+        }
+    }
+
+    pub fn map_cc_invert_btn(&self) -> Rect {
+        Rect {
+            x: 436,
+            y: HUD_H + 8,
+            w: 100,
             h: 40,
         }
     }
@@ -4871,6 +4881,19 @@ impl Layout {
             y: HUD_H + 60 + (index as i32) * 36,
             w: SCREEN_W - 32,
             h: 32,
+        }
+    }
+
+    /// Scale nudge: field 0..3 (in_min, in_max, out_min, out_max), `up` selects + vs -.
+    pub fn map_cc_nudge_btn(&self, field: u8, up: bool) -> Rect {
+        let col = (field as i32).clamp(0, 3);
+        let pair_w = 180;
+        let x0 = 16 + col * (pair_w + 8);
+        Rect {
+            x: x0 + if up { 90 } else { 0 },
+            y: SCREEN_H - 52,
+            w: 84,
+            h: 40,
         }
     }
 
@@ -4942,6 +4965,16 @@ impl Layout {
             }
             if self.map_cc_delete_btn().contains(px, py) {
                 return Hit::MapCcDelete;
+            }
+            if self.map_cc_invert_btn().contains(px, py) {
+                return Hit::MapCcInvert;
+            }
+            for field in 0..4u8 {
+                for up in [false, true] {
+                    if self.map_cc_nudge_btn(field, up).contains(px, py) {
+                        return Hit::MapCcNudge { field, up };
+                    }
+                }
             }
             for index in 0..8 {
                 if self.map_cc_row(index).contains(px, py) {

@@ -63,6 +63,20 @@ pub struct CcMapWire {
     pub in_cc: u8,
     pub out_channel: u8,
     pub out_cc: u8,
+    #[serde(default)]
+    pub in_min: u8,
+    #[serde(default = "default_cc_wire_max")]
+    pub in_max: u8,
+    #[serde(default)]
+    pub out_min: u8,
+    #[serde(default = "default_cc_wire_max")]
+    pub out_max: u8,
+    #[serde(default)]
+    pub invert: bool,
+}
+
+fn default_cc_wire_max() -> u8 {
+    127
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
