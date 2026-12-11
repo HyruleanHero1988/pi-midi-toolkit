@@ -225,6 +225,12 @@ pub enum Hit {
     MapTest,
     MapInRow(usize),
     MapOutRow(usize),
+    /// USB routing matrix row on PORTS (select / toggle enable).
+    MapRoute(usize),
+    /// Toggle MULTI OUT: output rows fan into the selected route.
+    MapMultiOut,
+    /// Append a new route from the current IN/OUT filters.
+    MapAddRoute,
     /// Input or output channel cell (0–15) on the MAP utility.
     MapChannel(u8),
     MapChannelDone,
@@ -544,6 +550,8 @@ pub struct Layout {
     pub map_in: Rect,
     pub map_out: Rect,
     pub map_test: Rect,
+    pub map_multi_out: Rect,
+    pub map_add_route: Rect,
     pub kaoss_prog: Rect,
     /// Strip of instant PROG favorite slots between pad and footer.
     pub kaoss_favs: Rect,
@@ -1127,7 +1135,19 @@ impl Layout {
             map_test: Rect {
                 x: 536,
                 y: HUD_H + 136,
-                w: 248,
+                w: 120,
+                h: 44,
+            },
+            map_multi_out: Rect {
+                x: 664,
+                y: HUD_H + 136,
+                w: 120,
+                h: 44,
+            },
+            map_add_route: Rect {
+                x: 408,
+                y: HUD_H + 136,
+                w: 120,
                 h: 44,
             },
             map_thru_on: Rect {
@@ -4797,18 +4817,27 @@ impl Layout {
     pub fn map_in_row(&self, index: usize) -> Rect {
         Rect {
             x: 16,
-            y: HUD_H + 190 + (index as i32) * 36,
+            y: HUD_H + 190 + (index as i32) * 32,
             w: 384,
-            h: 34,
+            h: 30,
         }
     }
 
     pub fn map_out_row(&self, index: usize) -> Rect {
         Rect {
             x: 408,
-            y: HUD_H + 190 + (index as i32) * 36,
+            y: HUD_H + 190 + (index as i32) * 32,
             w: 376,
-            h: 34,
+            h: 30,
+        }
+    }
+
+    pub fn map_route_row(&self, index: usize) -> Rect {
+        Rect {
+            x: 16,
+            y: SCREEN_H - 68 - 28 * 4 + (index as i32) * 28,
+            w: SCREEN_W - 32,
+            h: 26,
         }
     }
 
@@ -4822,6 +4851,12 @@ impl Layout {
         if self.map_test.contains(px, py) {
             return Hit::MapTest;
         }
+        if self.map_multi_out.contains(px, py) {
+            return Hit::MapMultiOut;
+        }
+        if self.map_add_route.contains(px, py) {
+            return Hit::MapAddRoute;
+        }
         if self.map_thru_on.contains(px, py) {
             return Hit::MapThruOn;
         }
@@ -4830,6 +4865,11 @@ impl Layout {
         }
         if self.map_refresh.contains(px, py) {
             return Hit::MapRefresh;
+        }
+        for index in 0..4 {
+            if self.map_route_row(index).contains(px, py) {
+                return Hit::MapRoute(index);
+            }
         }
         for index in 0..Self::MAP_PORT_ROWS {
             if self.map_in_row(index).contains(px, py) {

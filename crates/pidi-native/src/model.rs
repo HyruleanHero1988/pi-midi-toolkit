@@ -626,6 +626,12 @@ pub struct NativeModel {
     pub midi_out_connected: String,
     pub midi_inputs: Vec<String>,
     pub midi_outputs: Vec<String>,
+    /// USB MIDI routing matrix (source port(s) → dest port(s)). Empty = derive from IN/OUT.
+    pub midi_routes: Vec<midi_core::RouteConfig>,
+    /// When true, tapping an OUTPUT row toggles it onto the selected route's destinations.
+    pub ports_multi_out: bool,
+    /// Which route row is selected for MULTI OUT / enable toggle (0-based).
+    pub ports_route_edit: usize,
     /// ALSA/cpal output name substring. Empty = AUTO ranked pick.
     pub audio_out_filter: String,
     pub audio_out_connected: String,
@@ -1079,6 +1085,9 @@ impl NativeModel {
             midi_out_connected: String::new(),
             midi_inputs: Vec::new(),
             midi_outputs: Vec::new(),
+            midi_routes: Vec::new(),
+            ports_multi_out: false,
+            ports_route_edit: 0,
             audio_out_filter: String::new(),
             audio_out_connected: String::new(),
             audio_outputs: Vec::new(),
@@ -3823,6 +3832,10 @@ impl NativeModel {
         }
         self.midi_in_filter = s.midi_in.clone();
         self.midi_out_filter = s.midi_out.clone();
+        self.midi_routes = s.midi_routes.clone();
+        if self.midi_routes.is_empty() {
+            self.ensure_primary_route();
+        }
         self.audio_out_filter = s.audio_out.clone();
         self.audio_in_filter = s.audio_in.clone();
         self.channel_map_bits = s.channel_map;
@@ -3897,13 +3910,9 @@ impl NativeModel {
             outbox.audio_select(out, inn);
         }
         outbox.audio_devices();
+        self.ensure_primary_route();
         self.write_midi_ports_file();
-        crate::host::write_live_thru_preset(
-            &self.midi_in_filter,
-            &self.midi_out_filter,
-            self.channel_map_bits,
-            self.full_vel,
-        );
+        self.write_thru_preset_now();
         outbox.full_vel(self.full_vel);
         self.push_scale_lock(outbox);
         self.push_kaoss_y_range(outbox);
@@ -4059,6 +4068,7 @@ impl NativeModel {
             seq_record_source: self.seq.record_source,
             midi_in: self.midi_in_filter.clone(),
             midi_out: self.midi_out_filter.clone(),
+            midi_routes: self.midi_routes.clone(),
             audio_out: self.audio_out_filter.clone(),
             audio_in: self.audio_in_filter.clone(),
             channel_map: self.channel_map_bits,
@@ -4612,8 +4622,137 @@ impl NativeModel {
             "output": self.midi_out_filter,
             "channel_map": self.channel_map_bits,
             "full_velocity": self.full_vel,
+            "routes": self.midi_routes,
         });
         let _ = std::fs::write(path, body.to_string() + "\n");
+    }
+
+    /// Ensure route 0 mirrors the current IN/OUT filters (1:1 default).
+    fn ensure_primary_route(&mut self) {
+        let dest = if self.midi_out_filter.trim().is_empty() {
+            "USB".to_string()
+        } else {
+            self.midi_out_filter.clone()
+        };
+        let sources = if self.midi_in_filter.trim().is_empty() {
+            Vec::new()
+        } else {
+            vec![self.midi_in_filter.clone()]
+        };
+        if self.midi_routes.is_empty() {
+            self.midi_routes.push(midi_core::RouteConfig {
+                name: String::new(),
+                enabled: true,
+                sources,
+                destinations: vec![dest],
+            });
+            return;
+        }
+        let route = &mut self.midi_routes[0];
+        route.sources = sources;
+        if route.destinations.is_empty() {
+            route.destinations.push(dest);
+        } else {
+            route.destinations[0] = dest;
+        }
+    }
+
+    fn write_thru_preset_now(&self) {
+        crate::host::write_live_thru_preset_with_routes(
+            &self.midi_in_filter,
+            &self.midi_out_filter,
+            self.channel_map_bits,
+            self.full_vel,
+            &self.midi_routes,
+        );
+    }
+
+    fn persist_midi_routes(&mut self) {
+        self.ensure_primary_route();
+        self.persist_midi_filters();
+        self.write_thru_preset_now();
+    }
+
+    pub(crate) fn route_label(route: &midi_core::RouteConfig) -> String {
+        let src = if route.sources.is_empty() {
+            "ALL".to_string()
+        } else {
+            route
+                .sources
+                .iter()
+                .map(|s| midi_core::short_port_label(s).to_string())
+                .collect::<Vec<_>>()
+                .join("+")
+        };
+        let dst = if route.destinations.is_empty() {
+            "—".to_string()
+        } else {
+            route
+                .destinations
+                .iter()
+                .map(|s| midi_core::short_port_label(s).to_string())
+                .collect::<Vec<_>>()
+                .join("+")
+        };
+        let mark = if route.enabled { "" } else { " off" };
+        format!("{src}→{dst}{mark}")
+    }
+
+    fn tap_ports_multi_out(&mut self) {
+        self.ports_multi_out = !self.ports_multi_out;
+        self.status_line = if self.ports_multi_out {
+            "MULTI OUT: tap outputs to fan-out selected route".into()
+        } else {
+            "MULTI OUT off — output row replaces primary OUT".into()
+        };
+        self.mark_dirty();
+    }
+
+    fn tap_ports_add_route(&mut self) {
+        self.ensure_primary_route();
+        if self.midi_routes.len() >= midi_core::MAX_ROUTES {
+            self.status_line = format!("max {} routes", midi_core::MAX_ROUTES);
+            self.mark_dirty();
+            return;
+        }
+        let dest = if self.midi_out_filter.trim().is_empty() {
+            "USB".to_string()
+        } else {
+            self.midi_out_filter.clone()
+        };
+        let sources = if self.midi_in_filter.trim().is_empty() {
+            Vec::new()
+        } else {
+            vec![self.midi_in_filter.clone()]
+        };
+        self.midi_routes.push(midi_core::RouteConfig {
+            name: String::new(),
+            enabled: true,
+            sources,
+            destinations: vec![dest],
+        });
+        self.ports_route_edit = self.midi_routes.len() - 1;
+        self.persist_midi_routes();
+        self.status_line = format!("added route {}", self.ports_route_edit + 1);
+    }
+
+    fn tap_ports_route(&mut self, index: usize) {
+        if index >= self.midi_routes.len() {
+            return;
+        }
+        if self.ports_route_edit == index {
+            self.midi_routes[index].enabled = !self.midi_routes[index].enabled;
+            self.persist_midi_routes();
+            self.status_line = if self.midi_routes[index].enabled {
+                format!("route {} on", index + 1)
+            } else {
+                format!("route {} off (flush on THRU reload)", index + 1)
+            };
+        } else {
+            self.ports_route_edit = index;
+            self.status_line = format!("selected route {}", index + 1);
+            self.mark_dirty();
+        }
     }
 
     fn persist_midi_filters(&mut self) {
@@ -4626,7 +4765,9 @@ impl NativeModel {
             Some(self.midi_in_filter.clone()),
             Some(self.midi_out_filter.clone()),
         );
+        self.ensure_primary_route();
         self.persist_midi_filters();
+        self.write_thru_preset_now();
         let inn = if self.midi_in_filter.is_empty() {
             "ALL".into()
         } else {
@@ -4707,6 +4848,33 @@ impl NativeModel {
         let Some(name) = self.midi_outputs.get(index).cloned() else {
             return;
         };
+        if self.ports_multi_out {
+            self.ensure_primary_route();
+            let edit = self.ports_route_edit.min(self.midi_routes.len().saturating_sub(1));
+            if let Some(route) = self.midi_routes.get_mut(edit) {
+                if let Some(pos) = route.destinations.iter().position(|d| d == &name) {
+                    if route.destinations.len() > 1 {
+                        route.destinations.remove(pos);
+                    }
+                } else {
+                    route.destinations.push(name.clone());
+                }
+                if edit == 0 {
+                    self.midi_out_filter = route
+                        .destinations
+                        .first()
+                        .cloned()
+                        .unwrap_or_default();
+                }
+            }
+            self.persist_midi_routes();
+            self.status_line = format!(
+                "route {} dests: {}",
+                edit + 1,
+                Self::route_label(&self.midi_routes[edit])
+            );
+            return;
+        }
         self.midi_out_filter = name;
         self.apply_midi_select(outbox);
     }
@@ -4735,12 +4903,7 @@ impl NativeModel {
         outbox.channel_map(self.channel_map_bits);
         self.mark_dirty();
         self.write_midi_ports_file();
-        crate::host::write_live_thru_preset(
-            &self.midi_in_filter,
-            &self.midi_out_filter,
-            self.channel_map_bits,
-            self.full_vel,
-        );
+        self.write_thru_preset_now();
     }
 
     fn maybe_full_vel(&self, _channel: u8, velocity: u8) -> u8 {
@@ -4801,12 +4964,7 @@ impl NativeModel {
         self.full_vel = !self.full_vel;
         outbox.full_vel(self.full_vel);
         self.write_midi_ports_file();
-        crate::host::write_live_thru_preset(
-            &self.midi_in_filter,
-            &self.midi_out_filter,
-            self.channel_map_bits,
-            self.full_vel,
-        );
+        self.write_thru_preset_now();
         self.status_line = if self.full_vel {
             "FULL VEL ON — all MPK notes at 127".into()
         } else {
@@ -7073,6 +7231,18 @@ impl NativeModel {
             Hit::MapOutRow(index) => {
                 self.tap_ui(slot, id, gesture, px, py);
                 self.pick_midi_out_row(index, outbox);
+            }
+            Hit::MapMultiOut => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.tap_ports_multi_out();
+            }
+            Hit::MapAddRoute => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.tap_ports_add_route();
+            }
+            Hit::MapRoute(index) => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.tap_ports_route(index);
             }
             Hit::MapChannel(channel) => {
                 self.tap_ui(slot, id, gesture, px, py);
@@ -21635,6 +21805,31 @@ mod tests {
                 ..
             } if kind == "note_on"
         )));
+    }
+
+    #[test]
+    fn ports_multi_out_fans_destinations_on_route() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        model.switch_mode(UiMode::Ports, &mut out);
+        out.take();
+        model.midi_outputs = vec![
+            "U2MIDI PRO:U2MIDI PRO MIDI 1 20:0".into(),
+            "MOTU M2:MOTU M2 MIDI 1 24:0".into(),
+        ];
+        model.midi_out_filter = model.midi_outputs[0].clone();
+        model.ensure_primary_route();
+        assert_eq!(model.midi_routes.len(), 1);
+        assert_eq!(model.midi_routes[0].destinations.len(), 1);
+        model.ports_multi_out = true;
+        model.pick_midi_out_row(1, &mut out);
+        assert_eq!(model.midi_routes[0].destinations.len(), 2);
+        assert!(model.midi_routes[0]
+            .destinations
+            .iter()
+            .any(|d| d.contains("MOTU")));
+        model.tap_ports_add_route();
+        assert_eq!(model.midi_routes.len(), 2);
     }
 
     #[test]

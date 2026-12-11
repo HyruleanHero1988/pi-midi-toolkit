@@ -9,6 +9,7 @@ mod event;
 mod ports;
 mod preset;
 mod process;
+mod route;
 mod stuck;
 
 pub use assign::{
@@ -33,5 +34,9 @@ pub use preset::{
 };
 pub use process::{
     process_event, ProcessOutput, ProcessorChain, VelocityRuntime, MAX_CC_MAP, MAX_OUT,
+};
+pub use route::{
+    destination_needles_for_input, resolve_destination_ports, resolve_source_ports, RouteConfig,
+    MAX_ROUTES,
 };
 pub use stuck::ActiveNotes;

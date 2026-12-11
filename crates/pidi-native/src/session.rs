@@ -381,6 +381,9 @@ pub struct SessionState {
     /// USB MIDI output name substring. Empty = first hardware port.
     #[serde(default)]
     pub midi_out: String,
+    /// USB MIDI routing matrix. Empty = synthesize one route from midi_in/midi_out.
+    #[serde(default)]
+    pub midi_routes: Vec<midi_core::RouteConfig>,
     /// ALSA/cpal output name substring (e.g. `hifiberry`, `headphone`, USB card).
     /// Empty = AUTO ranked pick.
     #[serde(default)]
@@ -742,6 +745,7 @@ impl Default for SessionState {
             seq_record_source: crate::seq::SeqRecordSource::Both,
             midi_in: String::new(),
             midi_out: String::new(),
+            midi_routes: Vec::new(),
             audio_out: String::new(),
             audio_in: String::new(),
             channel_map: [0; 16],
@@ -980,6 +984,22 @@ mod tests {
         let json = serde_json::to_string(&s).unwrap();
         let back: SessionState = serde_json::from_str(&json).unwrap();
         assert_eq!(back.channel_map[0], 1 << 5);
+    }
+
+    #[test]
+    fn session_roundtrip_includes_midi_routes() {
+        let mut s = SessionState::default();
+        assert!(s.midi_routes.is_empty());
+        s.midi_routes.push(midi_core::RouteConfig {
+            name: "A".into(),
+            enabled: true,
+            sources: vec!["MPK".into()],
+            destinations: vec!["U2MIDI".into(), "MOTU".into()],
+        });
+        let text = serde_json::to_string(&s).unwrap();
+        let back: SessionState = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.midi_routes.len(), 1);
+        assert_eq!(back.midi_routes[0].destinations.len(), 2);
     }
 
     #[test]
