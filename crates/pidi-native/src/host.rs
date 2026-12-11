@@ -321,6 +321,26 @@ fn load_selected_full_velocity() -> bool {
     true
 }
 
+fn load_selected_velocity() -> midi_core::VelocityConfig {
+    let path = crate::paths::midi_ports_path();
+    if let Ok(text) = std::fs::read_to_string(&path) {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+            if let Some(vel) = v.get("velocity") {
+                if let Ok(parsed) =
+                    serde_json::from_value::<midi_core::VelocityConfig>(vel.clone())
+                {
+                    return parsed;
+                }
+            }
+        }
+    }
+    if load_selected_full_velocity() {
+        midi_core::VelocityConfig::AlwaysFull
+    } else {
+        midi_core::VelocityConfig::PassThrough
+    }
+}
+
 fn load_selected_cc_map() -> Vec<midi_core::CcMapEntry> {
     let path = crate::paths::midi_ports_path();
     if let Ok(text) = std::fs::read_to_string(&path) {
@@ -412,6 +432,7 @@ pub fn write_live_thru_preset(input: &str, output: &str, bits: [u16; 16], full_v
         &midi_core::MessageFilter::default(),
         0,
         &[],
+        &midi_core::VelocityConfig::AlwaysFull,
     );
 }
 
@@ -429,6 +450,7 @@ pub fn write_live_thru_preset_with_routes(
     message_filter: &midi_core::MessageFilter,
     transpose_semitones: i8,
     cc_map: &[midi_core::CcMapEntry],
+    velocity: &midi_core::VelocityConfig,
 ) {
     let input = if input.trim().is_empty() {
         "USB".to_string()
@@ -479,10 +501,12 @@ pub fn write_live_thru_preset_with_routes(
             .take(midi_core::MAX_CC_MAP)
             .copied()
             .collect(),
-        velocity: if full_vel {
-            midi_core::VelocityConfig::AlwaysFull
-        } else {
-            midi_core::VelocityConfig::PassThrough
+        // Prefer explicit velocity config; fall back to FULL VEL flag for older callers.
+        velocity: match velocity {
+            midi_core::VelocityConfig::PassThrough if full_vel => {
+                midi_core::VelocityConfig::AlwaysFull
+            }
+            other => other.clone(),
         },
     };
     let path = crate::paths::data_root().join("thru-preset.json");
@@ -544,6 +568,7 @@ pub fn map_thru_on() -> (String, Vec<String>) {
             &load_selected_message_filter(),
             load_selected_transpose(),
             &load_selected_cc_map(),
+            &load_selected_velocity(),
         );
         let preset = thru_preset_path();
         if !preset.is_file() {

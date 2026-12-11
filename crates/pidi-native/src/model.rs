@@ -661,6 +661,8 @@ pub struct NativeModel {
     pub cc_learn_armed: bool,
     /// Selected CC rule index for delete.
     pub cc_map_selected: usize,
+    /// Velocity transform beyond FULL VEL (clamp / soft / hard curves).
+    pub velocity_config: midi_core::VelocityConfig,
     pub pads_out: OutMode,
     pub clip_quantize: ClipQuantize,
     pub song_out: OutMode,
@@ -1206,6 +1208,7 @@ impl NativeModel {
             probe: false,
             power_warn: false,
             full_vel: true,
+            velocity_config: midi_core::VelocityConfig::AlwaysFull,
             scale_lock: 0,
             kaoss_y_bend: jambox_core::DEFAULT_Y_BEND_SEMIS,
             kaoss_y_vel: (jambox_core::DEFAULT_Y_VEL_MIN, jambox_core::DEFAULT_Y_VEL_MAX),
@@ -2901,6 +2904,7 @@ impl NativeModel {
             outbox.full_vel(self.full_vel);
             outbox.transpose(self.transpose_semitones);
             outbox.cc_map(&self.cc_map);
+            outbox.velocity_config(&self.velocity_config);
             self.push_scale_lock(outbox);
             self.push_kaoss_y_range(outbox);
             self.send_midi_assign(outbox);
@@ -3869,6 +3873,23 @@ impl NativeModel {
         self.message_filter = s.message_filter.clone();
         self.transpose_semitones = s.transpose_semitones.clamp(-24, 24);
         self.cc_map = s.cc_map.clone();
+        self.velocity_config = s.velocity_config.clone();
+        self.full_vel = matches!(
+            self.velocity_config,
+            midi_core::VelocityConfig::AlwaysFull
+        ) || (s.full_velocity
+            && matches!(
+                self.velocity_config,
+                midi_core::VelocityConfig::PassThrough
+            ));
+        if s.full_velocity
+            && matches!(
+                self.velocity_config,
+                midi_core::VelocityConfig::PassThrough
+            )
+        {
+            self.velocity_config = midi_core::VelocityConfig::AlwaysFull;
+        }
         self.scale_lock = s.scale_lock % jambox_core::KAOSS_SCALES.len() as u8;
         let (b, lo, hi) =
             jambox_core::clamp_y_range(s.kaoss_y_bend, s.kaoss_y_vel_min, s.kaoss_y_vel_max);
@@ -3942,6 +3963,7 @@ impl NativeModel {
         outbox.full_vel(self.full_vel);
         outbox.transpose(self.transpose_semitones);
         outbox.cc_map(&self.cc_map);
+        outbox.velocity_config(&self.velocity_config);
         self.push_scale_lock(outbox);
         self.push_kaoss_y_range(outbox);
         self.send_midi_assign(outbox);
@@ -4107,6 +4129,7 @@ impl NativeModel {
             message_filter: self.message_filter.clone(),
             transpose_semitones: self.transpose_semitones,
             cc_map: self.cc_map.clone(),
+            velocity_config: self.velocity_config.clone(),
             scale_lock: self.scale_lock,
             kaoss_y_bend: self.kaoss_y_bend,
             kaoss_y_vel_min: self.kaoss_y_vel.0,
@@ -4696,6 +4719,7 @@ impl NativeModel {
             "message_filter": self.message_filter,
             "transpose_semitones": self.transpose_semitones,
             "cc_map": self.cc_map,
+            "velocity": self.velocity_config,
         });
         let _ = std::fs::write(path, body.to_string() + "\n");
     }
@@ -4740,6 +4764,7 @@ impl NativeModel {
             &self.message_filter,
             self.transpose_semitones,
             &self.cc_map,
+            &self.velocity_config,
         );
     }
 
@@ -5036,21 +5061,46 @@ impl NativeModel {
         }
     }
 
-    fn toggle_full_vel(&mut self, outbox: &mut Outbox) {
-        self.full_vel = !self.full_vel;
+    fn cycle_velocity_mode(&mut self, outbox: &mut Outbox) {
+        self.velocity_config = match &self.velocity_config {
+            midi_core::VelocityConfig::AlwaysFull => midi_core::VelocityConfig::PassThrough,
+            midi_core::VelocityConfig::PassThrough => midi_core::VelocityConfig::default_clamp(),
+            midi_core::VelocityConfig::Clamp { .. } => midi_core::VelocityConfig::soft_curve(),
+            midi_core::VelocityConfig::Curve { table }
+                if table.get(64).copied().unwrap_or(64) < 64 =>
+            {
+                midi_core::VelocityConfig::hard_curve()
+            }
+            midi_core::VelocityConfig::Curve { .. } => midi_core::VelocityConfig::AlwaysFull,
+        };
+        self.full_vel = matches!(
+            self.velocity_config,
+            midi_core::VelocityConfig::AlwaysFull
+        );
         outbox.full_vel(self.full_vel);
+        outbox.velocity_config(&self.velocity_config);
         self.write_midi_ports_file();
         self.write_thru_preset_now();
-        self.status_line = if self.full_vel {
-            "FULL VEL ON — all MPK notes at 127".into()
-        } else {
-            "FULL VEL OFF — MPK velocity".into()
+        self.status_line = match &self.velocity_config {
+            midi_core::VelocityConfig::AlwaysFull => "FULL VEL".into(),
+            midi_core::VelocityConfig::PassThrough => "VEL pass".into(),
+            midi_core::VelocityConfig::Clamp { floor, ceiling } => {
+                format!("VEL clamp {floor}–{ceiling}")
+            }
+            midi_core::VelocityConfig::Curve { table }
+                if table.get(64).copied().unwrap_or(64) < 64 =>
+            {
+                "VEL soft".into()
+            }
+            midi_core::VelocityConfig::Curve { .. } => "VEL hard".into(),
         };
-        self.push_log(format!(
-            "Full velocity → {}",
-            if self.full_vel { "ON" } else { "OFF" }
-        ));
+        self.push_log(self.status_line.clone());
         self.mark_dirty();
+    }
+
+    fn toggle_full_vel(&mut self, outbox: &mut Outbox) {
+        // Cycle FULL → pass → clamp → soft → hard → FULL.
+        self.cycle_velocity_mode(outbox);
     }
 
     fn test_midi_out(&mut self, outbox: &mut Outbox) {

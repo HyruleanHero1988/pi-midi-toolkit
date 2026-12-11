@@ -251,6 +251,32 @@ impl VelocityConfig {
             Self::Curve { table } => table.get(v as usize).copied().unwrap_or(v) & 0x7f,
         }
     }
+
+    /// Soft feel: quiet hits stay quieter (x² / 127).
+    pub fn soft_curve() -> Self {
+        let mut table = vec![0u8; 128];
+        for i in 1..128u16 {
+            table[i as usize] = ((i * i) / 127) as u8;
+        }
+        Self::Curve { table }
+    }
+
+    /// Hard feel: quiet hits jump up (√(x/127)×127).
+    pub fn hard_curve() -> Self {
+        let mut table = vec![0u8; 128];
+        for i in 1..128u16 {
+            let t = (i as f32 / 127.0).sqrt() * 127.0;
+            table[i as usize] = t.round().clamp(0.0, 127.0) as u8;
+        }
+        Self::Curve { table }
+    }
+
+    pub fn default_clamp() -> Self {
+        Self::Clamp {
+            floor: 40,
+            ceiling: 110,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

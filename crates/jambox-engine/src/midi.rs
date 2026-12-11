@@ -88,6 +88,8 @@ pub struct MidiMap {
     transpose_held: [AtomicU8; 16 * 128],
     /// Live CC remap table (mirrors midi-core preset cc_map).
     cc_map: Mutex<Vec<midi_core::CcMapEntry>>,
+    /// Live velocity runtime (pass / full / clamp / curve).
+    velocity: Mutex<midi_core::VelocityRuntime>,
     /// Scale mode: snap keybed notes into `scale_mask` above `scale_root`.
     scale_on: AtomicBool,
     scale_root: AtomicU8,
@@ -136,6 +138,9 @@ impl Default for MidiMap {
             transpose_semitones: AtomicI8::new(0),
             transpose_held: std::array::from_fn(|_| AtomicU8::new(0xff)),
             cc_map: Mutex::new(Vec::new()),
+            velocity: Mutex::new(midi_core::VelocityRuntime::from_config(
+                &midi_core::VelocityConfig::AlwaysFull,
+            )),
             scale_on: AtomicBool::new(false),
             scale_root: AtomicU8::new(0),
             scale_mask: AtomicU16::new(jambox_protocol::default_scale_mask()),
@@ -208,6 +213,17 @@ impl MidiMap {
 
     pub fn set_full_vel(&self, on: bool) {
         self.full_vel.store(on, Ordering::Relaxed);
+        if on {
+            self.set_velocity_mode("full", 0, 127);
+        } else {
+            // Keep a non-full mode if already set; otherwise pass-through.
+            let guard = self.velocity.lock().unwrap_or_else(|e| e.into_inner());
+            let is_full = matches!(*guard, midi_core::VelocityRuntime::AlwaysFull);
+            drop(guard);
+            if is_full {
+                self.set_velocity_mode("pass", 0, 127);
+            }
+        }
     }
 
     pub fn set_transpose(&self, semitones: i8) {
@@ -574,20 +590,50 @@ impl MidiMap {
         }
     }
 
+    pub fn set_velocity_mode(&self, mode: &str, floor: u8, ceiling: u8) {
+        let cfg = match mode {
+            "pass" => {
+                self.full_vel.store(false, Ordering::Relaxed);
+                midi_core::VelocityConfig::PassThrough
+            }
+            "clamp" => {
+                self.full_vel.store(false, Ordering::Relaxed);
+                midi_core::VelocityConfig::Clamp {
+                    floor: floor.min(127),
+                    ceiling: ceiling.min(127).max(floor.min(127)),
+                }
+            }
+            "soft" => {
+                self.full_vel.store(false, Ordering::Relaxed);
+                midi_core::VelocityConfig::soft_curve()
+            }
+            "hard" => {
+                self.full_vel.store(false, Ordering::Relaxed);
+                midi_core::VelocityConfig::hard_curve()
+            }
+            _ => {
+                self.full_vel.store(true, Ordering::Relaxed);
+                midi_core::VelocityConfig::AlwaysFull
+            }
+        };
+        let mut guard = self.velocity.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = midi_core::VelocityRuntime::from_config(&cfg);
+    }
+
     pub fn apply_velocity(&self, event: MidiEvent) -> MidiEvent {
-        if !self.full_vel() {
-            return event;
-        }
         match event {
             MidiEvent::NoteOn {
                 channel,
                 note,
                 velocity,
-            } if velocity > 0 => MidiEvent::NoteOn {
-                channel,
-                note,
-                velocity: 127,
-            },
+            } if velocity > 0 => {
+                let guard = self.velocity.lock().unwrap_or_else(|e| e.into_inner());
+                MidiEvent::NoteOn {
+                    channel,
+                    note,
+                    velocity: guard.map(velocity),
+                }
+            }
             other => other,
         }
     }
