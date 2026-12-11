@@ -1,0 +1,30 @@
+[package]
+name = "pidi-ui-slint-spike"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+description = "Comparison spike: home + FX + BACK in Slint (not the shipping UI)"
+rust-version = "1.88"
+
+[dependencies]
+slint = { version = "=1.12.1", default-features = false, features = [
+    "std",
+    "compat-1-2",
+    "backend-winit",
+    "renderer-software",
+] }
+
+[dev-dependencies]
+# Exact pin required; crate does not follow semver.
+i-slint-backend-testing = "=1.12.1"
+
+[build-dependencies]
+slint-build = "=1.12.1"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "pidi-ui-slint-spike"
+path = "src/main.rs"

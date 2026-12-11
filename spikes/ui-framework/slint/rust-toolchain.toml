@@ -1,0 +1,4 @@
+# Spike-only pin. Workspace crates stay on the environment default.
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]

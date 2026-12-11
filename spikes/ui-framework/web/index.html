@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no"
+    />
+    <title>PiDI UI spike — web</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div id="app">
+      <header class="topbar" id="topbar">
+        <button type="button" class="chrome" id="btn-back" aria-label="Back" disabled>
+          &lt;
+        </button>
+        <div class="brand">
+          <span class="brand-mark">PiDI</span>
+          <span class="page-title" id="page-title">HOME</span>
+        </div>
+        <div class="status">
+          <span id="preset-label">mock preset</span>
+          <div class="meter" title="engine peak">
+            <div class="meter-fill" id="peak-meter"></div>
+          </div>
+        </div>
+      </header>
+
+      <main id="page-home" class="page page-home" hidden>
+        <div class="home-scroll" id="home-scroll">
+          <div class="home-grid" id="home-grid"></div>
+        </div>
+      </main>
+
+      <main id="page-fx" class="page page-fx" hidden>
+        <p class="hint">Bus FX — one live slider wired to the engine.</p>
+        <label class="slider-row">
+          <span class="slider-name">Reverb size</span>
+          <input
+            id="slider-reverb"
+            type="range"
+            min="0"
+            max="1"
+            step="0.01"
+            value="0.45"
+          />
+          <span class="slider-value" id="slider-reverb-value">0.45</span>
+        </label>
+        <label class="slider-row">
+          <span class="slider-name">Delay time</span>
+          <input
+            id="slider-delay"
+            type="range"
+            min="0"
+            max="1"
+            step="0.01"
+            value="0.28"
+          />
+          <span class="slider-value" id="slider-delay-value">0.28</span>
+        </label>
+      </main>
+
+      <footer class="conn" id="conn">connecting…</footer>
+    </div>
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>

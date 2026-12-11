@@ -22,6 +22,8 @@ default-members = [
     "crates/pidi-tracks",
     "crates/pidi-native",
 ]
+# Throwaway UI-framework comparison; build from spikes/ui-framework/slint.
+exclude = ["spikes/ui-framework/slint"]
 
 [workspace.package]
 version = "0.1.0"
