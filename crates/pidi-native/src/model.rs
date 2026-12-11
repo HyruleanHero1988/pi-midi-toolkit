@@ -8673,7 +8673,8 @@ impl NativeModel {
             return;
         }
         self.remember_fm();
-        let amount = amount.clamp(0.25, 0.95);
+        // Match pack_fm_link / swipe mapping: full range 0.02..0.99.
+        let amount = amount.clamp(0.02, 0.99);
         self.fm_matrix[from][to] = amount;
         self.fm_user_live = false;
         self.fm_user_index = None;
@@ -8866,7 +8867,9 @@ impl NativeModel {
                 if self.fm_selected != from {
                     self.select_fm_op(from, outbox);
                 }
-                self.connect_fm(from, to, 0.7, outbox);
+                // Drag length sets the link amount (see Layout::fm_link_amount_from_drag).
+                let amount = self.layout.fm_link_amount_from_drag(dist);
+                self.connect_fm(from, to, amount, outbox);
                 return;
             }
         }
@@ -20087,11 +20090,13 @@ mod tests {
         out.take();
         let (ax, ay) = model.layout.fm_op_center(0);
         let (bx, by) = model.layout.fm_op_center(1);
+        let dist = ((bx - ax) as f32).hypot((by - ay) as f32);
+        let amount = model.layout.fm_link_amount_from_drag(dist);
         model.finger_down(1, ax, ay, &mut out);
         model.finger_move(1, bx, by, &mut out);
         model.finger_up(1, &mut out);
         let batch = out.take();
-        let packed = jambox_core::pack_fm_link(0, 1, 0.7);
+        let packed = jambox_core::pack_fm_link(0, 1, amount);
         assert!(
             batch.iter().any(|r| matches!(
                 r,
@@ -20100,7 +20105,7 @@ mod tests {
             )),
             "{batch:?}"
         );
-        assert!((model.fm_matrix[0][1] - 0.7).abs() < 0.05);
+        assert!((model.fm_matrix[0][1] - amount).abs() < 0.05);
         assert_eq!(model.fm_selected, 0);
 
         let clear = model.layout.fm_clear();
@@ -20112,6 +20117,56 @@ mod tests {
             Request::Synth { param, .. } if param == "fm_clear"
         )));
         assert_eq!(model.fm_matrix[0][1], 0.0);
+    }
+
+    #[test]
+    fn swipe_length_sets_fm_link_amount() {
+        let mut model = NativeModel::new();
+        let mut out = Outbox::new();
+        model.switch_mode(UiMode::Fm, &mut out);
+        out.take();
+        let clear = model.layout.fm_clear();
+        model.finger_down(9, clear.x + 4, clear.y + 4, &mut out);
+        model.finger_up(9, &mut out);
+        out.take();
+
+        let (ax, ay) = model.layout.fm_op_center(0);
+        let (bx, by) = model.layout.fm_op_center(1);
+        // Short swipe: release just inside B's hit pad (edge facing A), not at centre.
+        let reach = (Layout::FM_OP_RADIUS + 12) - 2;
+        let short_x = bx - reach; // A is left of B
+        let short_y = by;
+        assert_eq!(model.layout.fm_op_hit(short_x, short_y), Some(1));
+        let short_dist = ((short_x - ax) as f32).hypot((short_y - ay) as f32);
+        let short_amt = model.layout.fm_link_amount_from_drag(short_dist);
+        model.finger_down(1, ax, ay, &mut out);
+        model.finger_move(1, short_x, short_y, &mut out);
+        model.finger_up(1, &mut out);
+        assert!(
+            (model.fm_matrix[0][1] - short_amt).abs() < 0.05,
+            "short swipe amount {} vs {}",
+            model.fm_matrix[0][1],
+            short_amt
+        );
+
+        // Erase, then full centre-to-centre swipe → near-max amount.
+        model.finger_down(2, ax, ay, &mut out);
+        model.finger_move(2, short_x, short_y, &mut out);
+        model.finger_up(2, &mut out);
+        assert_eq!(model.fm_matrix[0][1], 0.0);
+        let full_amt = model
+            .layout
+            .fm_link_amount_from_drag(((bx - ax) as f32).hypot((by - ay) as f32));
+        model.finger_down(3, ax, ay, &mut out);
+        model.finger_move(3, bx, by, &mut out);
+        model.finger_up(3, &mut out);
+        assert!((model.fm_matrix[0][1] - full_amt).abs() < 0.05);
+        assert!(
+            full_amt > short_amt + 0.12,
+            "longer swipe must raise amount ({short_amt} → {full_amt})"
+        );
+        assert!(short_amt < 0.75, "edge-of-pad swipe stays below full, got {short_amt}");
+        assert!(full_amt >= 0.9, "neighbour-centre swipe saturates, got {full_amt}");
     }
 
     #[test]
@@ -20180,10 +20235,13 @@ mod tests {
         out.take();
         let (ax, ay) = model.layout.fm_op_center(0);
         let (bx, by) = model.layout.fm_op_center(1);
+        let amount = model
+            .layout
+            .fm_link_amount_from_drag(((bx - ax) as f32).hypot((by - ay) as f32));
         model.finger_down(1, ax, ay, &mut out);
         model.finger_move(1, bx, by, &mut out);
         model.finger_up(1, &mut out);
-        assert!((model.fm_matrix[0][1] - 0.7).abs() < 0.05);
+        assert!((model.fm_matrix[0][1] - amount).abs() < 0.05);
         model.finger_down(1, ax, ay, &mut out);
         model.finger_move(1, bx, by, &mut out);
         model.finger_up(1, &mut out);
@@ -20194,7 +20252,7 @@ mod tests {
         let undo = model.layout.fm_undo();
         model.finger_down(2, undo.x + 4, undo.y + 4, &mut out);
         model.finger_up(2, &mut out);
-        assert!((model.fm_matrix[0][1] - 0.7).abs() < 0.05);
+        assert!((model.fm_matrix[0][1] - amount).abs() < 0.05);
         let save = model.layout.fm_save();
         model.finger_down(3, save.x + 4, save.y + 4, &mut out);
         model.finger_up(3, &mut out);
@@ -20220,7 +20278,7 @@ mod tests {
         model.finger_down(8, user.x + 4, user.y + 4, &mut out);
         model.finger_up(8, &mut out);
         assert!(model.fm_user_live);
-        assert!((model.fm_matrix[0][1] - 0.7).abs() < 0.05);
+        assert!((model.fm_matrix[0][1] - amount).abs() < 0.05);
     }
 
     #[test]
@@ -20251,7 +20309,10 @@ mod tests {
             ring <= reach + 2.0,
             "ring {ring} should sit near op hit reach {reach}"
         );
-        let tap_x = ax + (ring as i32) - 4;
+        // Midway between disc body and ring so we stay outside the solid disc
+        // (`inner = radius+2`) while still inside the fat FmOp hit pad.
+        let inner = (Layout::FM_OP_RADIUS as f32) + 2.0;
+        let tap_x = ax + ((inner + ring) * 0.5) as i32;
         let tap_y = ay;
         assert!(
             model.layout.fm_op_hit(tap_x, tap_y) == Some(0),
@@ -20301,10 +20362,13 @@ mod tests {
         model.finger_up(9, &mut out);
         let (ax, ay) = model.layout.fm_op_center(0);
         let (bx, by) = model.layout.fm_op_center(1);
+        let amount = model
+            .layout
+            .fm_link_amount_from_drag(((bx - ax) as f32).hypot((by - ay) as f32));
         model.finger_down(1, ax, ay, &mut out);
         model.finger_move(1, bx, by, &mut out);
         model.finger_up(1, &mut out);
-        assert!((model.fm_matrix[0][1] - 0.7).abs() < 0.05);
+        assert!((model.fm_matrix[0][1] - amount).abs() < 0.05);
 
         // Peak of the stroked quadratic sits ~14px off the chord (control at +28).
         let mx = (ax + bx) / 2;
