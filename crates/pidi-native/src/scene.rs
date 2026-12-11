@@ -3452,18 +3452,20 @@ fn draw_fm(scene: &mut Scene, model: &NativeModel) {
     draw_fm_graph(scene, model);
     draw_fm_scope(scene, model);
 
-    const LABELS: [&str; Layout::FM_SLIDER_COUNT] = ["RATIO", "OUT", "FOLD", "ENV", "WIDE", "GLIDE"];
+    const LABELS: [&str; Layout::FM_SLIDER_COUNT] =
+        ["RATIO", "OUT", "FOLD", "SHAPE", "ENV", "WIDE", "GLIDE"];
     for index in 0..Layout::FM_SLIDER_COUNT {
         let col = layout.fm_slider(index);
         let value = match index {
-            4 => model.fm_width,
-            5 => model.fm_glide,
+            5 => model.fm_width,
+            6 => model.fm_glide,
             _ => model.fm_params[index],
         };
         let color = match index {
             2 => 0xfe8019,
-            4 => 0x83a598,
-            5 => 0xd3869b,
+            3 => 0xd65d0e,
+            5 => 0x83a598,
+            6 => 0xd3869b,
             _ => 0x8ec07c,
         };
         draw_column_slider(scene, col, LABELS[index], value, color, 1);
@@ -3529,7 +3531,8 @@ fn draw_fm_graph(scene: &mut Scene, model: &NativeModel) {
         let op = model.fm_ops[index];
         let heard = op.audio > 0.05;
         let selected = index == model.fm_selected;
-        let radius = (r + if selected { 4.0 } else { 0.0 } + op.fold * 4.0).min(extent - 5.0);
+        let waves = (op.fold + op.shape).min(1.0);
+        let radius = (r + if selected { 4.0 } else { 0.0 } + waves * 4.0).min(extent - 5.0);
         let color = jambox_core::OP_COLORS[index];
         if selected {
             scene.fill_disc(cx as f32, cy as f32, radius + 5.0, 0xfbf1c7);
@@ -6896,11 +6899,12 @@ mod tests {
         if extreme {
             // Longer than the 12-char editor limit: a session file can hold more.
             m.fm_patch_name = "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWW".into();
-            m.fm_params = [1.0, 1.0, 1.0, 1.0];
+            m.fm_params = [1.0, 1.0, 1.0, 1.0, 1.0];
             m.fm_width = 1.0;
             m.fm_selected = 5;
             for op in m.fm_ops.iter_mut() {
                 op.fold = 1.0;
+                op.shape = 1.0;
                 op.audio = 1.0;
             }
         }
@@ -6909,7 +6913,7 @@ mod tests {
 
     #[test]
     fn fm_screen_text_stays_in_its_box_and_never_overlaps() {
-        let labels = ["RATIO", "OUT", "FOLD", "ENV", "WIDE", "GLIDE"];
+        let labels = ["RATIO", "OUT", "FOLD", "SHAPE", "ENV", "WIDE", "GLIDE"];
         for style in [FontStyle::Retro, FontStyle::Smooth] {
             for (extreme, keys) in [(false, true), (true, true), (true, false), (false, false)] {
                 for clang in [0.0f32, 0.35, 0.75, 1.0] {
@@ -7019,7 +7023,7 @@ mod tests {
         for style in [FontStyle::Retro, FontStyle::Smooth] {
             let mut model = fm_model(style, false, true);
             let long = "W".repeat(40);
-            let patch = crate::session::FmUserPatch::from_six([[0.0; 5]; 6], [[0.0; 6]; 6]);
+            let patch = crate::session::FmUserPatch::from_six([[0.0; 6]; 6], [[0.0; 6]; 6]);
             model.fm_patches = vec![
                 crate::session::FmNamedPatch { name: long.clone(), patch },
                 crate::session::FmNamedPatch { name: "W".into(), patch },

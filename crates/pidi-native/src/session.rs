@@ -481,11 +481,21 @@ pub struct FmNamedPatch {
 }
 
 /// Saved draw-mode FM graph. Plain arrays so old sessions still load.
+///
+/// **Fold/shape split:** older files only have `fold`, which was the combined
+/// waveshaper. On load, missing `shape` means those `fold` values become
+/// **shape** and true fold is 0 (same sound). New saves write both fields:
+/// `fold` = true wavefolder, `shape` = sine→square.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct FmUserPatch {
     pub ratio: [f32; 4],
     pub audio: [f32; 4],
+    /// True wavefolder when [`Self::shape`] is present; otherwise the legacy
+    /// combined amount (migrated to shape on [`Self::to_six`]).
     pub fold: [f32; 4],
+    /// Sine→square shaper. Absent in pre-split sessions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape: Option<[f32; 4]>,
     pub env: [f32; 4],
     pub sustain: [f32; 4],
     pub matrix: [[f32; 4]; 4],
@@ -495,16 +505,25 @@ pub struct FmUserPatch {
     pub ext: Option<FmUserPatchExt>,
 }
 
-/// Ops E and F (`ratio, audio, fold, env, sustain` each) plus the 6×6 matrix.
+/// Ops E and F plus the 6×6 matrix.
+///
+/// `ops[i]` is `(ratio, audio, fold_or_legacy, env, sustain)`. When
+/// [`Self::shape`] is absent, `ops[i][2]` is the legacy combined amount
+/// (→ shape, fold=0). When present, `ops[i][2]` is true fold.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct FmUserPatchExt {
     pub ops: [[f32; 5]; 2],
     pub matrix: [[f32; 6]; 6],
+    /// E/F shape amounts. Absent → migrate `ops[*][2]` to shape.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape: Option<[f32; 2]>,
 }
 
 impl FmUserPatch {
     /// Build from six-op arrays. Always writes the legacy A–D view too.
-    pub fn from_six(ops: [[f32; 5]; 6], matrix: [[f32; 6]; 6]) -> Self {
+    ///
+    /// Each op row is `(ratio, audio, fold, shape, env, sustain)`.
+    pub fn from_six(ops: [[f32; 6]; 6], matrix: [[f32; 6]; 6]) -> Self {
         let mut m4 = [[0.0; 4]; 4];
         for (s, row) in m4.iter_mut().enumerate() {
             row.copy_from_slice(&matrix[s][..4]);
@@ -514,30 +533,64 @@ impl FmUserPatch {
             ratio: col(0),
             audio: col(1),
             fold: col(2),
-            env: col(3),
-            sustain: col(4),
+            shape: Some(col(3)),
+            env: col(4),
+            sustain: col(5),
             matrix: m4,
             ext: Some(FmUserPatchExt {
-                ops: [ops[4], ops[5]],
+                ops: [
+                    [ops[4][0], ops[4][1], ops[4][2], ops[4][4], ops[4][5]],
+                    [ops[5][0], ops[5][1], ops[5][2], ops[5][4], ops[5][5]],
+                ],
                 matrix,
+                shape: Some([ops[4][3], ops[5][3]]),
             }),
         }
     }
 
-    /// Six-op view: `(ratio, audio, fold, env, sustain)` per op and the 6×6
-    /// matrix. Legacy patches get silent, unlinked E/F (same sound as before).
-    pub fn to_six(&self) -> ([[f32; 5]; 6], [[f32; 6]; 6]) {
+    /// Resolve A–D true fold + shape, migrating legacy `fold`-only files.
+    pub fn resolved_fold_shape(&self) -> ([f32; 4], [f32; 4]) {
+        match self.shape {
+            Some(shape) => (self.fold, shape),
+            None => ([0.0; 4], self.fold),
+        }
+    }
+
+    /// Six-op view: `(ratio, audio, fold, shape, env, sustain)` per op and the
+    /// 6×6 matrix. Legacy patches get silent, unlinked E/F (same sound as
+    /// before); old `fold` loads as shape with fold=0.
+    pub fn to_six(&self) -> ([[f32; 6]; 6], [[f32; 6]; 6]) {
         // Spare E/F hold (sustain 1) so first OUT / drawn link is hearable.
-        let quiet = [0.15, 0.0, 0.0, 0.3, 1.0];
+        let quiet = [0.15, 0.0, 0.0, 0.0, 0.3, 1.0];
         let mut ops = [quiet; 6];
+        let (fold, shape) = self.resolved_fold_shape();
         for (i, op) in ops.iter_mut().take(4).enumerate() {
-            *op = [self.ratio[i], self.audio[i], self.fold[i], self.env[i], self.sustain[i]];
+            *op = [
+                self.ratio[i],
+                self.audio[i],
+                fold[i],
+                shape[i],
+                self.env[i],
+                self.sustain[i],
+            ];
         }
         let mut matrix = [[0.0; 6]; 6];
         match &self.ext {
             Some(ext) => {
-                ops[4] = ext.ops[0];
-                ops[5] = ext.ops[1];
+                let (ef_fold, ef_shape) = match ext.shape {
+                    Some(shape) => ([ext.ops[0][2], ext.ops[1][2]], shape),
+                    None => ([0.0, 0.0], [ext.ops[0][2], ext.ops[1][2]]),
+                };
+                for (slot, src) in [(4usize, 0usize), (5, 1)] {
+                    ops[slot] = [
+                        ext.ops[src][0],
+                        ext.ops[src][1],
+                        ef_fold[src],
+                        ef_shape[src],
+                        ext.ops[src][3],
+                        ext.ops[src][4],
+                    ];
+                }
                 matrix = ext.matrix;
             }
             None => {
@@ -806,29 +859,70 @@ mod tests {
             "matrix":[[0,0.5,0,0],[0,0,0,0],[0,0,0,0],[0,0,0.25,0]]}"#;
         let p: FmUserPatch = serde_json::from_str(json).unwrap();
         assert!(p.ext.is_none());
+        assert!(p.shape.is_none());
         let (ops, m) = p.to_six();
         assert_eq!(ops[3][0], 0.4);
         assert_eq!(ops[4][1], 0.0);
         assert_eq!(ops[5][1], 0.0);
-        assert_eq!(ops[4][4], 1.0, "spare E holds so OUT is hearable");
-        assert_eq!(ops[5][4], 1.0, "spare F holds so OUT is hearable");
+        // Row: ratio, audio, fold, shape, env, sustain
+        assert_eq!(ops[4][5], 1.0, "spare E holds so OUT is hearable");
+        assert_eq!(ops[5][5], 1.0, "spare F holds so OUT is hearable");
         assert_eq!(m[0][1], 0.5);
         assert_eq!(m[3][2], 0.25);
         assert!(m[4].iter().chain(m[5].iter()).all(|&v| v == 0.0));
     }
 
     #[test]
+    fn legacy_fold_field_loads_as_shape_with_fold_zero() {
+        let json = r#"{"ratio":[0.1,0.2,0.3,0.4],"audio":[1,0,0,0.5],"fold":[0.58,0.22,0,0.06],
+            "env":[0.3,0.3,0.3,0.3],"sustain":[1,1,1,1],
+            "matrix":[[0,0,0,0],[0,0,0,0],[0,0,0,0],[0,0,0,0]]}"#;
+        let p: FmUserPatch = serde_json::from_str(json).unwrap();
+        assert!(p.shape.is_none(), "pre-split files have no shape key");
+        let (fold, shape) = p.resolved_fold_shape();
+        assert_eq!(fold, [0.0; 4]);
+        assert_eq!(shape, [0.58, 0.22, 0.0, 0.06]);
+        let (ops, _) = p.to_six();
+        assert_eq!(ops[0][2], 0.0, "true fold");
+        assert_eq!(ops[0][3], 0.58, "legacy fold → shape");
+        assert_eq!(ops[1][3], 0.22);
+        assert_eq!(ops[3][3], 0.06);
+    }
+
+    #[test]
     fn six_op_fm_patch_round_trips_and_keeps_legacy_view() {
-        let mut ops = [[0.2, 0.0, 0.0, 0.3, 0.5]; 6];
-        ops[5] = [0.9, 0.7, 0.1, 0.2, 0.4];
+        let mut ops = [[0.2, 0.0, 0.0, 0.15, 0.3, 0.5]; 6];
+        ops[5] = [0.9, 0.7, 0.05, 0.1, 0.2, 0.4];
         let mut m = [[0.0; 6]; 6];
         m[5][3] = 0.6;
         m[1][0] = 0.3;
         let p = FmUserPatch::from_six(ops, m);
         assert_eq!(p.matrix[1][0], 0.3, "old apps still see the A–D wiring");
+        assert_eq!(p.shape, Some([0.15, 0.15, 0.15, 0.15]));
+        assert_eq!(p.fold, [0.0, 0.0, 0.0, 0.0]);
         let json = serde_json::to_string(&p).unwrap();
+        assert!(json.contains("\"shape\""), "new saves must write shape");
         let back: FmUserPatch = serde_json::from_str(&json).unwrap();
         assert_eq!(back.to_six(), (ops, m));
+    }
+
+    #[test]
+    fn ext_legacy_fold_slot_migrates_to_shape_for_e_f() {
+        let json = r#"{
+            "ratio":[0,0,0,0],"audio":[0,0,0,0],"fold":[0,0,0,0],
+            "env":[0.3,0.3,0.3,0.3],"sustain":[1,1,1,1],
+            "matrix":[[0,0,0,0],[0,0,0,0],[0,0,0,0],[0,0,0,0]],
+            "ext":{"ops":[[0.4,0.2,0.55,0.3,0.8],[0.5,0.1,0.33,0.2,0.7]],
+                   "matrix":[[0,0,0,0,0,0],[0,0,0,0,0,0],[0,0,0,0,0,0],
+                             [0,0,0,0,0,0],[0,0,0,0,0,0],[0,0,0,0,0,0]]}
+        }"#;
+        let p: FmUserPatch = serde_json::from_str(json).unwrap();
+        assert!(p.ext.as_ref().unwrap().shape.is_none());
+        let (ops, _) = p.to_six();
+        assert_eq!(ops[4][2], 0.0);
+        assert_eq!(ops[4][3], 0.55);
+        assert_eq!(ops[5][2], 0.0);
+        assert_eq!(ops[5][3], 0.33);
     }
 
     #[test]

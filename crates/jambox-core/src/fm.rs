@@ -1,11 +1,17 @@
 //! Six-operator FM playground (DX7-sized), patched by drawing.
 //!
 //! Inspired by LOVE Synthesizers FIRST LOVE: you swipe one operator into
-//! another instead of filling in a DX7 matrix. Each operator is a sine that
-//! can fold toward a square, and a 6×6 amount matrix (including self = feedback)
-//! is the algorithm — any DX7 algorithm can be drawn, plus ones it can't do.
-//! Operators E and F were added later; the stock recipes leave them silent so
-//! older patches sound the same.
+//! another instead of filling in a DX7 matrix. Each operator is a sine with
+//! separate **fold** (true wavefolder) and **shape** (sine→square) controls,
+//! applied **fold then shape** before the sample modulates. A 6×6 amount matrix
+//! (including self = feedback) is the algorithm — any DX7 algorithm can be
+//! drawn, plus ones it can't do. Operators E and F were added later; the stock
+//! recipes leave them silent so older patches sound the same.
+//!
+//! Pre-split patches had a single `fold` that mixed both stages. On load that
+//! value becomes **shape** and true fold defaults to 0, so existing recipes and
+//! sessions keep their sound. The bright MIDI knob maps to **shape** for the
+//! same reason.
 //!
 //! Bounded for the Pi 2: 8 voices, sine table lookup, no allocation after
 //! [`FmSynth::new`].
@@ -65,7 +71,7 @@ pub const FM_RECIPES: [FmRecipe; FM_RECIPE_COUNT] = [
     FmRecipe {
         id: "bass",
         label: "BASS",
-        hint: "A bites itself and D. Fold A for more growl.",
+        hint: "A bites itself and D. Shape A for more growl.",
         title: "Bass",
     },
     FmRecipe {
@@ -163,8 +169,11 @@ pub struct FmOpParams {
     pub ratio: f32,
     /// Mix into the heard output.
     pub audio: f32,
-    /// 0 = sine, 1 = folded / pushed toward square.
+    /// True wavefolder amount (0 = off). Applied before [`Self::shape`].
     pub fold: f32,
+    /// Sine→square shaper (0 = sine). Holds the pre-split combined "fold"
+    /// algorithm so legacy patches sound the same when [`Self::fold`] is 0.
+    pub shape: f32,
     /// 0 = snappy times, 1 = slow open.
     pub env: f32,
     /// Level held after the strike, while the key is down. 0 = dies even if held.
@@ -177,6 +186,7 @@ impl Default for FmOpParams {
             ratio: 0.15,
             audio: 0.0,
             fold: 0.0,
+            shape: 0.0,
             env: 0.35,
             sustain: 1.0,
         }
@@ -184,6 +194,25 @@ impl Default for FmOpParams {
 }
 
 impl FmOpParams {
+    /// Build from a pre-split five-field op: the old combined `fold` becomes
+    /// [`Self::shape`], and true [`Self::fold`] is 0 (sonic-compatible load).
+    pub fn from_legacy_fold(
+        ratio: f32,
+        audio: f32,
+        legacy_fold: f32,
+        env: f32,
+        sustain: f32,
+    ) -> Self {
+        Self {
+            ratio,
+            audio,
+            fold: 0.0,
+            shape: legacy_fold.clamp(0.0, 1.0),
+            env,
+            sustain: sustain.clamp(0.0, 1.0),
+        }
+    }
+
     fn attack_sec(self) -> f32 {
         0.002 * (0.50 / 0.002_f32).powf(self.env.clamp(0.0, 1.0))
     }
@@ -210,14 +239,9 @@ impl Default for FmPatch {
     }
 }
 
-fn op(ratio: f32, audio: f32, fold: f32, env: f32, sustain: f32) -> FmOpParams {
-    FmOpParams {
-        ratio,
-        audio,
-        fold,
-        env,
-        sustain: sustain.clamp(0.0, 1.0),
-    }
+/// Recipe helper: `legacy_fold` is the pre-split combined amount → stored as shape.
+fn op(ratio: f32, audio: f32, legacy_fold: f32, env: f32, sustain: f32) -> FmOpParams {
+    FmOpParams::from_legacy_fold(ratio, audio, legacy_fold, env, sustain)
 }
 
 fn quiet(ratio: f32) -> FmOpParams {
@@ -548,6 +572,10 @@ impl FmSynth {
         self.patch.ops[self.selected].fold = unit.clamp(0.0, 1.0);
     }
 
+    pub fn set_op_shape(&mut self, unit: f32) {
+        self.patch.ops[self.selected].shape = unit.clamp(0.0, 1.0);
+    }
+
     pub fn set_op_env(&mut self, unit: f32) {
         self.patch.ops[self.selected].env = unit.clamp(0.0, 1.0);
     }
@@ -556,9 +584,9 @@ impl FmSynth {
         self.patch.ops[self.selected].sustain = unit.clamp(0.0, 1.0);
     }
 
-    /// MIDI knobs: bright=fold, clang=ratio, hit=env, tail=audio of the selected op.
+    /// MIDI knobs: bright=shape (legacy fold), clang=ratio, hit=env, tail=audio.
     pub fn set_bright(&mut self, unit: f32) {
-        self.set_op_fold(unit);
+        self.set_op_shape(unit);
     }
     pub fn set_clang(&mut self, unit: f32) {
         self.set_op_ratio(unit);
@@ -972,7 +1000,7 @@ impl FmSynth {
                     );
                     let mod_phase = phase_mod(&prev, &patch.matrix, i) * vel_mod;
                     let s = sine_at(&self.sine, v.phase[i] + mod_phase);
-                    let wave = waveshape(s, patch.ops[i].fold);
+                    let wave = waveshape(s, patch.ops[i].fold, patch.ops[i].shape);
                     v.last[i] = wave * v.amp[i];
                     mix += v.last[i] * patch.ops[i].audio;
                     v.phase[i] += inc[i] * scale * pitch_ratio;
@@ -1054,7 +1082,7 @@ impl FmSynth {
                 for i in 0..FM_OP_COUNT {
                     let mod_phase = phase_mod(&prev, &patch.matrix, i);
                     let s = sine_at(&sine, phase[i] + mod_phase);
-                    last[i] = waveshape(s, patch.ops[i].fold) * level[i];
+                    last[i] = waveshape(s, patch.ops[i].fold, patch.ops[i].shape) * level[i];
                     mix += last[i] * patch.ops[i].audio;
                     phase[i] += inc[i];
                     if phase[i] >= size {
@@ -1165,16 +1193,33 @@ fn sine_at(table: &[f32; SINE_SIZE], phase: f32) -> f32 {
     a + (b - a) * frac
 }
 
-/// Sine → wavefold → pushed square. FIRST LOVE's operator shaper, cheaply.
+/// True wavefolder (sin fold). `fold` 0 leaves the sample unchanged.
 #[inline]
-fn waveshape(s: f32, fold: f32) -> f32 {
+fn apply_fold(s: f32, fold: f32) -> f32 {
     let fold = fold.clamp(0.0, 1.0);
     if fold < 0.01 {
         return s;
     }
-    let folded = (s * (1.0 + fold * 3.4)).sin();
-    let driven = (s * (1.0 + fold * 7.0)).tanh();
-    folded * (1.0 - 0.5 * fold) + driven * (0.5 * fold)
+    (s * (1.0 + fold * 3.4)).sin()
+}
+
+/// Pre-split combined operator shaper (sin-fold blend toward tanh square).
+/// Kept as the **shape** stage so `fold=0, shape=legacy` matches old patches.
+#[inline]
+pub fn legacy_combined_waveshape(s: f32, amount: f32) -> f32 {
+    let amount = amount.clamp(0.0, 1.0);
+    if amount < 0.01 {
+        return s;
+    }
+    let folded = (s * (1.0 + amount * 3.4)).sin();
+    let driven = (s * (1.0 + amount * 7.0)).tanh();
+    folded * (1.0 - 0.5 * amount) + driven * (0.5 * amount)
+}
+
+/// Operator waveshape: true fold, then shape. Order is fold → shape.
+#[inline]
+fn waveshape(s: f32, fold: f32, shape: f32) -> f32 {
+    legacy_combined_waveshape(apply_fold(s, fold), shape)
 }
 
 #[inline]
@@ -1448,8 +1493,139 @@ mod tests {
     fn growl_self_link_is_feedback() {
         let p = fm_recipe_patch(7);
         assert!(p.matrix[0][0] > 0.5);
-        assert!(p.ops[0].fold > 0.4);
+        assert!(p.ops[0].fold.abs() < 1e-6, "true fold defaults 0 after split");
+        assert!(p.ops[0].shape > 0.4, "legacy fold lives in shape");
         assert!(p.matrix[1][3] > 0.2);
+    }
+
+    #[test]
+    fn legacy_fold_migrates_to_shape_with_fold_zero() {
+        let op = FmOpParams::from_legacy_fold(0.2, 0.5, 0.58, 0.3, 0.9);
+        assert!((op.fold - 0.0).abs() < 1e-6);
+        assert!((op.shape - 0.58).abs() < 1e-6);
+        assert!((op.ratio - 0.2).abs() < 1e-6);
+        assert!((op.audio - 0.5).abs() < 1e-6);
+        assert!((op.env - 0.3).abs() < 1e-6);
+        assert!((op.sustain - 0.9).abs() < 1e-6);
+    }
+
+    #[test]
+    fn shape_alone_matches_pre_split_fold_waveshape() {
+        for &s in &[-1.0f32, -0.7, -0.3, 0.0, 0.25, 0.6, 0.95, 1.0] {
+            for &amount in &[0.0f32, 0.01, 0.06, 0.22, 0.48, 0.58, 0.85, 1.0] {
+                let legacy = legacy_combined_waveshape(s, amount);
+                let split = waveshape(s, 0.0, amount);
+                assert!(
+                    (legacy - split).abs() < 1e-6,
+                    "fold=0 shape={amount} must equal legacy fold at s={s}: {legacy} vs {split}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn recipes_keep_legacy_fold_amounts_in_shape() {
+        // Hard-coded pre-split fold values from the recipe table.
+        let expected: &[(usize, usize, f32)] = &[
+            (0, 0, 0.06), // bell A
+            (2, 0, 0.48), // bass A
+            (2, 3, 0.10), // bass D
+            (6, 0, 0.18), // pluck A
+            (7, 0, 0.58), // growl A
+            (7, 1, 0.22), // growl B
+            (7, 3, 0.06), // growl D
+        ];
+        for &(recipe, op_i, legacy) in expected {
+            let p = fm_recipe_patch(recipe);
+            assert!(
+                p.ops[op_i].fold.abs() < 1e-6,
+                "recipe {recipe} op {op_i}: fold must be 0"
+            );
+            assert!(
+                (p.ops[op_i].shape - legacy).abs() < 1e-6,
+                "recipe {recipe} op {op_i}: shape want {legacy} got {}",
+                p.ops[op_i].shape
+            );
+        }
+    }
+
+    #[test]
+    fn recipe_previews_match_legacy_combined_fold() {
+        // Sonic compat: current recipes (shape=old fold, fold=0) must match a
+        // patch that still ran the pre-split waveshape on the old fold field.
+        for recipe in 0..FM_RECIPE_COUNT {
+            let modern = fm_recipe_patch(recipe);
+            let mut legacy_patch = modern;
+            for op in legacy_patch.ops.iter_mut() {
+                // Simulate pre-split: single fold field held today's shape value.
+                op.fold = op.shape;
+                op.shape = 0.0;
+            }
+            // Re-run modern waveshape path by restoring shape and zeroing fold —
+            // already true for `modern`. Compare against applying legacy_combined
+            // via a hand-rolled preview that uses fold as the only amount.
+            let mut a = [0.0f32; 128];
+            let mut b = [0.0f32; 128];
+            FmSynth::preview_cycle(modern, &mut a);
+            preview_cycle_legacy_fold(legacy_patch, &mut b);
+            let diff: f32 = a
+                .iter()
+                .zip(b.iter())
+                .map(|(x, y)| (x - y).abs())
+                .sum();
+            assert!(
+                diff < 1e-3,
+                "recipe {recipe} preview diverged from legacy fold waveshape, diff={diff}"
+            );
+        }
+    }
+
+    /// Like [`FmSynth::preview_cycle`] but waveshapes with the pre-split single
+    /// `fold` field only (ignores `shape`). Used for sonic-compat tests.
+    fn preview_cycle_legacy_fold(patch: FmPatch, out: &mut [f32]) {
+        const OVERSAMPLE: usize = 8;
+        if out.is_empty() {
+            return;
+        }
+        let steps = out.len() * OVERSAMPLE;
+        let mut sine = [0.0f32; SINE_SIZE];
+        let tau = std::f32::consts::TAU;
+        for (i, sample) in sine.iter_mut().enumerate() {
+            *sample = (i as f32 * tau / SINE_SIZE as f32).sin();
+        }
+        let size = SINE_SIZE as f32;
+        let mut inc = [0.0f32; FM_OP_COUNT];
+        let mut level = [0.0f32; FM_OP_COUNT];
+        for i in 0..FM_OP_COUNT {
+            inc[i] = clang_ratio(patch.ops[i].ratio) * size / steps as f32;
+            level[i] = patch.ops[i].sustain.clamp(0.0, 1.0);
+        }
+        let mut phase = [0.0f32; FM_OP_COUNT];
+        let mut last = [0.0f32; FM_OP_COUNT];
+        for pass in 0..2 {
+            for step in 0..steps {
+                let mut mix = 0.0f32;
+                let prev = last;
+                for i in 0..FM_OP_COUNT {
+                    let mod_phase = phase_mod(&prev, &patch.matrix, i);
+                    let s = sine_at(&sine, phase[i] + mod_phase);
+                    last[i] = legacy_combined_waveshape(s, patch.ops[i].fold) * level[i];
+                    mix += last[i] * patch.ops[i].audio;
+                    phase[i] += inc[i];
+                    if phase[i] >= size {
+                        phase[i] -= size * (phase[i] / size).floor();
+                    }
+                }
+                if pass == 1 && step % OVERSAMPLE == 0 {
+                    out[step / OVERSAMPLE] = mix * 0.72;
+                }
+            }
+        }
+        let peak = out.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        if peak > 0.95 {
+            let gain = 0.95 / peak;
+            out.iter_mut().for_each(|v| *v *= gain);
+        }
     }
 
     #[test]
