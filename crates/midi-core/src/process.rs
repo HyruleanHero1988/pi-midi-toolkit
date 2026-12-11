@@ -3,7 +3,7 @@
 //! Built once from a preset; after that, [`process_event`] does no heap allocation.
 
 use crate::event::MidiEvent;
-use crate::preset::{CcMapEntry, ChannelMapMode, EnginePreset, VelocityConfig};
+use crate::preset::{CcMapEntry, ChannelMapMode, EnginePreset, MessageFilter, VelocityConfig};
 
 /// Max events one input can expand into (one per MIDI channel on fan-out).
 pub const MAX_OUT: usize = 16;
@@ -119,6 +119,7 @@ impl VelocityRuntime {
 /// Fixed processor chain built from a preset (owned copy for RT use).
 #[derive(Debug, Clone)]
 pub struct ProcessorChain {
+    message_filter: MessageFilter,
     channel_map: ChannelMapMode,
     cc_map: [CcMapEntry; MAX_CC_MAP],
     cc_len: usize,
@@ -136,6 +137,7 @@ impl ProcessorChain {
         let n = preset.cc_map.len().min(MAX_CC_MAP);
         cc_map[..n].clone_from_slice(&preset.cc_map[..n]);
         Self {
+            message_filter: preset.message_filter.clone(),
             channel_map: preset.channel_map.clone(),
             cc_map,
             cc_len: n,
@@ -145,6 +147,7 @@ impl ProcessorChain {
 
     pub fn identity() -> Self {
         Self {
+            message_filter: MessageFilter::default(),
             channel_map: ChannelMapMode::Identity,
             cc_map: [CcMapEntry {
                 in_channel: 0,
@@ -155,6 +158,11 @@ impl ProcessorChain {
             cc_len: 0,
             velocity: VelocityRuntime::PassThrough,
         }
+    }
+
+    #[inline]
+    pub fn message_filter(&self) -> &MessageFilter {
+        &self.message_filter
     }
 
     #[inline]
@@ -173,8 +181,11 @@ impl ProcessorChain {
     }
 }
 
-/// Apply channel remap → CC remap → velocity. One input may expand to many outs.
+/// Apply message filter → channel remap → CC remap → velocity.
 pub fn process_event(chain: &ProcessorChain, event: MidiEvent) -> ProcessOutput {
+    if !chain.message_filter.allows_event(event) {
+        return ProcessOutput::empty();
+    }
     let mut out = ProcessOutput::empty();
     match event {
         MidiEvent::ControlChange {
@@ -248,6 +259,7 @@ mod tests {
             },
             routes: Vec::new(),
             channel_map,
+            message_filter: MessageFilter::default(),
             cc_map,
             velocity,
         })
@@ -515,6 +527,96 @@ mod tests {
                 velocity: 0,
             }]
         );
+    }
+
+    #[test]
+    fn filter_blocks_cc_passes_notes() {
+        let mut filter = MessageFilter::default();
+        filter.control_change = false;
+        let c = ProcessorChain::from_preset(&EnginePreset {
+            name: "test".into(),
+            ports: PortsConfig {
+                input: "in".into(),
+                output: "out".into(),
+            },
+            routes: Vec::new(),
+            channel_map: ChannelMapMode::Identity,
+            message_filter: filter,
+            cc_map: vec![],
+            velocity: VelocityConfig::PassThrough,
+        });
+        assert!(process_event(
+            &c,
+            MidiEvent::ControlChange {
+                channel: 0,
+                controller: 1,
+                value: 64,
+            }
+        )
+        .is_empty());
+        assert_eq!(
+            process_event(
+                &c,
+                MidiEvent::NoteOn {
+                    channel: 0,
+                    note: 60,
+                    velocity: 80,
+                }
+            )
+            .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn filter_channel_mask() {
+        let mut filter = MessageFilter::default();
+        filter.channel_mask = 0b11; // ch 1–2 only (0 and 1)
+        let c = ProcessorChain::from_preset(&EnginePreset {
+            name: "test".into(),
+            ports: PortsConfig {
+                input: "in".into(),
+                output: "out".into(),
+            },
+            routes: Vec::new(),
+            channel_map: ChannelMapMode::Identity,
+            message_filter: filter,
+            cc_map: vec![],
+            velocity: VelocityConfig::PassThrough,
+        });
+        assert_eq!(
+            process_event(
+                &c,
+                MidiEvent::NoteOn {
+                    channel: 1,
+                    note: 60,
+                    velocity: 80,
+                }
+            )
+            .len(),
+            1
+        );
+        assert!(process_event(
+            &c,
+            MidiEvent::NoteOn {
+                channel: 2,
+                note: 60,
+                velocity: 80,
+            }
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn filter_raw_clock_and_sysex() {
+        let mut filter = MessageFilter::default();
+        filter.clock_transport = false;
+        filter.sysex = false;
+        assert!(!filter.allows_raw(&[0xf8]));
+        assert!(!filter.allows_raw(&[0xfa]));
+        assert!(!filter.allows_raw(&[0xf0, 0x00, 0xf7]));
+        filter.clock_transport = true;
+        assert!(filter.allows_raw(&[0xf8]));
     }
 
     #[test]

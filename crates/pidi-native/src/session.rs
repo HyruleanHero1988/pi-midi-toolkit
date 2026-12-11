@@ -410,6 +410,9 @@ pub struct SessionState {
     /// Force keyboard note-ons to velocity 127. Missing in old sessions → on.
     #[serde(default = "default_full_velocity")]
     pub full_velocity: bool,
+    /// Thru message type/channel filter. Missing → pass everything.
+    #[serde(default)]
+    pub message_filter: midi_core::MessageFilter,
     /// Scale mode: `KAOSS_SCALES` index the keybed snaps to (0 = OFF). Root is
     /// the Chords song key. Missing in old sessions → off.
     #[serde(default)]
@@ -754,6 +757,7 @@ impl Default for SessionState {
             power_warn: false,
             wifi_usb_hold: false,
             full_velocity: default_full_velocity(),
+            message_filter: midi_core::MessageFilter::default(),
             scale_lock: 0,
             kaoss_y_bend: default_kaoss_y_bend(),
             kaoss_y_vel_min: default_kaoss_y_vel_min(),

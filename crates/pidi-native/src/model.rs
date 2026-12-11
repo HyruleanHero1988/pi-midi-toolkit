@@ -647,6 +647,10 @@ pub struct NativeModel {
     pub channel_map_bits: [u16; 16],
     /// When set, MAP is picking outputs for this input channel (0–15).
     pub map_out_edit: Option<u8>,
+    /// MAP filter subpage (type chips + channel mask) replaces the channel grid.
+    pub map_filter_open: bool,
+    /// Thru / route message filter (type + channel include).
+    pub message_filter: midi_core::MessageFilter,
     pub pads_out: OutMode,
     pub clip_quantize: ClipQuantize,
     pub song_out: OutMode,
@@ -1098,6 +1102,8 @@ impl NativeModel {
             last_midi_activity: String::new(),
             channel_map_bits: [0; 16],
             map_out_edit: None,
+            map_filter_open: false,
+            message_filter: midi_core::MessageFilter::default(),
             pads_out: OutMode::Both,
             clip_quantize: ClipQuantize::Bar,
             song_out: OutMode::Both,
@@ -3843,6 +3849,7 @@ impl NativeModel {
         self.power_warn = s.power_warn;
         self.wifi_usb_hold = s.wifi_usb_hold;
         self.full_vel = s.full_velocity;
+        self.message_filter = s.message_filter.clone();
         self.scale_lock = s.scale_lock % jambox_core::KAOSS_SCALES.len() as u8;
         let (b, lo, hi) =
             jambox_core::clamp_y_range(s.kaoss_y_bend, s.kaoss_y_vel_min, s.kaoss_y_vel_max);
@@ -4076,6 +4083,7 @@ impl NativeModel {
             power_warn: self.power_warn,
             wifi_usb_hold: self.wifi_usb_hold,
             full_velocity: self.full_vel,
+            message_filter: self.message_filter.clone(),
             scale_lock: self.scale_lock,
             kaoss_y_bend: self.kaoss_y_bend,
             kaoss_y_vel_min: self.kaoss_y_vel.0,
@@ -4623,6 +4631,7 @@ impl NativeModel {
             "channel_map": self.channel_map_bits,
             "full_velocity": self.full_vel,
             "routes": self.midi_routes,
+            "message_filter": self.message_filter,
         });
         let _ = std::fs::write(path, body.to_string() + "\n");
     }
@@ -4664,6 +4673,7 @@ impl NativeModel {
             self.channel_map_bits,
             self.full_vel,
             &self.midi_routes,
+            &self.message_filter,
         );
     }
 
@@ -5307,6 +5317,14 @@ impl NativeModel {
         } else if self.mode == UiMode::Seq {
             self.layout
                 .hit_seq(px, py, self.seq.backbone_grid_allowed())
+        } else if self.mode == UiMode::Map {
+            let base = self.layout.hit(self.mode, px, py);
+            match base {
+                Hit::NavBack | Hit::Nav(_) | Hit::Power | Hit::SeqRec => base,
+                _ => self
+                    .layout
+                    .hit_map_channels_mode(px, py, self.map_filter_open),
+            }
         } else {
             self.layout.hit(self.mode, px, py)
         };
@@ -7248,9 +7266,51 @@ impl NativeModel {
                 self.tap_ui(slot, id, gesture, px, py);
                 self.tap_map_channel(channel, outbox);
             }
+            Hit::MapFilterOpen => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.map_out_edit = None;
+                self.map_filter_open = true;
+                self.status_line = "message filter".into();
+                self.mark_dirty();
+            }
+            Hit::MapFilterType(kind) => {
+                self.tap_ui(slot, id, gesture, px, py);
+                match kind {
+                    0 => self.message_filter.notes = !self.message_filter.notes,
+                    1 => self.message_filter.control_change = !self.message_filter.control_change,
+                    2 => self.message_filter.program_change = !self.message_filter.program_change,
+                    3 => self.message_filter.pressure = !self.message_filter.pressure,
+                    4 => self.message_filter.pitch_bend = !self.message_filter.pitch_bend,
+                    5 => self.message_filter.clock_transport = !self.message_filter.clock_transport,
+                    6 => self.message_filter.sysex = !self.message_filter.sysex,
+                    _ => {}
+                }
+                self.persist_midi_filters();
+                self.write_thru_preset_now();
+                self.status_line = "filter updated".into();
+            }
+            Hit::MapFilterChannel(channel) => {
+                self.tap_ui(slot, id, gesture, px, py);
+                self.message_filter.toggle_channel(channel);
+                self.persist_midi_filters();
+                self.write_thru_preset_now();
+                self.status_line = format!(
+                    "CH {} {}",
+                    channel + 1,
+                    if self.message_filter.allows_channel(channel) {
+                        "on"
+                    } else {
+                        "off"
+                    }
+                );
+            }
             Hit::MapChannelDone => {
                 self.tap_ui(slot, id, gesture, px, py);
-                if self.map_out_edit.take().is_some() {
+                if self.map_filter_open {
+                    self.map_filter_open = false;
+                    self.status_line = "filter saved".into();
+                    self.mark_dirty();
+                } else if self.map_out_edit.take().is_some() {
                     self.status_line = "MAP".into();
                     self.mark_dirty();
                 }

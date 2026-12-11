@@ -235,6 +235,12 @@ pub enum Hit {
     MapChannel(u8),
     MapChannelDone,
     MapChannelClear,
+    /// Open MAP message-filter subpage.
+    MapFilterOpen,
+    /// Toggle a message-type chip on the filter subpage (0=notes … 6=sysex).
+    MapFilterType(u8),
+    /// Toggle a channel bit on the filter subpage (0–15).
+    MapFilterChannel(u8),
     KaossProg,
     /// Instant PROG favorite slot (0..KAOSS_FAV_SLOTS-1).
     KaossFav(u8),
@@ -4799,12 +4805,62 @@ impl Layout {
         }
     }
 
-    fn hit_map_channels(&self, px: i32, py: i32) -> Hit {
+    pub fn map_filter_open_btn(&self) -> Rect {
+        Rect {
+            x: SCREEN_W - 164,
+            y: HUD_H + 8,
+            w: 148,
+            h: 40,
+        }
+    }
+
+    pub fn map_filter_type_chip(&self, index: usize) -> Rect {
+        let col = (index % 4) as i32;
+        let row = (index / 4) as i32;
+        Rect {
+            x: 16 + col * 192,
+            y: HUD_H + 64 + row * 56,
+            w: 180,
+            h: 48,
+        }
+    }
+
+    pub fn map_filter_channel_cell(&self, index: usize) -> Rect {
+        let col = (index % 8) as i32;
+        let row = (index / 8) as i32;
+        Rect {
+            x: 16 + col * 96,
+            y: HUD_H + 200 + row * 56,
+            w: 88,
+            h: 48,
+        }
+    }
+
+    pub fn hit_map_channels_mode(&self, px: i32, py: i32, filter_open: bool) -> Hit {
+        if filter_open {
+            if self.map_channel_done().contains(px, py) {
+                return Hit::MapChannelDone;
+            }
+            for index in 0..7 {
+                if self.map_filter_type_chip(index).contains(px, py) {
+                    return Hit::MapFilterType(index as u8);
+                }
+            }
+            for index in 0..16 {
+                if self.map_filter_channel_cell(index).contains(px, py) {
+                    return Hit::MapFilterChannel(index as u8);
+                }
+            }
+            return Hit::None;
+        }
         if self.map_channel_done().contains(px, py) {
             return Hit::MapChannelDone;
         }
         if self.map_channel_clear().contains(px, py) {
             return Hit::MapChannelClear;
+        }
+        if self.map_filter_open_btn().contains(px, py) {
+            return Hit::MapFilterOpen;
         }
         for index in 0..16 {
             if self.map_channel_cell(index).contains(px, py) {
@@ -4812,6 +4868,10 @@ impl Layout {
             }
         }
         Hit::None
+    }
+
+    fn hit_map_channels(&self, px: i32, py: i32) -> Hit {
+        self.hit_map_channels_mode(px, py, false)
     }
 
     pub fn map_in_row(&self, index: usize) -> Rect {

@@ -321,6 +321,22 @@ fn load_selected_full_velocity() -> bool {
     true
 }
 
+fn load_selected_message_filter() -> midi_core::MessageFilter {
+    let path = crate::paths::midi_ports_path();
+    if let Ok(text) = std::fs::read_to_string(&path) {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+            if let Some(filter) = v.get("message_filter") {
+                if let Ok(parsed) =
+                    serde_json::from_value::<midi_core::MessageFilter>(filter.clone())
+                {
+                    return parsed;
+                }
+            }
+        }
+    }
+    midi_core::MessageFilter::default()
+}
+
 /// Load the USB routing matrix from the ports file, or synthesize one pair.
 fn load_selected_midi_routes(input: &str, output: &str) -> Vec<midi_core::RouteConfig> {
     let path = crate::paths::midi_ports_path();
@@ -360,7 +376,14 @@ fn load_selected_midi_routes(input: &str, output: &str) -> Vec<midi_core::RouteC
 
 /// Write the live THRU preset (`presets/active.json`) so `--watch` picks up remaps.
 pub fn write_live_thru_preset(input: &str, output: &str, bits: [u16; 16], full_vel: bool) {
-    write_live_thru_preset_with_routes(input, output, bits, full_vel, &[]);
+    write_live_thru_preset_with_routes(
+        input,
+        output,
+        bits,
+        full_vel,
+        &[],
+        &midi_core::MessageFilter::default(),
+    );
 }
 
 /// Write the live THRU preset including an optional USB routing matrix.
@@ -374,6 +397,7 @@ pub fn write_live_thru_preset_with_routes(
     bits: [u16; 16],
     full_vel: bool,
     routes: &[midi_core::RouteConfig],
+    message_filter: &midi_core::MessageFilter,
 ) {
     let input = if input.trim().is_empty() {
         "USB".to_string()
@@ -416,6 +440,7 @@ pub fn write_live_thru_preset_with_routes(
         ports,
         routes,
         channel_map,
+        message_filter: message_filter.clone(),
         cc_map: Vec::new(),
         velocity: if full_vel {
             midi_core::VelocityConfig::AlwaysFull
@@ -479,6 +504,7 @@ pub fn map_thru_on() -> (String, Vec<String>) {
             bits,
             load_selected_full_velocity(),
             &routes,
+            &load_selected_message_filter(),
         );
         let preset = thru_preset_path();
         if !preset.is_file() {

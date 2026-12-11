@@ -581,6 +581,7 @@ fn cmd_latency(
             },
             routes: Vec::new(),
             channel_map: ChannelMapMode::AllTo { channel: 2 },
+            message_filter: Default::default(),
             cc_map: vec![],
             velocity: VelocityConfig::AlwaysFull,
         }
@@ -620,7 +621,7 @@ fn handle_message_single(
 ) {
     let loaded = chain.load();
     let Some(ev) = MidiEvent::parse(message) else {
-        if !message.is_empty() {
+        if !message.is_empty() && loaded.message_filter().allows_raw(message) {
             if let Err(e) = out.lock().send(message) {
                 warn!("send failed: {e}");
             }
@@ -662,7 +663,7 @@ fn handle_message_matrix(
 
     let loaded = chain.load();
     let Some(ev) = MidiEvent::parse(message) else {
-        if !message.is_empty() {
+        if !message.is_empty() && loaded.message_filter().allows_raw(message) {
             for name in &dest_ports {
                 if let Some(out) = outs.get(name) {
                     if let Err(e) = out.lock().send(message) {

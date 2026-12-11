@@ -5374,6 +5374,44 @@ fn draw_map_port_rows(
 
 fn draw_map(scene: &mut Scene, model: &NativeModel) {
     let layout = model.layout;
+    if model.map_filter_open {
+        scene.fill_rect(layout.map_channel_done(), 0x689d6a);
+        scene.text_centered(layout.map_channel_done(), "DONE", 0xffffff, 2);
+        scene.text(
+            180,
+            crate::layout::HUD_H + 16,
+            "FILTER — type chips + channels",
+            0xfbf1c7,
+        );
+        let f = &model.message_filter;
+        let chips: [(&str, bool); 7] = [
+            ("NOTES", f.notes),
+            ("CC", f.control_change),
+            ("PROG", f.program_change),
+            ("PRESS", f.pressure),
+            ("BEND", f.pitch_bend),
+            ("CLOCK", f.clock_transport),
+            ("SYSEX", f.sysex),
+        ];
+        for (i, (label, on)) in chips.iter().enumerate() {
+            let rect = layout.map_filter_type_chip(i);
+            scene.fill_rect(rect, if *on { 0x689d6a } else { 0x3c3836 });
+            scene.text_centered(rect, label, 0xffffff, 2);
+        }
+        scene.text(
+            16,
+            crate::layout::HUD_H + 176,
+            "CHANNELS (tap to include)",
+            0x83a598,
+        );
+        for index in 0..16u8 {
+            let rect = layout.map_filter_channel_cell(index as usize);
+            let on = f.allows_channel(index);
+            scene.fill_rect(rect, if on { 0x458588 } else { 0x3c3836 });
+            scene.text_centered(rect, &format!("{}", index + 1), 0xfbf1c7, 2);
+        }
+        return;
+    }
     if let Some(input) = model.map_out_edit {
         scene.fill_rect(layout.map_channel_done(), 0x689d6a);
         scene.text_centered(layout.map_channel_done(), "DONE", 0xffffff, 2);
@@ -5407,6 +5445,8 @@ fn draw_map(scene: &mut Scene, model: &NativeModel) {
         "tap in  ·  pick outs",
         0x83a598,
     );
+    scene.fill_rect(layout.map_filter_open_btn(), 0x458588);
+    scene.text_centered(layout.map_filter_open_btn(), "FILTER", 0xffffff, 2);
     for index in 0..16u8 {
         let rect = layout.map_channel_cell(index as usize);
         let bits = model.channel_map_bits[index as usize];
