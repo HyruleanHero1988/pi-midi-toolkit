@@ -511,6 +511,54 @@ impl Scene {
     }
 }
 
+/// Brand plate shown the instant the SDL/KMSDRM window maps, before phrases /
+/// library load. Bridges Plymouth `--retain-splash` so boot never flashes a
+/// cursor or empty framebuffer.
+pub fn boot_splash() -> Scene {
+    use crate::layout::{SCREEN_H as H, SCREEN_W as W};
+    let mut scene = Scene {
+        clear: 0x050505,
+        font_style: FontStyle::Retro,
+        color: Vec::with_capacity(4),
+        glyphs: Vec::with_capacity(32),
+        strokes: Vec::new(),
+        order: Vec::with_capacity(8),
+        clip: None,
+        #[cfg(test)]
+        text_slots: Vec::new(),
+    };
+    let brand = Rect {
+        x: 0,
+        y: H / 2 - 40,
+        w: W,
+        h: 48,
+    };
+    scene.text_centered(brand, "PiDI", 0xfbf1c7, 6);
+    let sub = Rect {
+        x: 0,
+        y: H / 2 + 20,
+        w: W,
+        h: 24,
+    };
+    scene.text_centered(sub, "loading", 0x928374, 2);
+    scene
+}
+
+#[cfg(test)]
+mod boot_splash_tests {
+    use super::boot_splash;
+
+    #[test]
+    fn boot_splash_is_branded_and_nonempty() {
+        let scene = boot_splash();
+        assert_eq!(scene.clear, 0x050505);
+        assert!(
+            !scene.glyphs.is_empty(),
+            "boot splash must paint the PiDI mark"
+        );
+    }
+}
+
 pub fn build(model: &NativeModel) -> Scene {
     let mut scene = Scene {
         clear: 0x111111,

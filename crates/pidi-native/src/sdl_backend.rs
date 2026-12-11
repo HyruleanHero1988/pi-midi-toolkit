@@ -33,6 +33,11 @@ impl SdlDisplay {
         // steals a finger slot and collapses multitouch on KMSDRM panels.
         sdl2::hint::set("SDL_TOUCH_MOUSE_EVENTS", "0");
         let sdl = sdl2::init()?;
+        // Hide the pointer before the KMSDRM window maps so boot never flashes a
+        // desktop-style cursor in the corner (Trello LC3EaWzq).
+        if fullscreen {
+            sdl.mouse().show_cursor(false);
+        }
         let video: VideoSubsystem = sdl.video()?;
 
         let (window, gl_ctx) = match open_gl_window(&video, fullscreen, GLProfile::GLES, 2, 0) {
@@ -55,7 +60,7 @@ impl SdlDisplay {
         let renderer = gles::Renderer::new(&gl)?;
         let event_pump = sdl.event_pump()?;
 
-        // Appliance is touch-first; a visible cursor parks in a corner under KMSDRM.
+        // Re-assert after window create (some drivers re-show on map).
         if fullscreen {
             sdl.mouse().show_cursor(false);
         }

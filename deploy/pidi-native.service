@@ -10,6 +10,8 @@ User=pi
 Group=pi
 SupplementaryGroups=audio video render input
 WorkingDirectory=/home/pi/pi-midi-toolkit
+# Keep the Plymouth brand plate until this process owns DRM and draws.
+ExecStartPre=-/usr/bin/plymouth quit --retain-splash
 ExecStart=/home/pi/pi-midi-toolkit/bin/pidi-native \
   --control /tmp/jambox.sock \
   --display sdl \
