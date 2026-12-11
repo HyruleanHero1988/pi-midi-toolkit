@@ -540,6 +540,20 @@ pub fn handle_line(
             map.set_transpose(semitones);
             Response::Ok
         }
+        Ok(Decoded::CcMap { entries }) => {
+            map.set_cc_map(
+                entries
+                    .into_iter()
+                    .map(|e| midi_core::CcMapEntry {
+                        in_channel: e.in_channel,
+                        in_cc: e.in_cc,
+                        out_channel: e.out_channel,
+                        out_cc: e.out_cc,
+                    })
+                    .collect(),
+            );
+            Response::Ok
+        }
         Ok(Decoded::KaossYRange { bend_semis, vel_min, vel_max }) => {
             jambox_core::set_kaoss_y_range(bend_semis, vel_min, vel_max);
             Response::Ok

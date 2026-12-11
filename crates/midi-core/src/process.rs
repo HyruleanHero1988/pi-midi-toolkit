@@ -279,7 +279,7 @@ fn push_mapped_channel_events(
     }
 }
 
-fn lookup_cc(map: &[CcMapEntry], channel: u8, controller: u8) -> Option<&CcMapEntry> {
+pub fn lookup_cc(map: &[CcMapEntry], channel: u8, controller: u8) -> Option<&CcMapEntry> {
     let channel = channel & 0x0f;
     let controller = controller & 0x7f;
     map.iter()

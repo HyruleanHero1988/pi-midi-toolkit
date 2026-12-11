@@ -56,6 +56,15 @@ pub enum RepeatDivision {
     Whole,
 }
 
+/// Wire form of a CC remap rule (mirrors midi-core::CcMapEntry).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CcMapWire {
+    pub in_channel: u8,
+    pub in_cc: u8,
+    pub out_channel: u8,
+    pub out_cc: u8,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum Request {
@@ -339,6 +348,11 @@ pub enum Request {
     Transpose {
         #[serde(default)]
         semitones: i8,
+    },
+    /// CC number/channel remap table (max 64). Replaces the live map.
+    CcMap {
+        #[serde(default)]
+        entries: Vec<CcMapWire>,
     },
     /// Scale mode: snap keybed notes (not drum pads) to the nearest note in a
     /// scale. `mask` bit `i` = semitone `i` above `root` is in the scale.

@@ -86,6 +86,8 @@ pub struct MidiMap {
     transpose_semitones: AtomicI8,
     /// Sounding note per (channel, input note) for transpose note-off pairing.
     transpose_held: [AtomicU8; 16 * 128],
+    /// Live CC remap table (mirrors midi-core preset cc_map).
+    cc_map: Mutex<Vec<midi_core::CcMapEntry>>,
     /// Scale mode: snap keybed notes into `scale_mask` above `scale_root`.
     scale_on: AtomicBool,
     scale_root: AtomicU8,
@@ -133,6 +135,7 @@ impl Default for MidiMap {
             full_vel: AtomicBool::new(true),
             transpose_semitones: AtomicI8::new(0),
             transpose_held: std::array::from_fn(|_| AtomicU8::new(0xff)),
+            cc_map: Mutex::new(Vec::new()),
             scale_on: AtomicBool::new(false),
             scale_root: AtomicU8::new(0),
             scale_mask: AtomicU16::new(jambox_protocol::default_scale_mask()),
@@ -210,6 +213,35 @@ impl MidiMap {
     pub fn set_transpose(&self, semitones: i8) {
         self.transpose_semitones
             .store(semitones.clamp(-24, 24), Ordering::Relaxed);
+    }
+
+    pub fn set_cc_map(&self, entries: Vec<midi_core::CcMapEntry>) {
+        let mut guard = self.cc_map.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = entries
+            .into_iter()
+            .take(midi_core::MAX_CC_MAP)
+            .collect();
+    }
+
+    pub fn apply_cc_map(&self, event: MidiEvent) -> MidiEvent {
+        let MidiEvent::ControlChange {
+            channel,
+            controller,
+            value,
+        } = event
+        else {
+            return event;
+        };
+        let guard = self.cc_map.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(mapped) = midi_core::lookup_cc(&guard, channel, controller) {
+            MidiEvent::ControlChange {
+                channel: mapped.out_channel & 0x0f,
+                controller: mapped.out_cc & 0x7f,
+                value,
+            }
+        } else {
+            event
+        }
     }
 
     pub fn transpose_semitones(&self) -> i8 {
@@ -1148,6 +1180,7 @@ pub fn ingest(
     profile: &ControllerProfile,
     mut send: impl FnMut(Command) -> bool,
 ) {
+    let event = map.apply_cc_map(event);
     let event = map.apply_velocity(event);
     let event = map.apply_transpose(event, profile);
     let event = map.apply_scale(event, profile);

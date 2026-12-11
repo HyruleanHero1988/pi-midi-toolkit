@@ -266,6 +266,10 @@ pub enum Request {
         #[serde(default)]
         semitones: i8,
     },
+    CcMap {
+        #[serde(default)]
+        entries: Vec<jambox_protocol::CcMapWire>,
+    },
     /// Scale mode: snap keybed notes into `mask` above `root` (C major if missing).
     ScaleLock {
         on: bool,
@@ -685,6 +689,9 @@ pub enum Decoded {
     },
     Transpose {
         semitones: i8,
+    },
+    CcMap {
+        entries: Vec<jambox_protocol::CcMapWire>,
     },
     ScaleLock {
         on: bool,
@@ -1166,6 +1173,7 @@ pub fn decode(request: Request) -> Result<Decoded, String> {
         Request::ChannelMap { bits } => Decoded::ChannelMap { bits },
         Request::FullVel { on } => Decoded::FullVel { on },
         Request::Transpose { semitones } => Decoded::Transpose { semitones },
+        Request::CcMap { entries } => Decoded::CcMap { entries },
         Request::ScaleLock { on, root, mask } => Decoded::ScaleLock { on, root, mask },
         Request::KaossYRange { bend_semis, vel_min, vel_max } => Decoded::KaossYRange {
             bend_semis,

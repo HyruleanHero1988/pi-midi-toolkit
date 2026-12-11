@@ -5374,6 +5374,54 @@ fn draw_map_port_rows(
 
 fn draw_map(scene: &mut Scene, model: &NativeModel) {
     let layout = model.layout;
+    if model.map_cc_open {
+        scene.fill_rect(layout.map_channel_done(), 0x689d6a);
+        scene.text_centered(layout.map_channel_done(), "DONE", 0xffffff, 2);
+        scene.fill_rect(
+            layout.map_cc_learn_btn(),
+            if model.cc_learn_armed {
+                0xb8bb26
+            } else {
+                0x458588
+            },
+        );
+        scene.text_centered(
+            layout.map_cc_learn_btn(),
+            if model.cc_learn_armed { "…" } else { "LEARN" },
+            0xffffff,
+            2,
+        );
+        scene.fill_rect(layout.map_cc_delete_btn(), 0x9d0006);
+        scene.text_centered(layout.map_cc_delete_btn(), "DEL", 0xffffff, 2);
+        scene.text(
+            500,
+            crate::layout::HUD_H + 16,
+            "CC REMAP — tap rule to select, re-tap +1 out CC",
+            0xfbf1c7,
+        );
+        if model.cc_map.is_empty() {
+            scene.text(
+                16,
+                crate::layout::HUD_H + 80,
+                "no rules — LEARN a knob or use THRU preset JSON",
+                0x83a598,
+            );
+        }
+        for (i, e) in model.cc_map.iter().take(8).enumerate() {
+            let rect = layout.map_cc_row(i);
+            let selected = model.cc_map_selected == i;
+            scene.fill_rect(rect, if selected { 0x689d6a } else { 0x504945 });
+            let label = format!(
+                "ch{} CC{} → ch{} CC{}",
+                e.in_channel + 1,
+                e.in_cc,
+                e.out_channel + 1,
+                e.out_cc
+            );
+            scene.text_cell(rect, &label, 0xfbf1c7, 2, TextAlign::Left);
+        }
+        return;
+    }
     if model.map_filter_open {
         scene.fill_rect(layout.map_channel_done(), 0x689d6a);
         scene.text_centered(layout.map_channel_done(), "DONE", 0xffffff, 2);
@@ -5447,6 +5495,8 @@ fn draw_map(scene: &mut Scene, model: &NativeModel) {
     );
     scene.fill_rect(layout.map_filter_open_btn(), 0x458588);
     scene.text_centered(layout.map_filter_open_btn(), "FILTER", 0xffffff, 2);
+    scene.fill_rect(layout.map_cc_open_btn(), 0x458588);
+    scene.text_centered(layout.map_cc_open_btn(), "CC MAP", 0xffffff, 2);
     for index in 0..16u8 {
         let rect = layout.map_channel_cell(index as usize);
         let bits = model.channel_map_bits[index as usize];
