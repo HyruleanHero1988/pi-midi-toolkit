@@ -1136,10 +1136,33 @@ impl MidiIo {
             return;
         }
         let note = profile.note_for_phrase_cell(slot as usize);
+        let vel = if on {
+            if profile.feedback_velocity_color {
+                jambox_core::drum_pad_led_velocity(jambox_core::drum_model_for_note(note))
+            } else {
+                127
+            }
+        } else {
+            0
+        };
         self.led_queue
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .push((note, if on { 127 } else { 0 }));
+            .push((note, vel));
+    }
+
+    /// Paint idle kit colours onto all 16 pads (velocity-as-hue when enabled).
+    pub fn queue_kit_pad_colors(&self) {
+        let profile = profile_for_port_name(&self.input_connected());
+        if profile.feedback_port_hints.is_empty() || !profile.feedback_velocity_color {
+            return;
+        }
+        let mut q = self.led_queue.lock().unwrap_or_else(|p| p.into_inner());
+        for cell in 0..16usize {
+            let note = profile.note_for_phrase_cell(cell);
+            let vel = jambox_core::drum_pad_led_velocity(jambox_core::drum_model_for_note(note));
+            q.push((note, vel));
+        }
     }
 
     pub fn set_channel_map(&self, bits: [u16; 16]) {
@@ -1414,10 +1437,16 @@ pub fn spawn_output(io: Arc<MidiIo>, mut side: MidiOutSide, running: Arc<AtomicB
 
 /// Note-on/off bytes for RGB / pad LEDs. Never send these to the DIN synth.
 pub fn pad_led_bytes(note: u8, velocity: u8) -> [u8; 3] {
+    pad_led_bytes_on_channel(0, note, velocity)
+}
+
+/// Same as [`pad_led_bytes`] on a 0-based MIDI channel (`feedback_channel`).
+pub fn pad_led_bytes_on_channel(channel: u8, note: u8, velocity: u8) -> [u8; 3] {
+    let ch = channel & 0x0f;
     if velocity == 0 {
-        [0x80, note, 0]
+        [0x80 | ch, note, 0]
     } else {
-        [0x90, note, velocity]
+        [0x90 | ch, note, velocity]
     }
 }
 
@@ -1455,22 +1484,28 @@ pub fn spawn_feedback(io: Arc<MidiIo>, running: Arc<AtomicBool>) {
                 connection = None;
                 current.clear();
             }
+            let mut just_opened = false;
             if connection.is_none() {
                 if let Some(name) = wanted {
                     if let Ok(conn) = try_open_output(&name) {
                         info!(port = %name, "midi: pad LED feedback open");
                         current = name;
                         connection = Some(conn);
+                        just_opened = true;
                     }
                 }
             }
+            if just_opened {
+                io.queue_kit_pad_colors();
+            }
+            let channel = profile.feedback_channel;
             let pending = {
                 let mut q = io.led_queue.lock().unwrap_or_else(|p| p.into_inner());
                 std::mem::take(&mut *q)
             };
             if let Some(conn) = connection.as_mut() {
                 for (note, vel) in pending {
-                    let bytes = pad_led_bytes(note, vel);
+                    let bytes = pad_led_bytes_on_channel(channel, note, vel);
                     let _ = conn.send(&bytes);
                 }
             }
@@ -2435,6 +2470,9 @@ mod tests {
         assert!(pick_feedback_port(&outs, &ControllerProfile::mpk_mini()).is_none());
         assert_eq!(pad_led_bytes(36, 127), [0x90, 36, 127]);
         assert_eq!(pad_led_bytes(36, 0), [0x80, 36, 0]);
+        assert_eq!(pad_led_bytes_on_channel(15, 36, 64), [0x9f, 36, 64]);
+        let kick_vel = jambox_core::drum_pad_led_velocity(jambox_core::DrumModel::Kick);
+        assert_eq!(kick_vel, 1);
     }
 
     #[test]

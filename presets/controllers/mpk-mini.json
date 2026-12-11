@@ -9,7 +9,10 @@
   "pad_channel": 9,
   "punch_pad_notes": [40, 41, 42, 43, 36, 37, 38, 39],
   "phrase_notes": [40, 41, 42, 43, 36, 37, 38, 39, 48, 49, 50, 51, 44, 45, 46, 47],
+  "pad_origin": "top_left",
   "transport_notes": [],
   "feedback_port_hints": [],
+  "feedback_channel": 0,
+  "feedback_velocity_color": true,
   "skip_audio": false
 }

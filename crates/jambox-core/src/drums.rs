@@ -90,6 +90,70 @@ pub fn drum_model_for_note(note: u8) -> DrumModel {
     }
 }
 
+/// Hue degrees (0..360) for a kit voice — shared by on-screen pads and RGB LEDs.
+pub fn drum_pad_hue_deg(model: DrumModel) -> f32 {
+    use DrumModel::*;
+    match model {
+        Kick | KickTight => 0.0,     // red
+        Snare | Rimshot => 45.0,     // amber
+        Clap => 30.0,                // orange
+        HatClosed | HatPedal => 180.0, // cyan
+        HatOpen => 165.0,            // teal
+        TomLo => 120.0,              // green
+        TomMid => 100.0,             // chartreuse
+        TomHi => 85.0,               // yellow-green
+        Rim | Clave => 300.0,        // magenta
+        Shaker => 210.0,             // azure
+        Cowbell => 55.0,             // yellow
+        Ride => 240.0,               // blue
+    }
+}
+
+/// Pack RGB for the drums screen (selected state uses a brighter wash).
+pub fn drum_pad_rgb(model: DrumModel) -> u32 {
+    let (r, g, b) = hsv_to_rgb(drum_pad_hue_deg(model) / 360.0, 0.72, 0.55);
+    (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b)
+}
+
+/// Brighter fill when the pad is selected on screen.
+pub fn drum_pad_rgb_selected(model: DrumModel) -> u32 {
+    let (r, g, b) = hsv_to_rgb(drum_pad_hue_deg(model) / 360.0, 0.85, 0.78);
+    (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b)
+}
+
+/// Note-on velocity for RGB pad LEDs that treat velocity as hue (1..=127).
+///
+/// Default for SMK-style feedback: velocity walks a hue wheel. Units that need
+/// SysEx instead can disable `feedback_velocity_color` on the controller profile.
+pub fn drum_pad_led_velocity(model: DrumModel) -> u8 {
+    let hue = drum_pad_hue_deg(model) / 360.0;
+    (1.0 + hue * 126.0).round().clamp(1.0, 127.0) as u8
+}
+
+fn hsv_to_rgb(h: f32, s: f32, v: f32) -> (u8, u8, u8) {
+    let h = h.fract().rem_euclid(1.0);
+    let s = s.clamp(0.0, 1.0);
+    let v = v.clamp(0.0, 1.0);
+    let i = (h * 6.0).floor();
+    let f = h * 6.0 - i;
+    let p = v * (1.0 - s);
+    let q = v * (1.0 - f * s);
+    let t = v * (1.0 - (1.0 - f) * s);
+    let (r, g, b) = match i as i32 % 6 {
+        0 => (v, t, p),
+        1 => (q, v, p),
+        2 => (p, v, t),
+        3 => (p, q, v),
+        4 => (t, p, v),
+        _ => (v, p, q),
+    };
+    (
+        (r * 255.0).round() as u8,
+        (g * 255.0).round() as u8,
+        (b * 255.0).round() as u8,
+    )
+}
+
 /// Live kit macros, all 0..1.
 #[derive(Debug, Clone, Copy)]
 pub struct DrumMacros {
@@ -1069,5 +1133,16 @@ mod tests {
             snare_body > clap_body * 4.0,
             "snare keeps a 175 Hz body; clap must not (snare {snare_body} vs clap {clap_body})"
         );
+    }
+
+    #[test]
+    fn drum_pad_led_velocities_span_the_hue_wheel() {
+        let kick = drum_pad_led_velocity(DrumModel::Kick);
+        let hat = drum_pad_led_velocity(DrumModel::HatClosed);
+        let ride = drum_pad_led_velocity(DrumModel::Ride);
+        assert_eq!(kick, 1, "red kick sits at the start of the hue wheel");
+        assert!(hat > 50 && hat < 80, "cyan hats mid-wheel, got {hat}");
+        assert!(ride > 80, "blue ride toward the end, got {ride}");
+        assert_ne!(drum_pad_rgb(DrumModel::Kick), drum_pad_rgb(DrumModel::Snare));
     }
 }

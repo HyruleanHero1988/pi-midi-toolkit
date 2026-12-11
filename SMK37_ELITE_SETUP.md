@@ -130,19 +130,23 @@ already `WorkingDirectory=`s the git tree). The user copy still wins.
 
 ## 6. RGB pads
 
-Clip launch/stop sends note-on/off to a port whose name matches **both**
-the Elite and `external` / `third`. That is a stub: many M-VAVE boards light
-pads from those notes, some need SysEx we have not dumped yet.
+Clip launch/stop and kit idle colours send note-on/off to a port whose name
+matches **both** the Elite and `external` / `third`. Default assumption:
+**velocity selects hue** on channel 1 (`feedback_velocity_color: true`,
+`pad_origin: top_left`). Kit voices map to fixed hues (kick red, snare amber,
+hats cyan, …) so the on-screen DRUMS grid and the hardware pads match.
 
-If pads stay dark:
+Stock MidiSuite colours sometimes need SysEx instead. If pads stay dark or
+wrong:
 
 ```bash
 aseqdump -p 'SMK-37 Elite-External'   # watch what the editor sends
 # or send a probe from another machine while MidiSuite lights a pad
 ```
 
-Paste the bytes into an issue. Do **not** point OUT at External for the DIN
-synth — the LED thread is a side channel.
+Paste the bytes into an issue, or set `"feedback_velocity_color": false` /
+`"feedback_channel": 15` in the overlay. Do **not** point OUT at External for
+the DIN synth — the LED thread is a side channel.
 
 ## 7. Audio trap
 

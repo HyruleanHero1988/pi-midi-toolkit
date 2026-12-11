@@ -640,6 +640,8 @@ pub struct Layout {
     pub show_on_screen_keys: bool,
     /// Phrase / kit MIDI notes for screen cells 0..15 (controller profile).
     pub pad_notes: [u8; 16],
+    /// Sequential pad index → row origin (SMK top-left, MPC bottom-left).
+    pub pad_origin: midi_core::PadOrigin,
 }
 
 impl Default for Layout {
@@ -1528,6 +1530,7 @@ impl Layout {
             update_apply,
             show_on_screen_keys: true,
             pad_notes: midi_core::mpk_phrase_notes(),
+            pad_origin: midi_core::PadOrigin::TopLeft,
         }
     }
 
@@ -2324,8 +2327,7 @@ impl Layout {
 
     pub fn drum_cell(&self, index: usize) -> Rect {
         let col = (index % 4) as i32;
-        let row_from_bottom = (index / 4) as i32;
-        let row_from_top = 3 - row_from_bottom;
+        let row_from_top = self.pad_origin.row_from_top(index);
         let gw = self.drums.w / 4;
         let gh = self.drums.h / 4;
         Rect {
@@ -6166,6 +6168,23 @@ mod tests {
             Hit::Drum { note: 36, .. } => {}
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn drum_cell_respects_pad_origin() {
+        let mut layout = Layout::new();
+        layout.drums = Rect {
+            x: 0,
+            y: 0,
+            w: 400,
+            h: 400,
+        };
+        layout.pad_origin = midi_core::PadOrigin::TopLeft;
+        let top = layout.drum_cell(0);
+        layout.pad_origin = midi_core::PadOrigin::BottomLeft;
+        let bottom = layout.drum_cell(0);
+        assert!(top.y < bottom.y, "top_left index 0 must sit above bottom_left");
+        assert_eq!(top.x, bottom.x);
     }
 
     #[test]
