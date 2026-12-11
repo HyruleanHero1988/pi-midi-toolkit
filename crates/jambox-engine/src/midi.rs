@@ -5,7 +5,7 @@
 //! fanned out to the kiosk. Knob meaning lives here — Tk only displays.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI8, AtomicU16, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -82,6 +82,10 @@ pub struct MidiMap {
     fx_index: AtomicU16,
     /// Incoming NoteOns → 127 (MPK velocity workaround). Default on.
     full_vel: AtomicBool,
+    /// Semitone transpose (−24…+24). Drum channel skipped.
+    transpose_semitones: AtomicI8,
+    /// Sounding note per (channel, input note) for transpose note-off pairing.
+    transpose_held: [AtomicU8; 16 * 128],
     /// Scale mode: snap keybed notes into `scale_mask` above `scale_root`.
     scale_on: AtomicBool,
     scale_root: AtomicU8,
@@ -127,6 +131,8 @@ impl Default for MidiMap {
             fx_kind: AtomicU8::new(0),
             fx_index: AtomicU16::new(0),
             full_vel: AtomicBool::new(true),
+            transpose_semitones: AtomicI8::new(0),
+            transpose_held: std::array::from_fn(|_| AtomicU8::new(0xff)),
             scale_on: AtomicBool::new(false),
             scale_root: AtomicU8::new(0),
             scale_mask: AtomicU16::new(jambox_protocol::default_scale_mask()),
@@ -199,6 +205,99 @@ impl MidiMap {
 
     pub fn set_full_vel(&self, on: bool) {
         self.full_vel.store(on, Ordering::Relaxed);
+    }
+
+    pub fn set_transpose(&self, semitones: i8) {
+        self.transpose_semitones
+            .store(semitones.clamp(-24, 24), Ordering::Relaxed);
+    }
+
+    pub fn transpose_semitones(&self) -> i8 {
+        self.transpose_semitones.load(Ordering::Relaxed)
+    }
+
+    /// Semitone transpose with sticky note-off pairing. Skips drum channel and
+    /// controller transport notes (same carve-outs as scale lock).
+    pub fn apply_transpose(&self, event: MidiEvent, profile: &ControllerProfile) -> MidiEvent {
+        let semis = self.transpose_semitones();
+        let lookup =
+            |channel: u8, note: u8| (channel as usize & 0x0f) * 128 + (note as usize & 0x7f);
+        match event {
+            MidiEvent::NoteOn {
+                channel,
+                note,
+                velocity,
+            } if velocity > 0
+                && channel != DRUM_CHANNEL
+                && !profile.is_transport_note(note) =>
+            {
+                let out = midi_core::transpose_clamp(note, semis);
+                self.transpose_held[lookup(channel, note)].store(out, Ordering::Relaxed);
+                MidiEvent::NoteOn {
+                    channel,
+                    note: out,
+                    velocity,
+                }
+            }
+            MidiEvent::NoteOn {
+                channel,
+                note,
+                velocity: 0,
+            } => {
+                let held = self.transpose_held[lookup(channel, note)].swap(0xff, Ordering::Relaxed);
+                let note = if held == 0xff {
+                    midi_core::transpose_clamp(note, semis)
+                } else {
+                    held
+                };
+                MidiEvent::NoteOn {
+                    channel,
+                    note,
+                    velocity: 0,
+                }
+            }
+            MidiEvent::NoteOff {
+                channel,
+                note,
+                velocity,
+            } => {
+                if channel == DRUM_CHANNEL {
+                    return event;
+                }
+                let held = self.transpose_held[lookup(channel, note)].swap(0xff, Ordering::Relaxed);
+                let note = if held == 0xff {
+                    midi_core::transpose_clamp(note, semis)
+                } else {
+                    held
+                };
+                MidiEvent::NoteOff {
+                    channel,
+                    note,
+                    velocity,
+                }
+            }
+            MidiEvent::PolyPressure {
+                channel,
+                note,
+                pressure,
+            } => {
+                if channel == DRUM_CHANNEL {
+                    return event;
+                }
+                let held = self.transpose_held[lookup(channel, note)].load(Ordering::Relaxed);
+                let note = if held == 0xff {
+                    midi_core::transpose_clamp(note, semis)
+                } else {
+                    held
+                };
+                MidiEvent::PolyPressure {
+                    channel,
+                    note,
+                    pressure,
+                }
+            }
+            other => other,
+        }
     }
 
     /// Scale mode on/off. An empty mask is treated as chromatic (no-op).
@@ -1050,6 +1149,7 @@ pub fn ingest(
     mut send: impl FnMut(Command) -> bool,
 ) {
     let event = map.apply_velocity(event);
+    let event = map.apply_transpose(event, profile);
     let event = map.apply_scale(event, profile);
     let src_channel = event.channel();
     if let Some(command) = map.interpret_dj(profile, event, src_channel) {

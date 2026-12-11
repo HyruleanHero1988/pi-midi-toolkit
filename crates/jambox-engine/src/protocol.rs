@@ -261,6 +261,11 @@ pub enum Request {
     FullVel {
         on: bool,
     },
+    /// Semitone transpose (−24…+24). Drum channel skipped.
+    Transpose {
+        #[serde(default)]
+        semitones: i8,
+    },
     /// Scale mode: snap keybed notes into `mask` above `root` (C major if missing).
     ScaleLock {
         on: bool,
@@ -677,6 +682,9 @@ pub enum Decoded {
     },
     FullVel {
         on: bool,
+    },
+    Transpose {
+        semitones: i8,
     },
     ScaleLock {
         on: bool,
@@ -1157,6 +1165,7 @@ pub fn decode(request: Request) -> Result<Decoded, String> {
         Request::MidiSelect { input, output } => Decoded::MidiSelect { input, output },
         Request::ChannelMap { bits } => Decoded::ChannelMap { bits },
         Request::FullVel { on } => Decoded::FullVel { on },
+        Request::Transpose { semitones } => Decoded::Transpose { semitones },
         Request::ScaleLock { on, root, mask } => Decoded::ScaleLock { on, root, mask },
         Request::KaossYRange { bend_semis, vel_min, vel_max } => Decoded::KaossYRange {
             bend_semis,

@@ -264,6 +264,12 @@ pub struct EnginePreset {
     pub channel_map: ChannelMapMode,
     #[serde(default)]
     pub message_filter: MessageFilter,
+    /// Semitone transpose (−24…+24). Applied to note-on/off and poly pressure.
+    #[serde(default)]
+    pub transpose_semitones: i8,
+    /// When true (default), skip GM drum channel 10 (index 9).
+    #[serde(default = "default_true")]
+    pub transpose_skip_drums: bool,
     #[serde(default)]
     pub cc_map: Vec<CcMapEntry>,
     #[serde(default)]
@@ -330,6 +336,11 @@ impl EnginePreset {
             }
             ChannelMapMode::Fanout { .. } => {}
             _ => {}
+        }
+        if self.transpose_semitones < -24 || self.transpose_semitones > 24 {
+            return Err(PresetError::Invalid(
+                "transpose_semitones must be in −24…+24".into(),
+            ));
         }
         if self.cc_map.len() > MAX_CC_MAP {
             return Err(PresetError::Invalid(format!(
@@ -434,6 +445,8 @@ mod tests {
             routes: Vec::new(),
             channel_map: ChannelMapMode::Identity,
             message_filter: MessageFilter::default(),
+            transpose_semitones: 0,
+            transpose_skip_drums: true,
             cc_map: vec![],
             velocity: VelocityConfig::PassThrough,
         };
