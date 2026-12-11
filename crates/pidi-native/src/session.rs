@@ -488,6 +488,12 @@ pub struct FmUserPatch {
     pub fold: [f32; 4],
     pub env: [f32; 4],
     pub sustain: [f32; 4],
+    /// Relative fine offset per op A–D. Missing in older sessions → 0.
+    #[serde(default)]
+    pub fine: [f32; 4],
+    /// Detune in cents per op A–D. Missing in older sessions → 0.
+    #[serde(default)]
+    pub detune_cents: [f32; 4],
     pub matrix: [[f32; 4]; 4],
     /// Six-op extension (ops E/F and the full 6×6 matrix). Missing in sessions
     /// saved before 6-op; older apps ignore it and still read the A–D fields.
@@ -500,11 +506,19 @@ pub struct FmUserPatch {
 pub struct FmUserPatchExt {
     pub ops: [[f32; 5]; 2],
     pub matrix: [[f32; 6]; 6],
+    /// Relative fine offset for ops E/F. Missing → 0.
+    #[serde(default)]
+    pub fine: [f32; 2],
+    /// Detune in cents for ops E/F. Missing → 0.
+    #[serde(default)]
+    pub detune_cents: [f32; 2],
 }
 
 impl FmUserPatch {
     /// Build from six-op arrays. Always writes the legacy A–D view too.
-    pub fn from_six(ops: [[f32; 5]; 6], matrix: [[f32; 6]; 6]) -> Self {
+    ///
+    /// Each op row is `(ratio, audio, fold, env, sustain, fine, detune_cents)`.
+    pub fn from_six(ops: [[f32; 7]; 6], matrix: [[f32; 6]; 6]) -> Self {
         let mut m4 = [[0.0; 4]; 4];
         for (s, row) in m4.iter_mut().enumerate() {
             row.copy_from_slice(&matrix[s][..4]);
@@ -516,28 +530,60 @@ impl FmUserPatch {
             fold: col(2),
             env: col(3),
             sustain: col(4),
+            fine: col(5),
+            detune_cents: col(6),
             matrix: m4,
             ext: Some(FmUserPatchExt {
-                ops: [ops[4], ops[5]],
+                ops: [
+                    [ops[4][0], ops[4][1], ops[4][2], ops[4][3], ops[4][4]],
+                    [ops[5][0], ops[5][1], ops[5][2], ops[5][3], ops[5][4]],
+                ],
                 matrix,
+                fine: [ops[4][5], ops[5][5]],
+                detune_cents: [ops[4][6], ops[5][6]],
             }),
         }
     }
 
-    /// Six-op view: `(ratio, audio, fold, env, sustain)` per op and the 6×6
-    /// matrix. Legacy patches get silent, unlinked E/F (same sound as before).
-    pub fn to_six(&self) -> ([[f32; 5]; 6], [[f32; 6]; 6]) {
+    /// Six-op view: `(ratio, audio, fold, env, sustain, fine, detune_cents)`
+    /// per op and the 6×6 matrix. Legacy patches get silent, unlinked E/F
+    /// (same sound as before) with fine/detune at 0.
+    pub fn to_six(&self) -> ([[f32; 7]; 6], [[f32; 6]; 6]) {
         // Spare E/F hold (sustain 1) so first OUT / drawn link is hearable.
-        let quiet = [0.15, 0.0, 0.0, 0.3, 1.0];
+        let quiet = [0.15, 0.0, 0.0, 0.3, 1.0, 0.0, 0.0];
         let mut ops = [quiet; 6];
         for (i, op) in ops.iter_mut().take(4).enumerate() {
-            *op = [self.ratio[i], self.audio[i], self.fold[i], self.env[i], self.sustain[i]];
+            *op = [
+                self.ratio[i],
+                self.audio[i],
+                self.fold[i],
+                self.env[i],
+                self.sustain[i],
+                self.fine[i],
+                self.detune_cents[i],
+            ];
         }
         let mut matrix = [[0.0; 6]; 6];
         match &self.ext {
             Some(ext) => {
-                ops[4] = ext.ops[0];
-                ops[5] = ext.ops[1];
+                ops[4] = [
+                    ext.ops[0][0],
+                    ext.ops[0][1],
+                    ext.ops[0][2],
+                    ext.ops[0][3],
+                    ext.ops[0][4],
+                    ext.fine[0],
+                    ext.detune_cents[0],
+                ];
+                ops[5] = [
+                    ext.ops[1][0],
+                    ext.ops[1][1],
+                    ext.ops[1][2],
+                    ext.ops[1][3],
+                    ext.ops[1][4],
+                    ext.fine[1],
+                    ext.detune_cents[1],
+                ];
                 matrix = ext.matrix;
             }
             None => {
@@ -819,16 +865,33 @@ mod tests {
 
     #[test]
     fn six_op_fm_patch_round_trips_and_keeps_legacy_view() {
-        let mut ops = [[0.2, 0.0, 0.0, 0.3, 0.5]; 6];
-        ops[5] = [0.9, 0.7, 0.1, 0.2, 0.4];
+        let mut ops = [[0.2, 0.0, 0.0, 0.3, 0.5, 0.0, 0.0]; 6];
+        ops[5] = [0.9, 0.7, 0.1, 0.2, 0.4, 0.05, -25.0];
         let mut m = [[0.0; 6]; 6];
         m[5][3] = 0.6;
         m[1][0] = 0.3;
         let p = FmUserPatch::from_six(ops, m);
         assert_eq!(p.matrix[1][0], 0.3, "old apps still see the A–D wiring");
+        assert!((p.detune_cents[0]).abs() < 1e-6);
+        assert!((p.ext.as_ref().unwrap().fine[1] - 0.05).abs() < 1e-6);
         let json = serde_json::to_string(&p).unwrap();
         let back: FmUserPatch = serde_json::from_str(&json).unwrap();
         assert_eq!(back.to_six(), (ops, m));
+    }
+
+    #[test]
+    fn legacy_fm_patch_defaults_fine_and_detune_to_zero() {
+        let json = r#"{"ratio":[0.1,0.2,0.3,0.4],"audio":[1,0,0,0.5],"fold":[0,0,0,0],
+            "env":[0.3,0.3,0.3,0.3],"sustain":[1,1,1,1],
+            "matrix":[[0,0.5,0,0],[0,0,0,0],[0,0,0,0],[0,0,0.25,0]]}"#;
+        let p: FmUserPatch = serde_json::from_str(json).unwrap();
+        assert_eq!(p.fine, [0.0; 4]);
+        assert_eq!(p.detune_cents, [0.0; 4]);
+        let (ops, _) = p.to_six();
+        for op in &ops {
+            assert_eq!(op[5], 0.0);
+            assert_eq!(op[6], 0.0);
+        }
     }
 
     #[test]

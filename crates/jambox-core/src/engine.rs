@@ -2272,6 +2272,8 @@ impl JamboxEngine {
             SynthParam::FmHit => self.fm.set_hit(unit),
             SynthParam::FmTail => self.fm.set_tail(unit),
             SynthParam::FmSustain => self.fm.set_op_sustain(unit),
+            SynthParam::FmFine => self.fm.set_op_fine(unit),
+            SynthParam::FmDetune => self.fm.set_op_detune(unit),
             SynthParam::FmWidth => self.fm.set_width(unit),
             SynthParam::FmMono => self.fm.set_mono(unit >= 0.5),
             SynthParam::FmGlide => self.fm.set_glide(unit),

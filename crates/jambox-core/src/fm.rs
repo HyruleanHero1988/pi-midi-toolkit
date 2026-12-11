@@ -129,6 +129,31 @@ pub fn clang_label(unit: f32) -> &'static str {
     CLANG_LABELS[clang_index(unit)]
 }
 
+/// Max relative fine offset applied on top of a discrete clang ratio (±10%).
+pub const FM_FINE_MAX: f32 = 0.10;
+/// Max per-operator detune in cents (±100¢ ≈ one semitone).
+pub const FM_DETUNE_CENTS_MAX: f32 = 100.0;
+
+/// Map a bipolar UI unit (0..1, center 0.5) to a relative fine offset.
+pub fn fm_fine_from_unit(unit: f32) -> f32 {
+    ((unit.clamp(0.0, 1.0) * 2.0) - 1.0) * FM_FINE_MAX
+}
+
+/// Map a relative fine offset back to a bipolar UI unit.
+pub fn fm_fine_to_unit(fine: f32) -> f32 {
+    (fine.clamp(-FM_FINE_MAX, FM_FINE_MAX) / FM_FINE_MAX + 1.0) * 0.5
+}
+
+/// Map a bipolar UI unit (0..1, center 0.5) to detune cents.
+pub fn fm_detune_from_unit(unit: f32) -> f32 {
+    ((unit.clamp(0.0, 1.0) * 2.0) - 1.0) * FM_DETUNE_CENTS_MAX
+}
+
+/// Map detune cents back to a bipolar UI unit.
+pub fn fm_detune_to_unit(cents: f32) -> f32 {
+    (cents.clamp(-FM_DETUNE_CENTS_MAX, FM_DETUNE_CENTS_MAX) / FM_DETUNE_CENTS_MAX + 1.0) * 0.5
+}
+
 /// Pack a drawn connection; the fraction is the amount.
 ///
 /// Wire-compatible with the 4-op engine: links among A–D keep the old integer
@@ -169,6 +194,10 @@ pub struct FmOpParams {
     pub env: f32,
     /// Level held after the strike, while the key is down. 0 = dies even if held.
     pub sustain: f32,
+    /// Relative fine offset on the clang ratio, ±[`FM_FINE_MAX`]. 0 = unchanged.
+    pub fine: f32,
+    /// Detune in cents, ±[`FM_DETUNE_CENTS_MAX`]. 0 = unchanged.
+    pub detune_cents: f32,
 }
 
 impl Default for FmOpParams {
@@ -179,6 +208,8 @@ impl Default for FmOpParams {
             fold: 0.0,
             env: 0.35,
             sustain: 1.0,
+            fine: 0.0,
+            detune_cents: 0.0,
         }
     }
 }
@@ -195,6 +226,16 @@ impl FmOpParams {
     fn release_sec(self) -> f32 {
         0.045 * (1.50 / 0.045_f32).powf(self.env.clamp(0.0, 1.0))
     }
+}
+
+/// Effective operator ratio: discrete clang step × fine × cents detune.
+///
+/// At `fine == 0` and `detune_cents == 0` this is bit-identical to
+/// [`clang_ratio`] (the `(1 + 0) * 2^(0)` factors cancel to 1).
+pub fn effective_op_ratio(op: &FmOpParams) -> f32 {
+    let fine = op.fine.clamp(-FM_FINE_MAX, FM_FINE_MAX);
+    let cents = op.detune_cents.clamp(-FM_DETUNE_CENTS_MAX, FM_DETUNE_CENTS_MAX);
+    clang_ratio(op.ratio) * (1.0 + fine) * 2f32.powf(cents / 1200.0)
 }
 
 /// Six operators plus who wiggles whom. `matrix[src][dst]` is the draw amount.
@@ -217,6 +258,8 @@ fn op(ratio: f32, audio: f32, fold: f32, env: f32, sustain: f32) -> FmOpParams {
         fold,
         env,
         sustain: sustain.clamp(0.0, 1.0),
+        fine: 0.0,
+        detune_cents: 0.0,
     }
 }
 
@@ -556,6 +599,16 @@ impl FmSynth {
         self.patch.ops[self.selected].sustain = unit.clamp(0.0, 1.0);
     }
 
+    /// Bipolar UI unit 0..1 (center 0.5) → relative fine offset on selected op.
+    pub fn set_op_fine(&mut self, unit: f32) {
+        self.patch.ops[self.selected].fine = fm_fine_from_unit(unit);
+    }
+
+    /// Bipolar UI unit 0..1 (center 0.5) → detune cents on selected op.
+    pub fn set_op_detune(&mut self, unit: f32) {
+        self.patch.ops[self.selected].detune_cents = fm_detune_from_unit(unit);
+    }
+
     /// MIDI knobs: bright=fold, clang=ratio, hit=env, tail=audio of the selected op.
     pub fn set_bright(&mut self, unit: f32) {
         self.set_op_fold(unit);
@@ -866,7 +919,7 @@ impl FmSynth {
             dec[i] = env_step(patch.ops[i].decay_sec(), sr);
             rel[i] = env_step(patch.ops[i].release_sec(), sr);
             sus[i] = patch.ops[i].sustain.clamp(0.0, 1.0);
-            inc_ratio[i] = clang_ratio(patch.ops[i].ratio);
+            inc_ratio[i] = effective_op_ratio(&patch.ops[i]);
         }
         let size = SINE_SIZE as f32;
         let n = live.len();
@@ -1042,7 +1095,7 @@ impl FmSynth {
         let mut inc = [0.0f32; FM_OP_COUNT];
         let mut level = [0.0f32; FM_OP_COUNT];
         for i in 0..FM_OP_COUNT {
-            inc[i] = clang_ratio(patch.ops[i].ratio) * size / steps as f32;
+            inc[i] = effective_op_ratio(&patch.ops[i]) * size / steps as f32;
             level[i] = patch.ops[i].sustain.clamp(0.0, 1.0);
         }
         let mut phase = [0.0f32; FM_OP_COUNT];
@@ -1354,6 +1407,63 @@ mod tests {
         assert_eq!(clang_ratio(0.15), 1.0);
         assert_eq!(clang_ratio(0.55), 3.5);
         assert_eq!(clang_ratio(1.0), 14.0);
+    }
+
+    #[test]
+    fn zero_fine_and_detune_match_clang_ratio_exactly() {
+        for unit in [0.0f32, 0.15, 0.55, 1.0] {
+            let op = FmOpParams {
+                ratio: unit,
+                fine: 0.0,
+                detune_cents: 0.0,
+                ..FmOpParams::default()
+            };
+            let expected = clang_ratio(unit);
+            let got = effective_op_ratio(&op);
+            assert_eq!(
+                got, expected,
+                "fine=0 detune=0 must equal clang_ratio({unit}): got {got} expected {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn fine_and_detune_nudge_effective_ratio() {
+        let base = FmOpParams {
+            ratio: 0.15, // clang 1.0
+            fine: 0.0,
+            detune_cents: 0.0,
+            ..FmOpParams::default()
+        };
+        assert_eq!(effective_op_ratio(&base), 1.0);
+
+        let mut fine = base;
+        fine.fine = 0.05;
+        assert!((effective_op_ratio(&fine) - 1.05).abs() < 1e-6);
+
+        let mut det = base;
+        det.detune_cents = 100.0;
+        let expected = 2f32.powf(100.0 / 1200.0);
+        assert!((effective_op_ratio(&det) - expected).abs() < 1e-6);
+
+        assert!((fm_fine_from_unit(0.5)).abs() < 1e-6);
+        assert!((fm_detune_from_unit(0.5)).abs() < 1e-6);
+        assert!((fm_fine_to_unit(0.0) - 0.5).abs() < 1e-6);
+        assert!((fm_detune_to_unit(0.0) - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn selected_op_fine_and_detune_setters() {
+        let mut fm = FmSynth::new();
+        fm.set_recipe(0);
+        fm.set_selected(2);
+        fm.set_op_fine(1.0);
+        fm.set_op_detune(0.0);
+        let op = fm.patch().ops[2];
+        assert!((op.fine - FM_FINE_MAX).abs() < 1e-6);
+        assert!((op.detune_cents + FM_DETUNE_CENTS_MAX).abs() < 1e-6);
+        assert_eq!(fm.patch().ops[3].fine, 0.0);
+        assert_eq!(fm.patch().ops[3].detune_cents, 0.0);
     }
 
     #[test]
