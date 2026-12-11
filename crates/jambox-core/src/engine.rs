@@ -1102,6 +1102,8 @@ impl JamboxEngine {
             tone_lfo_phase: *tone_lfo_phase,
             stereo_width: *stereo_width,
             morph: bank.morph_pair().2,
+            unison: crate::voice::VOICE_UNISON_DEFAULT,
+            unison_detune: crate::voice::VOICE_UNISON_DETUNE_DEFAULT,
         };
         if *tone_lfo_amount > 0.01 {
             *tone_lfo_phase +=

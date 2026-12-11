@@ -48,6 +48,8 @@ fn test_ctx() -> VoiceContext {
         tone_lfo_phase: 0.0,
         stereo_width: 0.0,
         morph: 0.5,
+    unison: 0.0,
+    unison_detune: 0.0,
     }
 }
 

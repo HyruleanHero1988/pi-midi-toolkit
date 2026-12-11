@@ -2,6 +2,14 @@
 //!
 //! Voices are grouped by the wavetable they play, because that group is also the
 //! FX insert slot: melody FX on `saw` must not wet a dry kit (see `PLAN.md`).
+//!
+//! Defaults (wavetable [`VoicePool`] only — not the BR engine in `br.rs`):
+//! - **Random start phase**: always on at note-on (breaks chord phase-lock).
+//! - **Unison**: off by default ([`VOICE_UNISON_DEFAULT`] = 0). Raise
+//!   `VoiceContext::unison` for up to three detuned copies in a ±5–12¢ band,
+//!   panned across stereo when WIDTH > 0. Kept off so stock patches do not
+//!   suddenly bloom or beat.
+//! - **Analog drift**: subtle (~1.5¢ peak) always on.
 
 use crate::clip::MAX_CLIPS;
 use crate::mix::MixSource;
@@ -9,6 +17,24 @@ use crate::wavetable::{TABLE_MASK, TABLE_SIZE};
 
 /// Fixed polyphony. Sized for Pi 2; the array is allocated once.
 pub const MAX_VOICES: usize = 16;
+
+/// Max detuned copies per note (CPU bound for Pi). Symmetric about the key.
+pub const VOICE_UNISON_MAX: usize = 3;
+
+/// Outer half-width at full unison+detune (cents). Ticket band ±5–12¢.
+pub const VOICE_UNISON_SPREAD_MAX_CENTS: f32 = 12.0;
+
+/// Default unison amount: **off**. Raise toward 1 for a 2–3 copy choir.
+pub const VOICE_UNISON_DEFAULT: f32 = 0.0;
+
+/// Suggested mild unison (not the engine default) — ~2 copies, small CPU hit.
+pub const VOICE_UNISON_MILD: f32 = 0.32;
+
+/// Default detune when unison is enabled — with mild unison ≈ ±5–7¢ outer.
+pub const VOICE_UNISON_DETUNE_DEFAULT: f32 = 0.55;
+
+/// Slow per-voice pitch wobble on top of unison (cents peak).
+const VOICE_ANALOG_DRIFT_CENTS: f32 = 1.5;
 
 #[derive(Debug, Clone, Copy)]
 struct Voice {
@@ -26,7 +52,8 @@ struct Voice {
     tone_lp: f32,
     tone_bp: f32,
     aa_lp: f32,
-    phase: f64,
+    /// Per-unison-copy wavetable phase (table units).
+    phase: [f64; VOICE_UNISON_MAX],
     amp: f32,
     target_amp: f32,
     /// 0..1 note-on velocity — scales filter brightness (timbre, not just loudness).
@@ -45,6 +72,9 @@ struct Voice {
     release_drift_semis: Option<f32>,
     /// Held by CC64 after note-off until the pedal lifts.
     pedal: bool,
+    /// Slow analog-style pitch wobble (radians).
+    drift_phase: f32,
+    drift_rate: f32,
 }
 
 impl Voice {
@@ -60,7 +90,7 @@ impl Voice {
             tone_lp: 0.0,
             tone_bp: 0.0,
             aa_lp: 0.0,
-            phase: 0.0,
+            phase: [0.0; VOICE_UNISON_MAX],
             amp: 0.0,
             target_amp: 0.0,
             vel_tone: 1.0,
@@ -72,6 +102,8 @@ impl Voice {
             release_age: 0.0,
             release_drift_semis: None,
             pedal: false,
+            drift_phase: 0.0,
+            drift_rate: 0.35,
         }
     }
 }
@@ -114,6 +146,10 @@ pub struct VoiceContext {
     pub stereo_width: f32,
     /// Live morph 0..1. Widens A/B stereo at 0.5; ignored when A and B are the same table.
     pub morph: f32,
+    /// 0 = single oscillator; 1 = full [`VOICE_UNISON_MAX`] choir. Default mild.
+    pub unison: f32,
+    /// 0..1 width inside the ±5–12¢ band (with unison > 0).
+    pub unison_detune: f32,
 }
 
 /// Fixed-size voice allocator and renderer.
@@ -224,6 +260,8 @@ impl VoicePool {
         // Soft hits stay darker even with the tone knob open.
         let vel_tone = vel;
 
+        let (phases, drift_phase, drift_rate) = voice_note_on_phases(note, self.serial);
+
         if let Some(slot) = self.find_playing(channel, note, recorded) {
             let v = &mut self.voices[slot];
             v.group = group;
@@ -231,7 +269,7 @@ impl VoicePool {
             v.tone = tone.clamp(0.0, 1.0);
             v.tone_lp = 0.0;
             v.tone_bp = 0.0;
-            v.phase = 0.0;
+            v.phase = phases;
             v.amp = 0.0;
             v.target_amp = target;
             v.vel_tone = vel_tone;
@@ -243,6 +281,8 @@ impl VoicePool {
             v.release_age = 0.0;
             v.release_drift_semis = drift_semis;
             v.pedal = false;
+            v.drift_phase = drift_phase;
+            v.drift_rate = drift_rate;
             return;
         }
 
@@ -258,7 +298,7 @@ impl VoicePool {
             tone_lp: 0.0,
             tone_bp: 0.0,
             aa_lp: 0.0,
-            phase: 0.0,
+            phase: phases,
             amp: 0.0,
             target_amp: target,
             vel_tone,
@@ -270,6 +310,8 @@ impl VoicePool {
             release_age: 0.0,
             release_drift_semis: drift_semis,
             pedal: false,
+            drift_phase,
+            drift_rate,
         };
     }
 
@@ -514,6 +556,10 @@ impl VoicePool {
             return false;
         }
         let split = ctx.stereo_width > 1e-4 && !std::ptr::eq(table_a, table_b);
+        let (uni_mixes, uni_muls, uni_pan_l, uni_pan_r) =
+            unison_block(ctx.unison, ctx.unison_detune, ctx.stereo_width);
+        let drift_inc = std::f32::consts::TAU
+            / ctx.sample_rate.max(8000.0);
 
         for v in self.voices.iter_mut() {
             if !matches(v) {
@@ -563,11 +609,38 @@ impl VoicePool {
                     ctx.sustain_level,
                 );
 
-                let i0 = v.phase as usize & TABLE_MASK;
-                let i1 = (i0 + 1) & TABLE_MASK;
-                let frac = (v.phase - v.phase.floor()) as f32;
-                let mut s = mid[i0] * (1.0 - frac) + mid[i1] * frac;
-                s = crate::osc::wavetable_alias_smooth(s, phase_inc, ctx.sample_rate, &mut aa_lp);
+                v.drift_phase += drift_inc * v.drift_rate;
+                let drift_mul =
+                    cents_to_ratio(v.drift_phase.sin() * VOICE_ANALOG_DRIFT_CENTS);
+                let mut s_l = 0.0f32;
+                let mut s_r = 0.0f32;
+                let mut any = false;
+                for u in 0..VOICE_UNISON_MAX {
+                    if uni_mixes[u] < 1e-5 {
+                        continue;
+                    }
+                    any = true;
+                    let s = table_lookup(mid, v.phase[u]);
+                    s_l += s * uni_mixes[u] * uni_pan_l[u];
+                    s_r += s * uni_mixes[u] * uni_pan_r[u];
+                    v.phase[u] += phase_inc * uni_muls[u] * drift_mul;
+                    wrap_table_phase(&mut v.phase[u]);
+                }
+                if !any {
+                    let s = table_lookup(mid, v.phase[0]);
+                    s_l = s;
+                    s_r = s;
+                    v.phase[0] += phase_inc * drift_mul;
+                    wrap_table_phase(&mut v.phase[0]);
+                }
+                let mut mid_s = 0.5 * (s_l + s_r);
+                let side_u = 0.5 * (s_l - s_r);
+                mid_s = crate::osc::wavetable_alias_smooth(
+                    mid_s,
+                    phase_inc * drift_mul,
+                    ctx.sample_rate,
+                    &mut aa_lp,
+                );
                 if use_lfo {
                     lfo_phase += lfo_inc;
                     if lfo_phase > std::f64::consts::TAU {
@@ -578,10 +651,10 @@ impl VoicePool {
                         ctx.live_tone * (1.0 - ctx.tone_lfo_amount) + lfo * ctx.tone_lfo_amount,
                         v.vel_tone,
                     );
-                    s = tone_svf_sample(s, tone, &mut tone_lp, &mut tone_bp, ctx.sample_rate);
+                    mid_s = tone_svf_sample(mid_s, tone, &mut tone_lp, &mut tone_bp, ctx.sample_rate);
                 } else if filter_tone {
-                    s = tone_svf_sample(
-                        s,
+                    mid_s = tone_svf_sample(
+                        mid_s,
                         static_tone,
                         &mut tone_lp,
                         &mut tone_bp,
@@ -589,21 +662,17 @@ impl VoicePool {
                     );
                 }
                 let side = if split {
-                    let sa = table_a[i0] * (1.0 - frac) + table_a[i1] * frac;
-                    let sb = table_b[i0] * (1.0 - frac) + table_b[i1] * frac;
+                    let sa = table_lookup(table_a, v.phase[0]);
+                    let sb = table_lookup(table_b, v.phase[0]);
                     crate::mix::morph_side(sa, sb, ctx.morph, ctx.stereo_width)
                 } else {
                     0.0
                 };
                 let amp = v.amp * g;
-                dest_l[i] += (s + side) * amp * gl;
-                dest_r[i] += (s - side) * amp * gr;
+                dest_l[i] += (mid_s + side_u + side) * amp * gl;
+                dest_r[i] += (mid_s - side_u - side) * amp * gr;
 
-                v.phase += phase_inc;
                 phase_inc += inc_step;
-                if v.phase >= TABLE_SIZE as f64 {
-                    v.phase -= TABLE_SIZE as f64;
-                }
             }
             v.tone_lp = tone_lp;
             v.tone_bp = tone_bp;
@@ -633,6 +702,9 @@ impl VoicePool {
         let decay_coef = exp_env_coef(ctx.decay_sec, ctx.sample_rate);
         let release_coef = exp_env_coef(ctx.release_sec, ctx.sample_rate);
         let n = live.len();
+        let (uni_mixes, uni_muls, _, _) =
+            unison_block(ctx.unison, ctx.unison_detune, ctx.stereo_width);
+        let drift_inc = std::f32::consts::TAU / ctx.sample_rate.max(8000.0);
 
         for v in self.voices.iter_mut() {
             if !v.active || v.group != group {
@@ -688,11 +760,19 @@ impl VoicePool {
                     ctx.sustain_level,
                 );
 
-                let i0 = v.phase as usize & TABLE_MASK;
-                let i1 = (i0 + 1) & TABLE_MASK;
-                let frac = (v.phase - v.phase.floor()) as f32;
-                let mut s = table[i0] * (1.0 - frac) + table[i1] * frac;
-                s = crate::osc::wavetable_alias_smooth(s, phase_inc, ctx.sample_rate, &mut aa_lp);
+                v.drift_phase += drift_inc * v.drift_rate;
+                let drift_mul =
+                    cents_to_ratio(v.drift_phase.sin() * VOICE_ANALOG_DRIFT_CENTS);
+                let mut s = unison_sample(
+                    &mut v.phase,
+                    table,
+                    phase_inc,
+                    &uni_mixes,
+                    &uni_muls,
+                    drift_mul,
+                    &mut aa_lp,
+                    ctx.sample_rate,
+                );
                 if use_lfo {
                     lfo_phase += lfo_inc;
                     if lfo_phase > std::f64::consts::TAU {
@@ -715,11 +795,7 @@ impl VoicePool {
                 }
                 *sample += s * v.amp * g;
 
-                v.phase += phase_inc;
                 phase_inc += inc_step;
-                if v.phase >= TABLE_SIZE as f64 {
-                    v.phase -= TABLE_SIZE as f64;
-                }
             }
             v.tone_lp = tone_lp;
             v.tone_bp = tone_bp;
@@ -764,6 +840,9 @@ impl VoicePool {
         let decay_coef = exp_env_coef(ctx.decay_sec, ctx.sample_rate);
         let release_coef = exp_env_coef(ctx.release_sec, ctx.sample_rate);
         let n = live.len();
+        let (uni_mixes, uni_muls, _, _) =
+            unison_block(ctx.unison, ctx.unison_detune, ctx.stereo_width);
+        let drift_inc = std::f32::consts::TAU / ctx.sample_rate.max(8000.0);
 
         for v in self.voices.iter_mut() {
             if !v.active || !matches(v) {
@@ -815,11 +894,19 @@ impl VoicePool {
                     ctx.sustain_level,
                 );
 
-                let i0 = v.phase as usize & TABLE_MASK;
-                let i1 = (i0 + 1) & TABLE_MASK;
-                let frac = (v.phase - v.phase.floor()) as f32;
-                let mut s = table[i0] * (1.0 - frac) + table[i1] * frac;
-                s = crate::osc::wavetable_alias_smooth(s, phase_inc, ctx.sample_rate, &mut aa_lp);
+                v.drift_phase += drift_inc * v.drift_rate;
+                let drift_mul =
+                    cents_to_ratio(v.drift_phase.sin() * VOICE_ANALOG_DRIFT_CENTS);
+                let mut s = unison_sample(
+                    &mut v.phase,
+                    table,
+                    phase_inc,
+                    &uni_mixes,
+                    &uni_muls,
+                    drift_mul,
+                    &mut aa_lp,
+                    ctx.sample_rate,
+                );
                 if use_lfo {
                     lfo_phase += lfo_inc;
                     if lfo_phase > std::f64::consts::TAU {
@@ -842,11 +929,7 @@ impl VoicePool {
                 }
                 *sample += s * v.amp * g;
 
-                v.phase += phase_inc;
                 phase_inc += inc_step;
-                if v.phase >= TABLE_SIZE as f64 {
-                    v.phase -= TABLE_SIZE as f64;
-                }
             }
             v.tone_lp = tone_lp;
             v.tone_bp = tone_bp;
@@ -858,6 +941,160 @@ impl VoicePool {
         }
         audible
     }
+}
+
+
+/// Half-width of the symmetric VoicePool unison spread in cents.
+///
+/// Reuses BR's modest/symmetric philosophy but lives here — do not call into
+/// `br_unison_*`. DETUNE sets the ±5–12¢ band; UNISON must be up for width.
+pub fn voice_unison_spread_half_cents(unison: f32, detune: f32) -> f32 {
+    let u = unison.clamp(0.0, 1.0);
+    let d = detune.clamp(0.0, 1.0);
+    if u < 1e-3 {
+        return 0.0;
+    }
+    (5.0 + 7.0 * d) * (0.25 + 0.75 * u.powf(0.7))
+}
+
+/// Detune for one VoicePool unison copy; mean pitch stays on the key (−1…+1).
+pub fn voice_unison_voice_cents(voice_index: usize, unison: f32, detune: f32) -> f32 {
+    if voice_index >= VOICE_UNISON_MAX {
+        return 0.0;
+    }
+    let half = voice_unison_spread_half_cents(unison, detune);
+    if half < 1e-6 {
+        return 0.0;
+    }
+    let slot = voice_index as f32 - (VOICE_UNISON_MAX as f32 - 1.0) * 0.5;
+    let scale = half / ((VOICE_UNISON_MAX as f32 - 1.0) * 0.5);
+    slot * scale
+}
+
+/// Continuous mix gain for unison copy `voice_index` (1..3 capped).
+pub fn voice_unison_mix(voice_index: usize, unison: f32) -> f32 {
+    if voice_index >= VOICE_UNISON_MAX {
+        return 0.0;
+    }
+    let unison = unison.clamp(0.0, 1.0);
+    let target = 1.0 + unison.powf(0.82) * (VOICE_UNISON_MAX as f32 - 1.0);
+    let t = target - voice_index as f32;
+    if t <= 0.0 {
+        0.0
+    } else if t >= 1.0 {
+        1.0
+    } else {
+        t * t * (3.0 - 2.0 * t)
+    }
+}
+
+#[inline]
+pub fn cents_to_ratio(cents: f32) -> f64 {
+    2f64.powf(cents as f64 / 1200.0)
+}
+
+/// Seeded LCG → table phase in `[0, TABLE_SIZE)`.
+pub fn voice_random_table_phase(seed: u32) -> f64 {
+    let mut s = seed | 1;
+    s = s.wrapping_mul(1664525).wrapping_add(1013904223);
+    (s as f64 / (u32::MAX as f64 + 1.0)) * TABLE_SIZE as f64
+}
+
+fn voice_note_on_phases(note: u8, serial: u64) -> ([f64; VOICE_UNISON_MAX], f32, f32) {
+    let base = (note as u32)
+        .wrapping_mul(0x9E37_79B9)
+        .wrapping_add(serial as u32)
+        .wrapping_mul(0x85EB_CA6B);
+    let phases = std::array::from_fn(|u| {
+        voice_random_table_phase(base.wrapping_add((u as u32).wrapping_mul(0xC2B2_AE3D)))
+    });
+    let drift_phase = ((note as f32 * 0.31 + serial as f32 * 0.019).fract())
+        * std::f32::consts::TAU;
+    let drift_rate = 0.22 + (note as f32 * 0.013).fract() * 0.28;
+    (phases, drift_phase, drift_rate)
+}
+
+#[inline]
+fn table_lookup(table: &[f32; TABLE_SIZE], phase: f64) -> f32 {
+    let i0 = phase as usize & TABLE_MASK;
+    let i1 = (i0 + 1) & TABLE_MASK;
+    let frac = (phase - phase.floor()) as f32;
+    table[i0] * (1.0 - frac) + table[i1] * frac
+}
+
+#[inline]
+fn wrap_table_phase(phase: &mut f64) {
+    if *phase >= TABLE_SIZE as f64 {
+        *phase -= TABLE_SIZE as f64 * (*phase / TABLE_SIZE as f64).floor();
+    } else if *phase < 0.0 {
+        *phase += TABLE_SIZE as f64 * (1.0 + (-*phase / TABLE_SIZE as f64).floor());
+    }
+}
+
+/// Precompute unison mix / cents / per-copy stereo pans for one note.
+///
+/// Unison stereo spread follows `stereo_width` so WIDTH=0 stays dual-mono.
+fn unison_block(
+    unison: f32,
+    detune: f32,
+    stereo_width: f32,
+) -> (
+    [f32; VOICE_UNISON_MAX],
+    [f64; VOICE_UNISON_MAX],
+    [f32; VOICE_UNISON_MAX],
+    [f32; VOICE_UNISON_MAX],
+) {
+    let mut mixes = [0.0f32; VOICE_UNISON_MAX];
+    let mut muls = [1.0f64; VOICE_UNISON_MAX];
+    let mut pan_l = [1.0f32; VOICE_UNISON_MAX];
+    let mut pan_r = [1.0f32; VOICE_UNISON_MAX];
+    let mut norm = 0.0f32;
+    let u_amt = unison.clamp(0.0, 1.0) * stereo_width.clamp(0.0, 1.0);
+    for u in 0..VOICE_UNISON_MAX {
+        mixes[u] = voice_unison_mix(u, unison);
+        norm += mixes[u];
+        muls[u] = cents_to_ratio(voice_unison_voice_cents(u, unison, detune));
+        let pan = (u as f32 / (VOICE_UNISON_MAX as f32 - 1.0).max(1.0) - 0.5) * 0.55 * u_amt;
+        let (l, r) = crate::mix::sweep_gains((0.5 + pan).clamp(0.0, 1.0));
+        pan_l[u] = l;
+        pan_r[u] = r;
+    }
+    let scale = 1.0 / norm.max(1.0).sqrt();
+    for m in mixes.iter_mut() {
+        *m *= scale;
+    }
+    (mixes, muls, pan_l, pan_r)
+}
+
+/// Sum unison taps into one mid sample; advance phases with detune × drift.
+#[inline]
+fn unison_sample(
+    phases: &mut [f64; VOICE_UNISON_MAX],
+    table: &[f32; TABLE_SIZE],
+    base_inc: f64,
+    mixes: &[f32; VOICE_UNISON_MAX],
+    muls: &[f64; VOICE_UNISON_MAX],
+    drift_mul: f64,
+    aa_lp: &mut f32,
+    sample_rate: f32,
+) -> f32 {
+    let mut s = 0.0f32;
+    let mut any = false;
+    for u in 0..VOICE_UNISON_MAX {
+        if mixes[u] < 1e-5 {
+            continue;
+        }
+        any = true;
+        s += table_lookup(table, phases[u]) * mixes[u];
+        phases[u] += base_inc * muls[u] * drift_mul;
+        wrap_table_phase(&mut phases[u]);
+    }
+    if !any {
+        s = table_lookup(table, phases[0]);
+        phases[0] += base_inc * drift_mul;
+        wrap_table_phase(&mut phases[0]);
+    }
+    crate::osc::wavetable_alias_smooth(s, base_inc * drift_mul, sample_rate, aa_lp)
 }
 
 /// Chamberlin SVF, one sample — same coefficients as the live keys-bus tone.
@@ -1041,6 +1278,8 @@ mod tests {
             tone_lfo_phase: 0.0,
             stereo_width: 0.0,
             morph: 0.0,
+            unison: 0.0,
+            unison_detune: 0.0,
         }
     }
 
@@ -1307,6 +1546,77 @@ mod tests {
             hiss / fund < 0.45,
             "SYN high-note HF/fund {}",
             hiss / fund
+        );
+    }
+
+    #[test]
+    fn random_start_phase_is_seeded_and_varies() {
+        let a = voice_random_table_phase(1);
+        let b = voice_random_table_phase(1);
+        let c = voice_random_table_phase(2);
+        assert!((a - b).abs() < 1e-12, "same seed must be deterministic");
+        assert!((a - c).abs() > 1.0, "different seeds should land elsewhere");
+        assert!(a >= 0.0 && a < TABLE_SIZE as f64);
+
+        let mut pool_a = VoicePool::new();
+        let mut pool_b = VoicePool::new();
+        pool_a.note_on(0, 60, 127, 0);
+        pool_b.note_on(0, 67, 127, 0);
+        let pa = pool_a.voices.iter().find(|v| v.active).unwrap().phase[0];
+        let pb = pool_b.voices.iter().find(|v| v.active).unwrap().phase[0];
+        assert!(
+            (pa - pb).abs() > 1.0,
+            "different notes should not share a locked phase ({pa} vs {pb})"
+        );
+        assert!(pa > 1e-6 || pb > 1e-6, "phase should not reset to zero");
+    }
+
+    #[test]
+    fn voice_unison_cents_are_symmetric_and_centered() {
+        for unison in [0.25f32, 0.5, 1.0] {
+            for detune in [0.35f32, 0.7, 1.0] {
+                let cents: [f32; VOICE_UNISON_MAX] =
+                    std::array::from_fn(|i| voice_unison_voice_cents(i, unison, detune));
+                let mean = cents.iter().sum::<f32>() / VOICE_UNISON_MAX as f32;
+                assert!(
+                    mean.abs() < 1e-4,
+                    "unison must stay centered, mean={mean} u={unison} d={detune}"
+                );
+                let half = voice_unison_spread_half_cents(unison, detune);
+                assert!(half <= VOICE_UNISON_SPREAD_MAX_CENTS + 1e-3);
+                assert!(cents.iter().all(|c| c.abs() <= half + 1e-3));
+                assert!(voice_unison_mix(0, unison) >= voice_unison_mix(1, unison));
+            }
+        }
+        assert!(voice_unison_spread_half_cents(0.0, 1.0) < 1e-5);
+        let mild = voice_unison_spread_half_cents(VOICE_UNISON_MILD, VOICE_UNISON_DETUNE_DEFAULT);
+        assert!(
+            mild >= 4.0 && mild <= 9.0,
+            "mild unison should sit mid ±5–12¢ band, half={mild}"
+        );
+    }
+
+    #[test]
+    fn mild_unison_widens_stereo_vs_mono_center() {
+        let bank = WaveBank::with_builtins();
+        let mut ctx = ctx();
+        ctx.attack_sec = 0.001;
+        ctx.stereo_width = 1.0;
+        ctx.unison = 1.0;
+        ctx.unison_detune = 1.0;
+        let mut pool = VoicePool::new();
+        pool.note_on(0, 60, 127, 0);
+        let mut l = vec![0.0f32; 2048];
+        let mut r = vec![0.0f32; 2048];
+        // Warm attack.
+        pool.render_live_stereo(0, bank.table(0), bank.table(0), bank.table(0), &mut l, &mut r, ctx);
+        l.fill(0.0);
+        r.fill(0.0);
+        pool.render_live_stereo(0, bank.table(0), bank.table(0), bank.table(0), &mut l, &mut r, ctx);
+        let diff: f32 = l.iter().zip(r.iter()).map(|(a, b)| (a - b).abs()).sum();
+        assert!(
+            diff > 1.0,
+            "full unison should create L/R difference, diff={diff}"
         );
     }
 }

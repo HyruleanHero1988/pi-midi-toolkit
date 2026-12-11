@@ -40,6 +40,27 @@ const DRIVE_NORM_MAX: f32 = 10.0;
 /// Min attenuation when the bus is already hot.
 const DRIVE_NORM_MIN: f32 = 0.18;
 
+
+/// Flush tiny values to zero so denormals cannot crawl through feedback tanks.
+#[inline]
+pub fn flush_denormal(x: f32) -> f32 {
+    if x.abs() < 1e-20 {
+        0.0
+    } else {
+        x
+    }
+}
+
+/// One-pole DC blocker (R≈0.995). Used after tube drive / wavefold.
+#[inline]
+pub fn one_pole_dc_block(x: f32, x1: &mut f32, y1: &mut f32) -> f32 {
+    const R: f32 = 0.995;
+    let y = x - *x1 + R * *y1;
+    *x1 = x;
+    *y1 = flush_denormal(y);
+    y
+}
+
 /// Delay gap at `delay_time == 0` (seconds). Kept public for tempo-grid snaps.
 pub const DELAY_TIME_SEC_MIN: f32 = 0.05;
 /// Extra seconds added when `delay_time == 1` (max gap = min + span).
@@ -291,7 +312,7 @@ impl FxUnit {
                     ensemble += read_delay_frac(&self.chorus, self.chorus_pos, delay_samp);
                 }
                 ensemble /= CHORUS_VOICES as f32;
-                self.chorus[self.chorus_pos] = input.clamp(-1.5, 1.5);
+                self.chorus[self.chorus_pos] = flush_denormal(input.clamp(-1.5, 1.5));
                 self.chorus_pos = (self.chorus_pos + 1) % clen;
                 // Juno/CE thickening: dry plus low-level staggered copies, not a
                 // single sweeping comb against dry (which reads as flange/phaser).
@@ -319,7 +340,7 @@ impl FxUnit {
                 let lfo = 0.5 + 0.5 * (self.flanger_phase * two_pi).sin();
                 let delay_samp = (min_delay + max_extra * lfo).clamp(1.0, (flen - 2) as f32);
                 let wet = read_delay_frac(&self.flanger, self.flanger_pos, delay_samp);
-                self.flanger[self.flanger_pos] = (*s + wet * fb).clamp(-1.5, 1.5);
+                self.flanger[self.flanger_pos] = flush_denormal((*s + wet * fb).clamp(-1.5, 1.5));
                 self.flanger_pos = (self.flanger_pos + 1) % flen;
                 *s = *s * dry + wet * mix;
             }
@@ -368,7 +389,7 @@ impl FxUnit {
             for s in buf.iter_mut() {
                 let read = (self.delay_pos + dlen - ds) % dlen;
                 let wet = self.delay[read];
-                self.delay[self.delay_pos] = *s + wet * fb;
+                self.delay[self.delay_pos] = flush_denormal(*s + wet * fb);
                 self.delay_pos = (self.delay_pos + 1) % dlen;
                 if mix > 0.001 {
                     *s = *s * dry + wet * mix;
@@ -402,7 +423,7 @@ impl FxUnit {
                     wet = wet * (1.0 - blend) + soft * blend;
                 }
                 self.reverb_prev = wet;
-                self.reverb[self.reverb_pos] = *s * 0.7 + wet * fb;
+                self.reverb[self.reverb_pos] = flush_denormal(*s * 0.7 + wet * fb);
                 self.reverb_pos = (self.reverb_pos + 1) % rlen;
                 *s = *s * dry + wet * mix;
             }
@@ -506,7 +527,6 @@ fn process_tube_drive(
     let treble = 1.0 + 0.32 * t * t;
     let color_gain = pre_gain * treble;
     let post_gain = drive_post_gain(t, color_gain);
-    let r = 0.995f32;
     let (env_attack, env_release) = drive_env_coeffs(sample_rate);
     let hp_a = one_pole_alpha(DRIVE_HP_HZ, sample_rate);
     let tone_fc = 5_100.0 - 3_200.0 * t;
@@ -534,9 +554,7 @@ fn process_tube_drive(
             *tone_lp += tone_a * (restored - *tone_lp);
             let toned = *tone_lp;
             let shaped = toned * post_gain;
-            let y = shaped - *dc_x + r * *dc_y;
-            *dc_x = shaped;
-            *dc_y = y;
+            let y = one_pole_dc_block(shaped, dc_x, dc_y);
             acc += y;
         }
         let raw = acc / DRIVE_OS as f32;
@@ -600,6 +618,31 @@ fn tail_samples(p: &FxParams, sample_rate: f32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_pole_dc_blocker_removes_bias() {
+        let mut x1 = 0.0f32;
+        let mut y1 = 0.0f32;
+        let mut sum = 0.0f32;
+        // DC + tone → blocker should settle near zero mean.
+        for i in 0..8_000 {
+            let x = 0.35 + 0.1 * (i as f32 * 0.03).sin();
+            sum += one_pole_dc_block(x, &mut x1, &mut y1);
+        }
+        let mean = sum / 8_000.0;
+        assert!(
+            mean.abs() < 0.02,
+            "DC blocker mean should collapse, mean={mean}"
+        );
+    }
+
+    #[test]
+    fn flush_denormal_zeros_tiny_values() {
+        assert_eq!(flush_denormal(0.0), 0.0);
+        assert_eq!(flush_denormal(1e-25), 0.0);
+        assert_eq!(flush_denormal(-1e-25), 0.0);
+        assert!((flush_denormal(0.5) - 0.5).abs() < 1e-9);
+    }
 
     #[test]
     fn default_params_leave_the_audible_mix_dry() {
